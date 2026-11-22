@@ -38,14 +38,21 @@ from .models import (
     EqualLevel,
     FVG,
     FVGDirection,
+    MarketRegime,
     OrderBlock,
+    RangeBox,
     ReferenceFacts,
     StructureClass,
     SwingPoint,
     SwingType,
     TimeframeAnalysis,
+    VolatilityMetrics,
     VolumeMetrics,
 )
+
+
+_BREAK_STATUSES: frozenset[str] = frozenset({"broken", "pending_break"})
+_SWEEP_STATUSES: frozenset[str] = frozenset({"wick_sweep", "reclaim_sweep"})
 
 
 @dataclass(frozen=True)
@@ -128,6 +135,24 @@ def emitted_table(closed: Sequence[Candle], emitted_count: int) -> list[Candle]:
 # --------------------------------------------------------------------------
 
 
+def _true_range_series(candles: Sequence[Candle]) -> pd.Series:
+    """Hitung deret True Range klasik dari urutan candle tertutup."""
+
+    highs = pd.Series([float(c.high) for c in candles], dtype="float64")
+    lows = pd.Series([float(c.low) for c in candles], dtype="float64")
+    closes = pd.Series([float(c.close) for c in candles], dtype="float64")
+
+    prev_close = closes.shift(1)
+    return pd.concat(
+        [
+            (highs - lows),
+            (highs - prev_close).abs(),
+            (lows - prev_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+
+
 def compute_atr(
     candles: Sequence[Candle], period: int = cfg.DEFAULT_ATR_PERIOD
 ) -> Decimal:
@@ -139,22 +164,47 @@ def compute_atr(
             f"(need >= {period + 1}, got {len(candles)})."
         )
 
-    highs = pd.Series([float(c.high) for c in candles], dtype="float64")
-    lows = pd.Series([float(c.low) for c in candles], dtype="float64")
-    closes = pd.Series([float(c.close) for c in candles], dtype="float64")
-
-    prev_close = closes.shift(1)
-    tr = pd.concat(
-        [
-            (highs - lows),
-            (highs - prev_close).abs(),
-            (lows - prev_close).abs(),
-        ],
-        axis=1,
-    ).max(axis=1)
-
+    tr = _true_range_series(candles)
     atr = tr.iloc[1:].tail(period).mean()
     return Decimal(str(round(float(atr), 10)))
+
+
+def compute_volatility_compression(
+    candles: Sequence[Candle],
+    *,
+    atr_period: int = cfg.DEFAULT_ATR_PERIOD,
+    baseline_period: int = cfg.DEFAULT_VOLATILITY_BASELINE_PERIOD,
+    compressed_mult: Decimal = cfg.DEFAULT_VOLATILITY_COMPRESSED_MULT,
+    expanding_mult: Decimal = cfg.DEFAULT_VOLATILITY_EXPANDING_MULT,
+) -> VolatilityMetrics | None:
+    """Hitung rasio ATR(14) terkini terhadap rata-rata ATR baseline untuk mendeteksi kompresi/ekspansi."""
+
+    if len(candles) < atr_period + 5:
+        return None
+
+    tr = _true_range_series(candles)
+    atr_series = tr.iloc[1:].rolling(atr_period).mean().dropna()
+    if len(atr_series) < 5:
+        return None
+
+    baseline_slice = atr_series.tail(baseline_period)
+    current_atr = Decimal(str(round(float(atr_series.iloc[-1]), 10)))
+    baseline_atr = Decimal(str(round(float(baseline_slice.mean()), 10)))
+    if baseline_atr <= 0:
+        return None
+
+    ratio = (current_atr / baseline_atr).quantize(Decimal("0.01"))
+    if ratio < compressed_mult:
+        state = "Compressed"
+    elif ratio > expanding_mult:
+        state = "Expanding"
+    else:
+        state = "Normal"
+
+    return VolatilityMetrics(
+        ratio=ratio,
+        state=state,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -308,6 +358,54 @@ def detect_swings(
     return enforce_alternation(filtered)
 
 
+def detect_range_swings(
+    candles: Sequence[Candle],
+    *,
+    n: int = cfg.DEFAULT_SWING_LOOKBACK,
+    atr_value: Decimal | None = None,
+    min_leg_atr_mult: Decimal = cfg.DEFAULT_SWING_MERGE_ATR_MULT,
+) -> list[SwingPoint]:
+    """Deteksi swing khusus analisis Range Box dengan filter ekskursi leg berlawanan.
+
+    Berbeda dari :func:`detect_swings` yang menggabungkan swing bertipe sama dalam
+    radius ``merge_mult × ATR`` (sehingga sentuhan ulang pada support/resistance datar
+    terhapus), fungsi ini mempertahankan seluruh pantulan bergantian selama panjang leg
+    dari swing berlawanan sebelumnya mencapai ``>= min_leg_atr_mult × ATR``.
+    """
+
+    raw = enforce_alternation(detect_swings(candles, n=n, atr_value=None))
+    if atr_value is None or atr_value <= 0:
+        return raw
+
+    threshold = min_leg_atr_mult * atr_value
+    kept: list[SwingPoint] = []
+    for swing in raw:
+        if not kept:
+            kept.append(swing)
+        elif swing.type is kept[-1].type:
+            if swing.is_more_extreme_than(kept[-1]):
+                kept[-1] = swing
+        elif abs(swing.price - kept[-1].price) >= threshold:
+            kept.append(swing)
+    return kept
+
+
+def _attach_swing_statuses(
+    candles: Sequence[Candle], swings: Sequence[SwingPoint]
+) -> tuple[SwingPoint, ...]:
+    """Sematkan status level dan umur sweep ``(Nc)`` pada setiap swing secara deterministik."""
+
+    result: list[SwingPoint] = []
+    for swing in swings:
+        status, sweep_age = compute_level_status_with_age(
+            candles, swing, swing.type
+        )
+        result.append(
+            replace(swing, status=status, sweep_age_candles=sweep_age)
+        )
+    return tuple(result)
+
+
 # --------------------------------------------------------------------------
 # 4. Structure classification (mechanical — never "bias")
 # --------------------------------------------------------------------------
@@ -351,11 +449,11 @@ def classify_structure(
             return StructureClass.EQUAL_LEVELS
 
     if hh and hl:
-        if lows[-1].status in ("broken", "pending_break"):
+        if lows[-1].status in _BREAK_STATUSES:
             return StructureClass.RANGING
         return StructureClass.BULLISH
     if lh and ll:
-        if highs[-1].status in ("broken", "pending_break"):
+        if highs[-1].status in _BREAK_STATUSES:
             return StructureClass.RANGING
         return StructureClass.BEARISH
     return StructureClass.RANGING
@@ -393,7 +491,7 @@ def _equal_clusters(
     for swing in swings:
         if swing.type is not swing_type:
             continue
-        if swing.status in ("broken", "pending_break"):
+        if swing.status in _BREAK_STATUSES:
             continue
         if price is None:
             price, count = swing.price, 1
@@ -646,8 +744,64 @@ def detect_order_blocks(
 
 
 # --------------------------------------------------------------------------
-# 4e. Level breach status (untested / wick_sweep / reclaim_sweep / pending_break / broken)
+# 4e. Level breach status & Sweep Recency (untested / wick_sweep / reclaim_sweep / pending_break / broken)
 # --------------------------------------------------------------------------
+
+
+def compute_level_status_with_age(
+    candles: Sequence[Candle], level: SwingPoint, swing_type: SwingType
+) -> tuple[str, int | None]:
+    """Kembalikan ``(status, sweep_age_candles)`` untuk ``level`` pada deret candle tertutup setelah lahirnya.
+
+    ``sweep_age_candles`` hanya terisi bila status akhir adalah ``"wick_sweep"``
+    atau ``"reclaim_sweep"``, diukur dalam jumlah candle tertutup sejak kejadian
+    sweep terakhir (``0`` berarti baru terjadi pada candle tertutup terakhir).
+    """
+
+    subsequent = [
+        (idx, c) for idx, c in enumerate(candles) if c.open_time > level.open_time
+    ]
+    if not subsequent:
+        return "untested", None
+
+    is_high = swing_type is SwingType.HIGH
+
+    def _wick_breached(candle: Candle) -> bool:
+        return candle.high > level.price if is_high else candle.low < level.price
+
+    def _closed_outside(candle: Candle) -> bool:
+        return candle.close > level.price if is_high else candle.close < level.price
+
+    if not any(_wick_breached(c) for _, c in subsequent):
+        return "untested", None
+
+    max_consecutive = 0
+    curr_consecutive = 0
+    has_reclaim = False
+    last_sweep_idx: int | None = None
+
+    for idx, c in subsequent:
+        if _closed_outside(c):
+            curr_consecutive += 1
+            if curr_consecutive > max_consecutive:
+                max_consecutive = curr_consecutive
+        else:
+            if curr_consecutive == 1:
+                has_reclaim = True
+                last_sweep_idx = idx
+            elif curr_consecutive == 0 and _wick_breached(c):
+                last_sweep_idx = idx
+            curr_consecutive = 0
+
+    if max_consecutive >= 2:
+        return "broken", None
+    if curr_consecutive == 1 and _closed_outside(subsequent[-1][1]):
+        return "pending_break", None
+
+    age = (len(candles) - 1) - last_sweep_idx if last_sweep_idx is not None else None
+    if has_reclaim:
+        return "reclaim_sweep", age
+    return "wick_sweep", age
 
 
 def compute_level_status(
@@ -663,59 +817,7 @@ def compute_level_status(
     - ``"wick_sweep"``: Wick breached the level but every breaching candle closed inside (1-candle rejection).
     """
 
-    subsequent = [c for c in candles if c.open_time > level.open_time]
-    if not subsequent:
-        return "untested"
-
-    if swing_type is SwingType.HIGH:
-        if not any(c.high > level.price for c in subsequent):
-            return "untested"
-
-        max_consecutive = 0
-        curr_consecutive = 0
-        has_reclaim = False
-        for c in subsequent:
-            if c.close > level.price:
-                curr_consecutive += 1
-                if curr_consecutive > max_consecutive:
-                    max_consecutive = curr_consecutive
-            else:
-                if curr_consecutive == 1:
-                    has_reclaim = True
-                curr_consecutive = 0
-
-        if max_consecutive >= 2:
-            return "broken"
-        if curr_consecutive == 1 and subsequent[-1].close > level.price:
-            return "pending_break"
-        if has_reclaim:
-            return "reclaim_sweep"
-        return "wick_sweep"
-
-    else:
-        if not any(c.low < level.price for c in subsequent):
-            return "untested"
-
-        max_consecutive = 0
-        curr_consecutive = 0
-        has_reclaim = False
-        for c in subsequent:
-            if c.close < level.price:
-                curr_consecutive += 1
-                if curr_consecutive > max_consecutive:
-                    max_consecutive = curr_consecutive
-            else:
-                if curr_consecutive == 1:
-                    has_reclaim = True
-                curr_consecutive = 0
-
-        if max_consecutive >= 2:
-            return "broken"
-        if curr_consecutive == 1 and subsequent[-1].close < level.price:
-            return "pending_break"
-        if has_reclaim:
-            return "reclaim_sweep"
-        return "wick_sweep"
+    return compute_level_status_with_age(candles, level, swing_type)[0]
 
 
 # --------------------------------------------------------------------------
@@ -845,7 +947,8 @@ def format_ref_summary(
             if htf
             else cfg.fmt_ltf_datetime(s.open_time)
         )
-        status = compute_level_status(candles, s, swing_type)
+        raw_status, sweep_age = compute_level_status_with_age(candles, s, swing_type)
+        status = cfg.fmt_status_with_recency(raw_status, sweep_age)
         if not include_distance:
             return f"({stamp}, {status})"
 
@@ -975,6 +1078,352 @@ def format_dealing_range_summary(
         f"- Dealing Range (Recent): {fmt(recent_low.price)}–{fmt(recent_high.price)} "
         f"| EQ (50%): {fmt(eq)} (posisi harga: {zone})"
     )
+
+
+def _select_boundary_cluster(
+    candidates: Sequence[SwingPoint],
+    swing_type: SwingType,
+    tol: Decimal,
+    min_touches: int,
+    fallback: SwingPoint,
+) -> tuple[SwingPoint, list[SwingPoint], int]:
+    """Pilih batas klaster multi-touch (diameter <= tol) yang memprioritaskan aksi terkini."""
+
+    if not candidates:
+        return fallback, [], 0
+
+    recent_tail = set(candidates[-2:]) if len(candidates) >= 2 else {candidates[-1]}
+
+    def _pick_best_cluster(
+        pool: Sequence[SwingPoint],
+        *,
+        require_recent_anchor: bool,
+        require_latest_broken: bool,
+    ) -> tuple[SwingPoint, list[SwingPoint], int] | None:
+        best_score: tuple[int, int, int] | None = None
+        best_members: list[SwingPoint] | None = None
+        for anchor in pool:
+            # Rentang [anchor, anchor + tol] menjamin diameter klaster (max - min) <= tol.
+            members = [
+                s for s in pool if anchor.price <= s.price <= anchor.price + tol
+            ]
+            if len(members) < min_touches:
+                continue
+            is_recent_anchored = 1 if any(m in recent_tail for m in members) else 0
+            if require_recent_anchor and not is_recent_anchored:
+                continue
+            if require_latest_broken:
+                latest_member = max(members, key=lambda s: s.index)
+                if latest_member.status not in _BREAK_STATUSES:
+                    continue
+            max_idx = max(m.index for m in members)
+            score = (is_recent_anchored, len(members), max_idx)
+            if best_score is None or score > best_score:
+                best_score = score
+                best_members = members
+
+        if best_members is None:
+            return None
+        if swing_type is SwingType.HIGH:
+            rep = max(best_members, key=lambda s: (s.price, s.index))
+        else:
+            rep = min(best_members, key=lambda s: (s.price, -s.index))
+        return rep, best_members, len(best_members)
+
+    active = [s for s in candidates if s.status not in _BREAK_STATUSES]
+
+    # 1. Prioritaskan klaster aktif yang masih berjangkar pada swing terkini.
+    if active:
+        found_recent_active = _pick_best_cluster(
+            active, require_recent_anchor=True, require_latest_broken=False
+        )
+        if found_recent_active is not None:
+            return found_recent_active
+
+    # 2. Sebelum jatuh ke klaster lama, cek apakah klaster terkini baru saja ditembus (breakout).
+    found_recent_broken = _pick_best_cluster(
+        candidates, require_recent_anchor=True, require_latest_broken=True
+    )
+    if found_recent_broken is not None:
+        return found_recent_broken
+
+    # 3. Jika tidak ada klaster terkini yang ditembus, cek klaster aktif yang lebih awal di window.
+    if active:
+        found_older_active = _pick_best_cluster(
+            active, require_recent_anchor=False, require_latest_broken=False
+        )
+        if found_older_active is not None:
+            return found_older_active
+
+    # 4. Fallback: hitung anggota klaster di sekitar batas Dealing Range saat ini.
+    touch_pool = (
+        active if fallback.status not in _BREAK_STATUSES and active else candidates
+    )
+    touch_members = [s for s in touch_pool if abs(s.price - fallback.price) <= tol]
+    if fallback not in touch_members:
+        touch_members.append(fallback)
+    return fallback, touch_members, max(len(touch_members), 1)
+
+
+def _resolve_boundary_status(
+    candles: Sequence[Candle],
+    outer_rep: SwingPoint,
+    members: Sequence[SwingPoint],
+    swing_type: SwingType,
+) -> tuple[str, int | None]:
+    """Tentukan status batas Range Box beserta umur sweep tersegar dari anggota klaster.
+
+    Jika ``outer_rep`` merupakan fractal deviasi terbaru yang belum tertembus lagi,
+    sapuan likuiditas terhadap anggota klaster sebelumnya tetap terdeteksi sebagai
+    ``wick_sweep`` / ``reclaim_sweep`` paling segar.
+    """
+
+    outer_status, outer_age = compute_level_status_with_age(
+        candles, outer_rep, swing_type
+    )
+    if outer_status in _BREAK_STATUSES:
+        return outer_status, None
+
+    sweep_candidates: list[tuple[int, int, str]] = []
+    scan_list = members if members else (outer_rep,)
+    for member in scan_list:
+        st, age = compute_level_status_with_age(candles, member, swing_type)
+        if st in _SWEEP_STATUSES and age is not None:
+            priority = 0 if st == "reclaim_sweep" else 1
+            sweep_candidates.append((age, priority, st))
+
+    if sweep_candidates:
+        best_age, _, best_st = min(sweep_candidates)
+        return best_st, best_age
+
+    if outer_status in _SWEEP_STATUSES:
+        return outer_status, outer_age
+    return "untested", None
+
+
+def detect_range_box(
+    candles: Sequence[Candle],
+    swings: Sequence[SwingPoint],
+    current_price: Decimal,
+    config: cfg.Config,
+    *,
+    atr: Decimal | None = None,
+    recent_low: SwingPoint | None = None,
+    recent_high: SwingPoint | None = None,
+) -> RangeBox | None:
+    """Deteksi Range Box konsolidasi terkini beserta posisi harga (%) dan jumlah touch."""
+
+    if not swings:
+        return None
+
+    window = list(swings)[-config.range_window_swings :]
+    highs = [s for s in window if s.type is SwingType.HIGH]
+    lows = [s for s in window if s.type is SwingType.LOW]
+    if not highs:
+        highs = [s for s in swings if s.type is SwingType.HIGH]
+    if not lows:
+        lows = [s for s in swings if s.type is SwingType.LOW]
+    if not highs or not lows:
+        return None
+
+    tol = (
+        config.range_touch_atr_mult * atr if atr is not None else Decimal("0")
+    )
+    ref_low = recent_low if recent_low is not None else lows[-1]
+    ref_high = recent_high if recent_high is not None else highs[-1]
+    fallback_low, fallback_high = select_dealing_range_bounds(
+        swings, current_price, ref_low, ref_high
+    )
+
+    box_high_swing, high_members, high_touches = _select_boundary_cluster(
+        highs, SwingType.HIGH, tol, config.range_min_touches, fallback_high
+    )
+    box_low_swing, low_members, low_touches = _select_boundary_cluster(
+        lows, SwingType.LOW, tol, config.range_min_touches, fallback_low
+    )
+
+    if box_high_swing.price <= box_low_swing.price:
+        box_low_swing, box_high_swing = fallback_low, fallback_high
+        if box_high_swing.price <= box_low_swing.price:
+            return None
+        high_members = [
+            s for s in highs if abs(s.price - box_high_swing.price) <= tol
+        ] or [box_high_swing]
+        low_members = [
+            s for s in lows if abs(s.price - box_low_swing.price) <= tol
+        ] or [box_low_swing]
+        high_touches = len(high_members)
+        low_touches = len(low_members)
+
+    box_low = box_low_swing.price
+    box_high = box_high_swing.price
+    width = box_high - box_low
+    eq = (box_low + box_high) / Decimal("2")
+    width_pct = (
+        ((width / box_low) * Decimal("100")).quantize(Decimal("0.01"))
+        if box_low > 0
+        else Decimal("0.00")
+    )
+    width_atr = (
+        (width / atr).quantize(Decimal("0.01"))
+        if atr is not None and atr > 0
+        else None
+    )
+    is_too_narrow = bool(
+        width_atr is not None and width_atr < config.range_min_width_atr_mult
+    )
+    position_pct = (((current_price - box_low) / width) * Decimal("100")).quantize(
+        Decimal("0.1")
+    )
+
+    extreme_pct = config.range_extreme_pct
+    if position_pct < Decimal("0"):
+        zone = "BELOW RANGE (DEVIATION/BREAK)"
+    elif position_pct > Decimal("100"):
+        zone = "ABOVE RANGE (DEVIATION/BREAK)"
+    elif position_pct <= extreme_pct:
+        zone = "EXTREME LOW (DISCOUNT)"
+    elif position_pct >= (Decimal("100") - extreme_pct):
+        zone = "EXTREME HIGH (PREMIUM)"
+    else:
+        zone = "MIDDLE CHOP ZONE"
+
+    high_status, high_sweep_age = _resolve_boundary_status(
+        candles, box_high_swing, high_members, SwingType.HIGH
+    )
+    low_status, low_sweep_age = _resolve_boundary_status(
+        candles, box_low_swing, low_members, SwingType.LOW
+    )
+
+    return RangeBox(
+        low=box_low,
+        high=box_high,
+        eq=eq,
+        position_pct=position_pct,
+        zone=zone,
+        width_pct=width_pct,
+        width_atr=width_atr,
+        is_too_narrow=is_too_narrow,
+        high_touches=high_touches,
+        low_touches=low_touches,
+        high_status=high_status,
+        low_status=low_status,
+        high_sweep_age=high_sweep_age,
+        low_sweep_age=low_sweep_age,
+    )
+
+
+def _is_contraction_pair(
+    prev_high: Decimal,
+    last_high: Decimal,
+    prev_low: Decimal,
+    last_low: Decimal,
+    tol: Decimal,
+) -> bool:
+    """Kembalikan True untuk pola penyempitan simetris (LH+HL) atau segitiga satu sisi datar (EQH+HL / LH+EQL)."""
+
+    symmetrical = last_high < prev_high - tol and last_low > prev_low + tol
+    ascending_tri = abs(last_high - prev_high) <= tol and last_low > prev_low + tol
+    descending_tri = last_high < prev_high - tol and abs(last_low - prev_low) <= tol
+    return symmetrical or ascending_tri or descending_tri
+
+
+def classify_market_regime(
+    swings: Sequence[SwingPoint],
+    structure_class: StructureClass,
+    range_box: RangeBox | None,
+    config: cfg.Config,
+    *,
+    atr: Decimal | None = None,
+) -> MarketRegime:
+    """Klasifikasikan regime pasar mekanis menjadi 5 kondisi baku (ADR-0006)."""
+
+    recent = list(swings)[-config.structure_last_swings :]
+    highs = [s for s in recent if s.type is SwingType.HIGH]
+    lows = [s for s in recent if s.type is SwingType.LOW]
+
+    range_tol = (
+        config.range_touch_atr_mult * atr if atr is not None else Decimal("0")
+    )
+    eq_tol = (
+        config.equal_levels_atr_mult * atr if atr is not None else Decimal("0")
+    )
+
+    # 1. Breakout/Transition: batas Range Box multi-touch baru ditembus,
+    # atau swing pelindung tren / batas Contraction terakhir berstatus broken/pending_break.
+    if (
+        range_box is not None
+        and range_box.high_touches >= config.range_min_touches
+        and range_box.low_touches >= config.range_min_touches
+        and (
+            range_box.high_status in _BREAK_STATUSES
+            or range_box.low_status in _BREAK_STATUSES
+        )
+    ):
+        return MarketRegime.BREAKOUT_TRANSITION
+
+    is_contraction = False
+    if len(highs) >= 2 and len(lows) >= 2:
+        hh = highs[-1].price > highs[-2].price
+        hl = lows[-1].price > lows[-2].price
+        lh = highs[-1].price < highs[-2].price
+        ll = lows[-1].price < lows[-2].price
+        is_contraction = _is_contraction_pair(
+            highs[-2].price, highs[-1].price, lows[-2].price, lows[-1].price, eq_tol
+        )
+        if (hh and hl and lows[-1].status in _BREAK_STATUSES) or (
+            lh and ll and highs[-1].status in _BREAK_STATUSES
+        ):
+            return MarketRegime.BREAKOUT_TRANSITION
+        if is_contraction and (
+            highs[-1].status in _BREAK_STATUSES or lows[-1].status in _BREAK_STATUSES
+        ):
+            return MarketRegime.BREAKOUT_TRANSITION
+
+    # 2. Horizontal Range: cek sebelum Contraction/Trending agar kotak datar
+    # dengan micro-drift dalam toleransi 0.35xATR tidak salah terklasifikasi.
+    if structure_class is StructureClass.EQUAL_LEVELS:
+        return MarketRegime.HORIZONTAL_RANGE
+
+    if (
+        range_box is not None
+        and range_box.high_touches >= config.range_min_touches
+        and range_box.low_touches >= config.range_min_touches
+        and range_box.high_status not in _BREAK_STATUSES
+        and range_box.low_status not in _BREAK_STATUSES
+    ):
+        if structure_class in (StructureClass.BULLISH, StructureClass.BEARISH):
+            if (
+                len(highs) >= 2
+                and len(lows) >= 2
+                and abs(highs[-1].price - highs[-2].price) <= range_tol
+                and abs(lows[-1].price - lows[-2].price) <= range_tol
+            ):
+                return MarketRegime.HORIZONTAL_RANGE
+        elif len(highs) >= 2 and len(lows) >= 2:
+            strict_broadening = (
+                highs[-1].price > highs[-2].price + range_tol
+                and lows[-1].price < lows[-2].price - range_tol
+            )
+            strict_contracting = (
+                highs[-1].price < highs[-2].price - range_tol
+                and lows[-1].price > lows[-2].price + range_tol
+            )
+            if not strict_broadening and not strict_contracting:
+                return MarketRegime.HORIZONTAL_RANGE
+        else:
+            return MarketRegime.HORIZONTAL_RANGE
+
+    # 3. Contraction/Squeeze: cek sebelum Trending agar squeeze pasca-tren tidak tertutup structure_class.
+    if is_contraction:
+        return MarketRegime.CONTRACTION
+
+    # 4. Trending: Bullish atau Bearish yang bersih di luar Horizontal Range / Contraction.
+    if structure_class in (StructureClass.BULLISH, StructureClass.BEARISH):
+        return MarketRegime.TRENDING
+
+    # 5. Broadening/Chop: HH+LL melebar, urutan acak, atau swing belum mencukupi.
+    return MarketRegime.BROADENING_CHOP
 
 
 def build_reference_facts(
@@ -1192,10 +1641,7 @@ def analyze(
             f"({len(closed)} closed candles). Prompt not generated."
         )
 
-    swings_with_status = tuple(
-        replace(s, status=compute_level_status(closed, s, s.type))
-        for s in swings
-    )
+    swings_with_status = _attach_swing_statuses(closed, swings)
     rendered_swings = tuple(swings_with_status[-config.swings_table_rows :])
 
     structure = classify_structure(swings_with_status, config, atr_value=atr)
@@ -1251,6 +1697,40 @@ def analyze(
         spike_mult=config.volume_spike_mult,
         enabled=config.volume_available,
     )
+    volatility = compute_volatility_compression(
+        closed,
+        atr_period=config.atr_period,
+        baseline_period=config.volatility_baseline_period,
+        compressed_mult=config.volatility_compressed_mult,
+        expanding_mult=config.volatility_expanding_mult,
+    )
+    raw_range_swings = detect_range_swings(
+        closed,
+        n=config.swing_lookback,
+        atr_value=atr,
+        min_leg_atr_mult=config.swing_merge_atr_mult,
+    )
+    range_swings_with_status = (
+        _attach_swing_statuses(closed, raw_range_swings)
+        if raw_range_swings
+        else swings_with_status
+    )
+    range_box = detect_range_box(
+        closed,
+        range_swings_with_status,
+        current_price,
+        config,
+        atr=atr,
+        recent_low=recent_low,
+        recent_high=recent_high,
+    )
+    market_regime = classify_market_regime(
+        range_swings_with_status,
+        structure,
+        range_box,
+        config,
+        atr=atr,
+    )
 
     reference_facts = build_reference_facts(
         current_price,
@@ -1295,5 +1775,8 @@ def analyze(
             closed, nearest_low, SwingType.LOW
         ),
         volume=volume,
+        market_regime=market_regime,
+        range_box=range_box,
+        volatility=volatility,
     )
     return analysis, emitted_table(closed, stats.emitted_count), stats

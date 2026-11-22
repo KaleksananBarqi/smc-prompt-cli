@@ -33,6 +33,16 @@ class StructureClass(str, enum.Enum):
     EQUAL_LEVELS = "Equal Highs/Lows"
 
 
+class MarketRegime(str, enum.Enum):
+    """Klasifikasi regime pasar mekanis untuk memisahkan tren, range sehat, dan chop."""
+
+    TRENDING = "Trending"
+    HORIZONTAL_RANGE = "Horizontal Range"
+    CONTRACTION = "Contraction/Squeeze"
+    BROADENING_CHOP = "Broadening/Chop"
+    BREAKOUT_TRANSITION = "Breakout/Transition"
+
+
 @dataclass(frozen=True)
 class Candle:
     """A single OHLCV candle.
@@ -62,6 +72,7 @@ class SwingPoint:
     price: Decimal
     type: SwingType
     status: str = "untested"
+    sweep_age_candles: int | None = None
 
     def is_more_extreme_than(self, other: "SwingPoint") -> bool:
         """Return True if this swing is more extreme than ``other``."""
@@ -95,6 +106,34 @@ class VolumeMetrics:
     mean: Decimal | None = None
     last: Decimal | None = None
     window: int = 0
+
+
+@dataclass(frozen=True)
+class VolatilityMetrics:
+    """Metrik kompresi volatilitas berbasis rasio ATR(14) terkini vs baseline historis."""
+
+    ratio: Decimal
+    state: str
+
+
+@dataclass(frozen=True)
+class RangeBox:
+    """Fakta batas Range Box aktif hasil klasterisasi swing konsolidasi (ADR-0006)."""
+
+    low: Decimal
+    high: Decimal
+    eq: Decimal
+    position_pct: Decimal
+    zone: str
+    width_pct: Decimal
+    width_atr: Decimal | None
+    is_too_narrow: bool
+    high_touches: int
+    low_touches: int
+    high_status: str
+    low_status: str
+    high_sweep_age: int | None = None
+    low_sweep_age: int | None = None
 
 
 @dataclass(frozen=True)
@@ -232,6 +271,12 @@ class TimeframeAnalysis:
     #: Volume-derived confirmation facts (Phase 5, #16); ``None`` when the
     #: series is too short to compute a relative volume.
     volume: VolumeMetrics | None = None
+    #: Klasifikasi regime pasar mekanis (ADR-0006).
+    market_regime: MarketRegime = MarketRegime.BROADENING_CHOP
+    #: Fakta Range Box aktif beserta posisi % dan touch count (ADR-0006).
+    range_box: RangeBox | None = None
+    #: Rasio kompresi volatilitas ATR(14) terkini vs baseline (ADR-0006).
+    volatility: VolatilityMetrics | None = None
 
 
 @dataclass(frozen=True)
@@ -260,9 +305,12 @@ REQUIRED_PLACEHOLDERS: tuple[str, ...] = (
     #: ATR(14) as a percentage of current price (Phase 5, #6).
     "ATR_PCT_OF_PRICE",
     "HTF_STRUCTURE_CLASS",
+    "HTF_REGIME",
     "HTF_REF_HIGH_SUMMARY",
     "HTF_REF_LOW_SUMMARY",
     "HTF_DEALING_RANGE",
+    "HTF_RANGE_BOX",
+    "HTF_VOLATILITY_RATIO",
     "HTF_EQUAL_HIGHS",
     "HTF_EQUAL_LOWS",
     "HTF_VOLUME_RELATIVE",
@@ -276,9 +324,12 @@ REQUIRED_PLACEHOLDERS: tuple[str, ...] = (
     "HTF_OB_TABLE",
     "HTF_OB_COUNT",
     "MTF_STRUCTURE_CLASS",
+    "MTF_REGIME",
     "MTF_REF_HIGH_SUMMARY",
     "MTF_REF_LOW_SUMMARY",
     "MTF_DEALING_RANGE",
+    "MTF_RANGE_BOX",
+    "MTF_VOLATILITY_RATIO",
     "MTF_EQUAL_HIGHS",
     "MTF_EQUAL_LOWS",
     "MTF_VOLUME_RELATIVE",
@@ -292,9 +343,12 @@ REQUIRED_PLACEHOLDERS: tuple[str, ...] = (
     "MTF_OB_TABLE",
     "MTF_OB_COUNT",
     "LTF_STRUCTURE_CLASS",
+    "LTF_REGIME",
     "LTF_REF_HIGH_SUMMARY",
     "LTF_REF_LOW_SUMMARY",
     "LTF_DEALING_RANGE",
+    "LTF_RANGE_BOX",
+    "LTF_VOLATILITY_RATIO",
     "LTF_EQUAL_HIGHS",
     "LTF_EQUAL_LOWS",
     "LTF_VOLUME_RELATIVE",

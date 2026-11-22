@@ -314,7 +314,7 @@ def _build_ai_guide(
 
     # Rekomendasi
     lines.append(
-        f"> {q_num}. **Rekomendasi Manajemen Risiko:** Apa aturan eksekusi (Mode Continuation vs Mode Sweep) atau trade management yang"
+        f"> {q_num}. **Rekomendasi Manajemen Risiko:** Apa aturan eksekusi (Mode Continuation/Breakout vs Mode Sweep vs Mode Range) atau trade management yang"
         f" perlu diperbaiki untuk setup serupa berikutnya?"
     )
 

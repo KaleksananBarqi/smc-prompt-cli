@@ -29,6 +29,7 @@ from .models import (
     OPTIONAL_PLACEHOLDERS,
     OrderBlock,
     REQUIRED_PLACEHOLDERS,
+    RangeBox,
     RenderedPrompt,
     SwingPoint,
     SwingType,
@@ -239,8 +240,11 @@ def _render_swings(
         type_token = (
             "SH" if swing.type is SwingType.HIGH else "SL"
         )
+        status_token = cfg.fmt_status_with_recency(
+            swing.status, swing.sweep_age_candles
+        )
         rows.append(
-            ",".join([stamp, type_token, fmt(swing.price), label, swing.status])
+            ",".join([stamp, type_token, fmt(swing.price), label, status_token])
         )
     return "\n".join(rows)
 
@@ -463,6 +467,59 @@ def _volume_spike(analysis: TimeframeAnalysis) -> str:
     return VOLUME_SPIKE_YES if analysis.volume.is_spike else VOLUME_SPIKE_NO
 
 
+def _volatility_ratio(analysis: TimeframeAnalysis) -> str:
+    """Render rasio kompresi volatilitas ATR terkini vs baseline atau ``n/a``."""
+
+    if analysis.volatility is None:
+        return ATR_NA
+    return f"{analysis.volatility.ratio:.2f}x ({analysis.volatility.state})"
+
+
+def format_range_box_summary(
+    range_box: RangeBox | None,
+    *,
+    price_format: cfg.PriceFormat | None = None,
+    exhaustion_touches: int = cfg.DEFAULT_RANGE_EXHAUSTION_TOUCHES,
+) -> str:
+    """Format baris ringkasan fakta Range Box mekanis beserta lebar, posisi, dan touch count."""
+
+    if range_box is None:
+        return "- Range Box: n/a"
+
+    pf = price_format or cfg.PriceFormat()
+    fmt = pf.fmt
+
+    if range_box.width_atr is not None:
+        narrow_tag = ", Too Narrow" if range_box.is_too_narrow else ""
+        width_str = f"{range_box.width_pct:.2f}% ({range_box.width_atr:.2f}xATR{narrow_tag})"
+    else:
+        width_str = f"{range_box.width_pct:.2f}%"
+
+    h_exh = (
+        " [Exhaustion Risk]"
+        if range_box.high_touches >= exhaustion_touches
+        else ""
+    )
+    l_exh = (
+        " [Exhaustion Risk]"
+        if range_box.low_touches >= exhaustion_touches
+        else ""
+    )
+    h_st = cfg.fmt_status_with_recency(
+        range_box.high_status, range_box.high_sweep_age
+    )
+    l_st = cfg.fmt_status_with_recency(
+        range_box.low_status, range_box.low_sweep_age
+    )
+
+    return (
+        f"- Range Box: {fmt(range_box.low)}–{fmt(range_box.high)} "
+        f"| EQ: {fmt(range_box.eq)} | Pos: {range_box.position_pct:.1f}% ({range_box.zone}) "
+        f"| Width: {width_str} "
+        f"| Touches: H={range_box.high_touches}{h_exh} ({h_st}) / L={range_box.low_touches}{l_exh} ({l_st})"
+    )
+
+
 def _resolve_dealing_range(
     current_price: Decimal,
     analysis: TimeframeAnalysis,
@@ -539,7 +596,7 @@ def _build_timeframe_payload(
     config: cfg.Config,
     filter_poi_distance: bool = True,
 ) -> dict[str, str]:
-    """Format seluruh 16 placeholder field untuk satu timeframe (HTF, MTF, atau LTF)."""
+    """Format seluruh 19 placeholder field untuk satu timeframe (HTF, MTF, atau LTF)."""
     price_format = config.price_format
     rendered_candles = (
         list(candles)
@@ -574,9 +631,16 @@ def _build_timeframe_payload(
 
     return {
         f"{prefix}_STRUCTURE_CLASS": analysis.structure_class.value,
+        f"{prefix}_REGIME": analysis.market_regime.value,
         f"{prefix}_REF_HIGH_SUMMARY": ref_high,
         f"{prefix}_REF_LOW_SUMMARY": ref_low,
         f"{prefix}_DEALING_RANGE": dealing_range,
+        f"{prefix}_RANGE_BOX": format_range_box_summary(
+            analysis.range_box,
+            price_format=price_format,
+            exhaustion_touches=config.range_exhaustion_touches,
+        ),
+        f"{prefix}_VOLATILITY_RATIO": _volatility_ratio(analysis),
         f"{prefix}_VOLUME_RELATIVE": _volume_relative(analysis),
         f"{prefix}_VOLUME_SPIKE": _volume_spike(analysis),
         f"{prefix}_INTERVAL_LABEL": interval_label,
@@ -619,7 +683,14 @@ def render_structure_context_block(
     lines = [
         f"### Konteks Struktur Pasar ({interval_lbl})",
         f"- Klasifikasi Struktur (Mekanis): {analysis.structure_class.value}",
+        f"- Regime Pasar (Mekanis): {analysis.market_regime.value}",
         dealing_range,
+        format_range_box_summary(
+            analysis.range_box,
+            price_format=config.price_format,
+            exhaustion_touches=config.range_exhaustion_touches,
+        ),
+        f"- Kompresi Volatilitas (rasio ATR vs rata-rata 50 bar): {_volatility_ratio(analysis)}",
         f"- Equal Highs (Liquidity Pool): {eq_highs}",
         f"- Equal Lows (Liquidity Pool): {eq_lows}",
         "",

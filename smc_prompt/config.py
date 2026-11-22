@@ -433,6 +433,24 @@ DEFAULT_OB_TABLE_ROWS: int = 5
 #: Batas jarak maksimum POI (FVG/OB) pada MTF dan LTF terhadap current_price
 #: dalam kelipatan ATR(14) timeframe terkait (ADR-0003).
 DEFAULT_MAX_POI_ATR_MULT: Decimal = Decimal("5.0")
+#: Jumlah swing terbaru untuk mendeteksi klaster batas Range Box aktif (ADR-0006).
+DEFAULT_RANGE_WINDOW_SWINGS: int = 12
+#: Toleransi sentuhan (touch) batas Range Box dalam kelipatan ATR(14), terpisah dari
+#: ``equal_levels_atr_mult`` milik pool EQH/EQL (ADR-0006).
+DEFAULT_RANGE_TOUCH_ATR_MULT: Decimal = Decimal("0.35")
+#: Jumlah minimal touch pada batas atas dan batas bawah untuk regime Horizontal Range.
+DEFAULT_RANGE_MIN_TOUCHES: int = 2
+#: Lebar Range Box minimal dalam kelipatan ATR(14); di bawah nilai ini ditandai Too Narrow.
+DEFAULT_RANGE_MIN_WIDTH_ATR_MULT: Decimal = Decimal("2.0")
+#: Batas persentase zona ekstrem Range Box (<=25% = Extreme Low, >=75% = Extreme High).
+DEFAULT_RANGE_EXTREME_PCT: Decimal = Decimal("25")
+#: Ambang jumlah touch batas range yang menandakan risiko kejenuhan (Boundary Exhaustion).
+DEFAULT_RANGE_EXHAUSTION_TOUCHES: int = 4
+#: Jumlah bar baseline rolling ATR(14) untuk metrik kompresi volatilitas.
+DEFAULT_VOLATILITY_BASELINE_PERIOD: int = 50
+#: Ambang rasio ATR saat ini vs baseline untuk status Compressed (<0.75x) & Expanding (>1.25x).
+DEFAULT_VOLATILITY_COMPRESSED_MULT: Decimal = Decimal("0.75")
+DEFAULT_VOLATILITY_EXPANDING_MULT: Decimal = Decimal("1.25")
 DEFAULT_CONTEXT_BUFFER: int = 50
 FETCH_LIMIT_MAX: int = 1000
 DEFAULT_REQUEST_TIMEOUT: float = 10.0
@@ -727,6 +745,16 @@ def fmt_ltf_datetime(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%m-%d %H:%M")
 
 
+def fmt_status_with_recency(
+    status: str, sweep_age_candles: int | None
+) -> str:
+    """Format token status level dengan umur sweep ``(Nc)`` bila statusnya berupa sweep."""
+
+    if status in ("wick_sweep", "reclaim_sweep") and sweep_age_candles is not None:
+        return f"{status}({sweep_age_candles}c)"
+    return status
+
+
 def fmt_generated_at(moment: datetime) -> str:
     """``GENERATED_AT_UTC`` format: ``%Y-%m-%dT%H:%M:%SZ``."""
 
@@ -805,6 +833,15 @@ class Config:
     fvg_table_rows: int = DEFAULT_FVG_TABLE_ROWS
     ob_table_rows: int = DEFAULT_OB_TABLE_ROWS
     max_poi_atr_mult: Decimal = DEFAULT_MAX_POI_ATR_MULT
+    range_window_swings: int = DEFAULT_RANGE_WINDOW_SWINGS
+    range_touch_atr_mult: Decimal = DEFAULT_RANGE_TOUCH_ATR_MULT
+    range_min_touches: int = DEFAULT_RANGE_MIN_TOUCHES
+    range_min_width_atr_mult: Decimal = DEFAULT_RANGE_MIN_WIDTH_ATR_MULT
+    range_extreme_pct: Decimal = DEFAULT_RANGE_EXTREME_PCT
+    range_exhaustion_touches: int = DEFAULT_RANGE_EXHAUSTION_TOUCHES
+    volatility_baseline_period: int = DEFAULT_VOLATILITY_BASELINE_PERIOD
+    volatility_compressed_mult: Decimal = DEFAULT_VOLATILITY_COMPRESSED_MULT
+    volatility_expanding_mult: Decimal = DEFAULT_VOLATILITY_EXPANDING_MULT
     context_buffer: int = DEFAULT_CONTEXT_BUFFER
     fetch_limit_max: int = FETCH_LIMIT_MAX
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT

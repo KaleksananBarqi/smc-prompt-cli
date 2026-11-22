@@ -41,6 +41,7 @@ Bertindaklah sebagai **Senior ICT/SMC Risk & Setup Validator**. Tugas Anda adala
 > 1. Memeriksa apakah pantulan harga terdekat (*Closest Approach*) telah melaju jauh (*front-runned*) ke target TP1 sehingga order harus **DIBATALKAN**.
 > 2. Memeriksa apakah target TP1/DOL sudah tersapu duluan (*swept*) tanpa menjemput limit order, sehingga order harus **DIBATALKAN**.
 > 3. Memeriksa apakah setup **MASIH FRESH** sehingga limit order aman tetap dipasang.
+> 4. Memeriksa apakah batas Range Box penyangga (khusus setup Range) sudah berstatus `broken` (≥2 close melawan arah setup / *Regime Shift*), sehingga order harus **DIBATALKAN**.
 {% elif IS_PARTIAL %}
 > ⚠️ **[FAKTA MUTLAK DARI TRADER - PARTIAL FILL]:**
 > Trader menyatakan bahwa **ENTRY 1 (AGGRESSIVE / 40% SIZE) SUDAH TERJEMPUT DAN AKTIF BERJALAN**, sedangkan **ENTRY 2 (MODERATE / 60% SIZE) MASIH PENDING LIMIT DI EXCHANGE**.
@@ -109,8 +110,10 @@ Beri label pada setiap poin analisis: **[FAKTA]** (dari angka di atas), **[INFER
 
 ### B. Evaluasi Draw on Liquidity (DOL) & Dealing Range
 1. Apakah target TP1 ({{TP_PRICE}}) atau *liquidity pool* utama sudah tersapu (*swept*) sebelum entry kita disentuh?
-2. Evaluasi posisi harga di dalam Dealing Range (apakah masih berada di area Discount untuk Long / Premium untuk Short terhadap Equilibrium 50%)?
+2. Evaluasi posisi harga di dalam Dealing Range / Range Box (apakah masih berada di area Discount untuk Long / Premium untuk Short terhadap Equilibrium 50%)?
 3. Jika DOL sudah tersapu, apakah masih ada alasan institusional yang sah untuk mempertahankan pending order di level {{ENTRY_PRICE}}?
+4. **Cek Regime Shift / Range Broken (Khusus Setup Range):** Periksa blok Konteks Struktur Pasar di atas — jika setup berbasis Range Mean-Reversion dan batas Range Box penyangga sudah berstatus `broken` (≥2 candle close melawan arah setup), setup otomatis **INVALID / BATAL** (pilih **Batalkan Limit Order** atau pertimbangkan **Exit**, jangan anggap retest sehat).
+5. **Cek Boundary Exhaustion:** Jika batas Range Box penyangga sudah ditekan berulang kali (`≥ 4` touch / `[Exhaustion Risk]`) tanpa pantulan kuat menuju EQ, waspadai risiko *breakout* menembus SL saat retest ulang dan turunkan confidence.
 
 ### C. Keputusan & Rekomendasi Akhir
 
@@ -120,7 +123,7 @@ Pilih salah satu dari status baku di bawah:
 |---|---|
 | **`[STATUS: FRESH & VALID]`** | Harga belum menjemput entry, belum menempuh >=60% perjalanan ke TP1, DOL belum tersapu. Limit order aman dipertahankan. |
 | **`[STATUS: FRONT-RUNNED]`** | Harga berbalik sebelum entry (ada gap sisa) dan telah menempuh >=60% jarak ke TP1. Batalkan pending order; jangan kejar harga! |
-| **`[STATUS: DOL REACHED / INVALIDATED]`** | Target TP1/DOL utama sudah tersapu duluan sebelum entry tersentuh, atau SL tertembus. Setup batal. |
+| **`[STATUS: DOL REACHED / INVALIDATED]`** | Target TP1/DOL utama sudah tersapu duluan sebelum entry tersentuh, SL tertembus, atau batas Range Box penyangga sudah `broken` (*Regime Shift*) melawan arah setup. Setup batal. |
 | **`[STATUS: PARTIAL FILL / IN PLAY]`** | Entry 1 terisi (40%), Entry 2 masih pending. Pantau posisi E1 menuju TP1/TP2 dan putuskan status pending order E2. |
 | **`[STATUS: TRIGGERED / IN PLAY]`** | Level entry sudah terjemput dan posisi sedang aktif berjalan menuju TP1/TP2. |
 

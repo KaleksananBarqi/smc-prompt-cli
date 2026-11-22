@@ -17,7 +17,9 @@ Bertindaklah sebagai **Senior ICT/SMC Trading Analyst**. Analisis dilakukan meng
 > Data di bawah dihasilkan otomatis dari live market data API ({{provider}}), BUKAN dari observasi visual chart. Perlakukan seluruh angka sebagai [FAKTA] terverifikasi. Anda tidak memiliki akses ke bentuk visual candle/wick di luar angka OHLC yang diberikan — jangan berasumsi detail visual yang tidak tercermin dalam angka ini.
 >
 > **Definisi Tabel:**
-> - **Sequence Swing:** Kolom `stamp,tipe,level,label,status`. Tipe: `SH`=Swing High, `SL`=Swing Low. Label: `HH`=Higher High, `HL`=Higher Low, `LH`=Lower High, `LL`=Lower Low, `EQH`=Equal High, `EQL`=Equal Low, `-`=pertama. Status: `untested` (belum tersentuh), `wick_sweep` (wick menembus tapi close tertolak), `reclaim_sweep` (close tembus 1 candle lalu langsung reclaim di candle berikutnya), `pending_break` (baru 1 candle close menembus), `broken` (terkonfirmasi break structural ≥2 candle close berturut-turut).
+> - **Sequence Swing:** Kolom `stamp,tipe,level,label,status`. Tipe: `SH`=Swing High, `SL`=Swing Low. Label: `HH`=Higher High, `HL`=Higher Low, `LH`=Lower High, `LL`=Lower Low, `EQH`=Equal High, `EQL`=Equal Low, `-`=pertama. Status: `untested` (belum tersentuh), `wick_sweep(Nc)` (wick menembus tapi close tertolak, terjadi `N` candle tertutup lalu), `reclaim_sweep(Nc)` (close tembus 1 candle lalu langsung reclaim di candle berikutnya, selesai `N` candle lalu — segar bila `≤5c` MTF / `≤8c` LTF), `pending_break` (baru 1 candle close menembus), `broken` (terkonfirmasi break structural ≥2 candle close berturut-turut).
+> - **Regime Pasar (Mekanis):** `Trending` (tren searah), `Horizontal Range` (sideways multi-touch sehat), `Contraction/Squeeze` (LH+HL menyempit — dilarang mean-reversion), `Broadening/Chop` (HH+LL/liar — wajib `NO VALID SETUP`), `Breakout/Transition` (batas range/swing pelindung baru `pending_break`/`broken`).
+> - **Range Box & Kompresi Volatilitas:** Range Box memetakan batas konsolidasi aktif `Low–High`, `EQ (50%)`, posisi harga `%` (`Extreme Zone ≤25%` / `≥75%` vs `Middle Chop Zone 25%–75%`), lebar (`Too Narrow` bila `<2.0xATR`), jumlah touch (`[Exhaustion Risk]` bila `≥4`), serta rasio kompresi ATR terhadap rata-rata 50 bar (`Compressed <0.75x`, `Normal`, `Expanding >1.25x`).
 > - **FVG Mekanis:** Kolom `stamp,tipe,lower,upper,ce,status`. Tipe: `BULL`=Bullish FVG, `BEAR`=Bearish FVG. `ce`=Consequent Encroachment (50% midpoint). Menampilkan gap `unfilled` (atau `filled` dalam <= 3 candle terakhir).
 > - **Order Block Aktif:** Kolom `stamp,tipe,lower,upper,mt,status`. Tipe: `BULL_OB`=Bullish OB, `BEAR_OB`=Bearish OB. `mt`=Mean Threshold (50% level). Status: `unmitigated` (belum tersentuh), `tapped` (wick masuk zona / menyentuh mt tapi body belum close menembus).
 > - **MSS / CHoCH (Market Structure Shift):** Penembusan candle close melampaui swing berlawanan terakhir pasca terjadinya liquidity sweep pada zona Inducement.
@@ -25,12 +27,15 @@ Bertindaklah sebagai **Senior ICT/SMC Trading Analyst**. Analisis dilakukan meng
 
 ### Ringkasan Data HTF ({{HTF_INTERVAL_LABEL}})
 - Klasifikasi struktur (mekanis): {{HTF_STRUCTURE_CLASS}}
+- Regime pasar (mekanis): {{HTF_REGIME}}
 {{HTF_REF_HIGH_SUMMARY}}
 {{HTF_REF_LOW_SUMMARY}}
 {{HTF_DEALING_RANGE}}
+{{HTF_RANGE_BOX}}
 {% if INCLUDE_ATR %}
 - ATR(14): {{HTF_ATR14}} (opsional)
 {% endif %}
+- Kompresi volatilitas (rasio ATR vs rata-rata 50 bar): {{HTF_VOLATILITY_RATIO}}
 - Equal Highs (liquidity pool): {{HTF_EQUAL_HIGHS}}
 - Equal Lows (liquidity pool): {{HTF_EQUAL_LOWS}}
 - Volume candle terakhir (relatif thd rata-rata N candle, spike bila ≥ ambang): {{HTF_VOLUME_RELATIVE}}, spike: {{HTF_VOLUME_SPIKE}}
@@ -57,12 +62,15 @@ Bertindaklah sebagai **Senior ICT/SMC Trading Analyst**. Analisis dilakukan meng
 
 ### Ringkasan Data MTF ({{MTF_INTERVAL_LABEL}})
 - Klasifikasi struktur (mekanis): {{MTF_STRUCTURE_CLASS}}
+- Regime pasar (mekanis): {{MTF_REGIME}}
 {{MTF_REF_HIGH_SUMMARY}}
 {{MTF_REF_LOW_SUMMARY}}
 {{MTF_DEALING_RANGE}}
+{{MTF_RANGE_BOX}}
 {% if INCLUDE_ATR %}
 - ATR(14): {{MTF_ATR14}} (opsional)
 {% endif %}
+- Kompresi volatilitas (rasio ATR vs rata-rata 50 bar): {{MTF_VOLATILITY_RATIO}}
 - Equal Highs (liquidity pool): {{MTF_EQUAL_HIGHS}}
 - Equal Lows (liquidity pool): {{MTF_EQUAL_LOWS}}
 - Volume candle terakhir (relatif thd rata-rata N candle, spike bila ≥ ambang): {{MTF_VOLUME_RELATIVE}}, spike: {{MTF_VOLUME_SPIKE}}
@@ -89,12 +97,15 @@ Bertindaklah sebagai **Senior ICT/SMC Trading Analyst**. Analisis dilakukan meng
 
 ### Ringkasan Data LTF ({{LTF_INTERVAL_LABEL}})
 - Klasifikasi struktur (mekanis): {{LTF_STRUCTURE_CLASS}}
+- Regime pasar (mekanis): {{LTF_REGIME}}
 {{LTF_REF_HIGH_SUMMARY}}
 {{LTF_REF_LOW_SUMMARY}}
 {{LTF_DEALING_RANGE}}
+{{LTF_RANGE_BOX}}
 {% if INCLUDE_ATR %}
 - ATR(14): {{LTF_ATR14}} (opsional)
 {% endif %}
+- Kompresi volatilitas (rasio ATR vs rata-rata 50 bar): {{LTF_VOLATILITY_RATIO}}
 - Equal Highs (liquidity pool): {{LTF_EQUAL_HIGHS}}
 - Equal Lows (liquidity pool): {{LTF_EQUAL_LOWS}}
 - Volume candle terakhir (relatif thd rata-rata N candle, spike bila ≥ ambang): {{LTF_VOLUME_RELATIVE}}, spike: {{LTF_VOLUME_SPIKE}}
@@ -133,10 +144,15 @@ Hindari klaim absolut ("pasti", "dijamin", "akan"). Gunakan kalibrasi probabilit
 
 ## 1. Multi-Timeframe Alignment (HTF, MTF & LTF)
 
-- **Hierarki & Resolusi Konflik:** HTF menentukan arah _Draw on Liquidity_ (DOL) utama; MTF menentukan _Dealing Range_ (Premium/Discount thd EQ 50%) & POI; LTF hanya untuk _trigger_ eksekusi (`HTF > MTF > LTF`). Jika HTF Ranging/Mixed, pilih 1 skenario dengan probabilitas tertinggi di Tabel Trading Plan dan nyatakan syarat flip di Bagian 6.
-- **HTF Narrative:** Identifikasi tren makro dan _Draw on Liquidity_ (DOL) dari data HTF di atas. Ke arah mana target likuiditas besar berikutnya? [FAKTA + INFERENSI]
-- **MTF Alignment:** Evaluasi posisi harga di dalam _Dealing Range_ MTF (zona Premium/Discount thd EQ 50%) serta POI aktif (FVG/OB). Apakah mengonfirmasi narasi HTF? [FAKTA + INFERENSI]
-- **LTF Context:** Evaluasi struktur LTF saat ini. Apakah sudah membentuk _trigger_ searah HTF/MTF, atau masih berupa pembentukan _Inducement_ (IDM)? [INFERENSI]
+- **Hierarki & Resolusi Konflik:** HTF menentukan arah _Draw on Liquidity_ (DOL) utama; MTF menentukan _Dealing Range_ / _Range Box_ (Premium/Discount thd EQ 50%) & POI; LTF hanya untuk _trigger_ eksekusi (`HTF > MTF > LTF`).
+- **Aturan Resolusi Regime (HTF vs MTF):**
+  - *HTF `Trending` + MTF `Horizontal Range`:* Perlakukan range MTF sebagai fase re-akumulasi/distribusi; **hanya izinkan entry searah bias tren HTF** (dilarang *counter-trend fade* di batas seberang).
+  - *HTF `Horizontal Range` (atau Sideways):* *Fade* dua arah di ekstrem range (Long di Range Low, Short di Range High) **diizinkan**; pilih **1 sisi prioritas utama** pada Tabel Trading Plan dan nyatakan skenario sisi seberangnya pada Bagian 6.
+  - *`Broadening/Chop`* pada timeframe jangkar: **wajib `NO VALID SETUP`** (dilarang memaksakan *mean-reversion* maupun *breakout*).
+  - *`Contraction/Squeeze`* (LH+HL): **larang *Range Mean-Reversion***; hanya izinkan **`PENDING Breakout`** menunggu syarat Breakout valid di Bagian 4 atau `NO VALID SETUP`.
+- **HTF Narrative:** Identifikasi tren makro / batas Range Box HTF dan _Draw on Liquidity_ (DOL) dari data HTF di atas. Ke arah mana target likuiditas besar berikutnya? [FAKTA + INFERENSI]
+- **MTF Alignment:** Evaluasi posisi harga di dalam _Dealing Range_ / _Range Box_ MTF (apakah di Extreme Zone `≤25%`/`≥75%` atau di `Middle Chop Zone 25%–75%`) serta POI aktif (FVG/OB). Apakah mengonfirmasi narasi HTF? [FAKTA + INFERENSI]
+- **LTF Context:** Evaluasi struktur LTF saat ini. Apakah sudah membentuk _trigger_ searah HTF/MTF, _reclaim_ deviasi range, atau masih berupa pembentukan _Inducement_ (IDM)? [INFERENSI]
 
 ## 2. Pemetaan Likuiditas Ritel & Inducement (IDM)
 
@@ -146,17 +162,23 @@ Hindari klaim absolut ("pasti", "dijamin", "akan"). Gunakan kalibrasi probabilit
 ## 3. Draw on Liquidity (DOL) = Target Take Profit
 
 - Petakan pool likuiditas di sisi berlawanan sebagai **Draw on Liquidity (DOL / External Liquidity)** dengan menggabungkan & meranking: klaster SL ritel mayor (**SSL** di bawah / **BSL** di atas), `Equal Highs/Lows`, batas `Ref High/Low` (Recent/Extreme), dan `Unfilled FVG`.
+- **Khusus Mode Range Mean-Reversion:** Karena ruang gerak di pasar sideways terbatas, kunci **TP1 = `EQ (50%)` Range Box** (atau pool likuiditas internal terdekat sebelum EQ) dan **TP2 = Opposite Range Boundary (`85%–100%` Range Box)**. Jangan menargetkan ekspansi jauh menembus batas range.
 - Tetapkan pool ini sebagai **Target TP1 & TP2** (bukan titik entry). [FAKTA + INFERENSI]
 
 ## 4. Mode Eksekusi, Logika Kontra-Ritel & Status Konfirmasi Entry
 
-Pilih **Mode Eksekusi** berdasarkan keselarasan struktur MTF & LTF terhadap bias HTF:
-- **Mode Continuation (Trend Kuat):** Aktif jika MTF searah bias HTF, struktur LTF sudah searah **ATAU** mencetak `pending_break` / `broken` (BOS/MSS) searah bias, dan terdapat `Unfilled FVG` / `Unmitigated OB` LTF dekat harga saat ini (`≤ 1.5x ATR LTF`). Eksekusi **tidak wajib** menunggu _sweep_ IDM dalam.
-- **Mode Sweep / Reversal (Ranging/Counter):** Aktif jika struktur LTF belum searah bias; **wajib** menunggu `wick_sweep` / `reclaim_sweep` pada zona **Inducement (2b)** diikuti konfirmasi **MSS/CHoCH** LTF menuju **DOL (poin 3)**.
+Pilih **Mode Eksekusi** berdasarkan regime pasar dan keselarasan struktur MTF & LTF terhadap HTF:
+- **Mode Continuation (Trend Kuat) / Mode Breakout (Ekspansi Pasca-Range):**
+  - *Trend Kuat:* Aktif jika MTF searah bias HTF, struktur LTF sudah searah **ATAU** mencetak `pending_break` / `broken` (BOS/MSS) searah bias, dan terdapat `Unfilled FVG` / `Unmitigated OB` LTF dekat harga saat ini (`≤ 1.5x ATR LTF`). Eksekusi **tidak wajib** menunggu _sweep_ IDM dalam.
+  - *Breakout Pasca-Range:* Beralih dari Range ke Breakout **hanya** jika ketiga syarat kumulatif terpenuhi: (1) batas Range Box berstatus `broken` (≥2 close berturut-turut di luar range, bukan `pending_break`), (2) terdapat bukti *displacement* (`Unfilled FVG` menembus keluar range **atau** `Volume Spike = yes`), dan (3) entry dilakukan pada *pullback/retest* ke FVG/OB breakout atau batas range yang berubah fungsi (*Breaker/Flip*), bukan mengejar harga di puncak breakout.
+- **Mode Sweep / Reversal (Pullback/Counter):** Aktif pada tren/transisi jika struktur LTF belum searah bias; **wajib** menunggu `wick_sweep` / `reclaim_sweep` segar pada zona **Inducement (2b)** diikuti konfirmasi **MSS/CHoCH** LTF menuju **DOL (poin 3)**.
+- **Mode Range Mean-Reversion (Horizontal Range):** Aktif jika regime `Horizontal Range` valid (`Width ≥ 2.0xATR`, bukan `Too Narrow`, bukan `Broadening/Chop`/`Contraction/Squeeze`) serta mematuhi aturan HTF vs MTF di Bagian 1.
+  - *Extreme Zone Only:* Entry hanya valid di zona ekstrem (`≤ 25%` atau `≥ 75%` Range Box, termasuk pasca-deviasi di luar `0%`/`100%`). Area **`25%–75%` (`Middle Chop Zone`)** **dilarang keras** untuk entry *fresh* (status maksimal `PENDING` atau `NO VALID SETUP`).
+  - *Deviation-First (Wajib Sweep Segar):* Dilarang memasang limit order polos tepat di depan garis batas Range Box / `EQH` / `EQL`. Wajib menunggu `wick_sweep` / `reclaim_sweep` **segar (`≤ 5c` pada MTF atau `≤ 8c` pada LTF; lebih tua = basi)** keluar batas range + reclaim + konfirmasi **MSS/CHoCH** LTF, lalu gunakan Dual-Entry pada POI pasca-reclaim dengan SL di balik *wick deviation*.
 
 Tetapkan salah satu **Status Setup** berikut secara eksplisit:
-- **Tipe A — `ACTIVE / TRIGGERED` `[FAKTA]`:** Syarat Mode Eksekusi terpilih sudah terpenuhi pada data candle tertutup di atas.
-- **Tipe B — `PENDING / CONDITIONAL` `[INFERENSI]`:** Harga masih menunggu _pullback_ ke POI atau menunggu syarat _sweep_ IDM + _close_ **MSS/CHoCH** spesifik pada candle tertutup.
+- **Tipe A — `ACTIVE / TRIGGERED` `[FAKTA]`:** Syarat Mode Eksekusi terpilih (termasuk syarat sweep segar untuk Mode Range/Sweep) sudah terpenuhi pada data candle tertutup di atas.
+- **Tipe B — `PENDING / CONDITIONAL` `[INFERENSI]`:** Harga masih menunggu _pullback_ ke POI/ekstrem range, menunggu syarat _sweep_ deviasi + _reclaim_ + _close_ **MSS/CHoCH**, atau menunggu konfirmasi Breakout `broken` ≥2 close + retest.
 
 ## 5. Trading Plan (Dual-Entry & Blended Reference)
 
@@ -170,25 +192,27 @@ Isi tabel di bawah menggunakan 2 tingkat harga entry (`Entry 1 — Aggressive` d
 | Parameter | Nilai |
 |---|---|
 | Bias | Bullish / Bearish |
-| Status Setup | ACTIVE (Triggered) / PENDING (Conditional) — [Mode Continuation / Mode Sweep] |
+| Status Setup | ACTIVE (Triggered) / PENDING (Conditional) — [Mode Continuation / Mode Breakout / Mode Sweep / Mode Range] |
 | Entry 1 (Aggressive) | [level spesifik = Proximal Edge POI + buffer 0.10x ATR LTF (40% size / Opsi Agresif)] |
 | Entry 2 (Moderate) | [level spesifik = 50% ce FVG / mt OB / post-sweep IDM (60% size / Opsi Moderat)] |
 | Entry | [level spesifik = Blended Entry (0.4×E1 + 0.6×E2) — acuan 1R & RRR] |
 | Alasan Entry | [justifikasi E1, E2, & kondisi konfirmasi berbasis data di atas + label [FAKTA]/[INFERENSI]/[SPEKULASI]] |
 | Stop Loss | [level spesifik] |
 | Jarak Risiko (1R) | [`|Entry - SL|` = nominal poin (X.XX% dari Entry) → Pos Size = Risk($) / X.XX%] |
-| Alasan SL | [invalidasi struktur di luar swing/sweep + buffer spread/taker fee ~0.05%–0.10%] |
-| TP1 | [level spesifik = pool DOL terdekat dari poin 3] |
+| Alasan SL | [invalidasi struktur di luar swing/wick deviation + buffer spread/taker fee ~0.05%–0.10%] |
+| TP1 | [level spesifik = pool DOL terdekat dari poin 3, atau EQ (50%) Range Box untuk Mode Range] |
 | R multiple TP1 | [mis. 1.6R (Blended) / 1.2R (E1) — jelaskan dasar angka R ini] |
-| Alasan TP1 | [pool likuiditas DOL / Unfilled FVG yang dituju] |
-| TP2 | [level spesifik = pool DOL utama berikutnya dari poin 3] |
+| Alasan TP1 | [pool likuiditas DOL / Unfilled FVG / EQ Range Box yang dituju] |
+| TP2 | [level spesifik = pool DOL utama berikutnya dari poin 3, atau Opposite Range Boundary untuk Mode Range] |
 | R multiple TP2 | [mis. 2.5R (Blended) — jelaskan dasar angka R ini] |
-| Alasan TP2 | [pool likuiditas DOL utama / level berikutnya yang dituju] |
+| Alasan TP2 | [pool likuiditas DOL utama / batas seberang Range Box yang dituju] |
 
-**Aturan RRR:** Syarat konfluensi `RRR ≥ 1:2` dihitung menggunakan jarak **Entry (Blended) ke TP2 (Main DOL)**, dengan batas kelayakan minimum **TP1 ≥ 1:1.2 (dari Entry 1) atau ≥ 1:1.5 (dari Entry Blended)**. Jangan menekan `Entry 1` terlalu dalam hanya demi memaksakan angka 2R pada TP1. Jika RRR di bawah ambang tersebut → nyatakan eksplisit dan turunkan confidence. Jika tidak ada setup jelas → **"NO VALID SETUP — wait for clearer structure"** adalah jawaban sah.
+**Aturan RRR:** Syarat konfluensi `RRR ≥ 1:2` dihitung menggunakan jarak **Entry (Blended) ke TP2 (Main DOL / Opposite Range)**, dengan batas kelayakan minimum **TP1 ≥ 1:1.2 (dari Entry 1) atau ≥ 1:1.5 (dari Entry Blended)**. Jangan menekan `Entry 1` terlalu dalam hanya demi memaksakan angka 2R pada TP1. Jika RRR di bawah ambang tersebut → nyatakan eksplisit dan turunkan confidence. Jika tidak ada setup jelas (atau regime `Broadening/Chop`, `Too Narrow`, atau harga terjebak di `Middle Chop Zone 25%–75%` tanpa trigger) → **"NO VALID SETUP — wait for clearer structure"** adalah jawaban sah.
 
 ## 6. Kesimpulan, Rubrik Confidence & Invalidasi
 
-- **Skor Konfluensi (0–5):** (+1) HTF DOL searah | (+1) Harga di zona Premium/Discount MTF yang tepat thd EQ 50% | (+1) Sweep IDM jelas (Mode Sweep) ATAU Alignment LTF + POI dekat ≤1.5x ATR (Mode Continuation) | (+1) Konfluensi POI LTF (FVG `ce`/OB `mt`/MSS) & sesi Killzone/Volume | (+1) RRR Blended ke TP2 (Main DOL) ≥ 1:2 (dengan TP1 ≥ 1:1.2 dari E1).
-- **Confidence Level:** High (4–5 poin) / Medium (3 poin) / Low (≤2 poin → wajib pertimbangkan NO VALID SETUP).
-- **Invalidasi & Skenario Flip (1 Kalimat):** Level harga spesifik yang membatalkan setup ini beserta syarat singkat jika struktur berbalik arah (flip bias).
+- **Skor Konfluensi (0–5):** Pilih rubrik sesuai Mode Eksekusi aktif:
+  - *Trend / Breakout / Sweep:* (+1) HTF DOL searah atau Breakout valid (`broken` ≥2 close + displacement) | (+1) Harga di zona Premium/Discount MTF yang tepat thd EQ 50% | (+1) Sweep IDM segar (Mode Sweep) ATAU Alignment LTF + POI dekat ≤1.5x ATR (Mode Continuation/Breakout) | (+1) Konfluensi POI LTF (FVG `ce`/OB `mt`/MSS) & sesi Killzone/Volume | (+1) RRR Blended ke TP2 (Main DOL) ≥ 1:2 (dengan TP1 ≥ 1:1.2 dari E1).
+  - *Range Mean-Reversion:* (+1) Regime `Horizontal Range` valid (`Width ≥ 2.0xATR`, bukan `Broadening/Chop`) & selaras HTF (atau HTF sendiri Range) | (+1) Lokasi harga di Extreme Zone (`≤25%` / `≥75%`) atau baru *reclaim* dari luar batas range | (+1) *Deviation Sweep* segar (`≤5c` MTF / `≤8c` LTF) pada batas range + konfirmasi MSS/CHoCH LTF | (+1) Konfluensi POI LTF (FVG `ce`/OB `mt`/Breaker pasca-reclaim) & sesi Killzone/Volume (atau SMT BTC/Funding ekstrem) | (+1) RRR Blended ke TP2 (Opposite Range) ≥ 1:2 (dengan TP1 EQ ≥ 1:1.2 dari E1).
+- **Confidence Level:** High (4–5 poin) / Medium (3 poin) / Low (≤2 poin → wajib NO VALID SETUP).
+- **Invalidasi & Skenario Flip (1 Kalimat):** Level harga spesifik yang membatalkan setup ini beserta syarat singkat jika struktur berbalik arah (flip bias atau skenario sisi seberang saat HTF Range).

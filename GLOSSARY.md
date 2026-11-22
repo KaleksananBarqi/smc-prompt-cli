@@ -98,3 +98,35 @@ Kronologi urutan pertama kali harga menyentuh level-level kritis perdagangan (*e
 Konfigurasi terstandardisasi untuk analisis multi-timeframe 3-Tier (HTF, MTF, LTF) yang diselaraskan dengan ritme eksekusi dan durasi holding trading, mencakup preset `intraday` (default: 1d/1h/15m), `sniper` (4h/1h/5m), `balanced` (4h/1h/15m), `swing` (1d/4h/1h), dan `scalp` (1h/15m/5m).
 _Avoid_: Timeframe Profile, Strategy Mode, Chart Template.
 
+### Market Regime
+Klasifikasi kondisi pasar mekanis di Layer A yang memisahkan struktur menjadi lima status baku secara otomatis (`Trending`, `Horizontal Range`, `Contraction/Squeeze`, `Broadening/Chop`, dan `Breakout/Transition`) terlepas dari `StructureClass` agar LLM dapat memilih playbook eksekusi yang tepat.
+_Avoid_: Market Bias, Market Mood, Trend State.
+
+### Horizontal Range
+Regime pasar sideways teratur yang memiliki minimal $\ge 2$ *touch* pada batas atas dan $\ge 2$ *touch* pada batas bawah dalam toleransi `0.35 × ATR` yang belum berstatus `broken` atau `pending_break`.
+_Avoid_: Sideways Chop, Dead Market.
+
+### Range Box
+Peta batas konsolidasi aktif (`Low–High`) yang diekstrak dari klaster pantulan *range swings* terkini beserta titik tengah `EQ (50%)`, posisi persentase harga (`0%–100%`), lebar dalam `%` dan `×ATR` (ditandai `Too Narrow` bila `< 2.0 × ATR`), serta *touch count* masing-masing batas.
+_Avoid_: Consolidation Box, Price Channel.
+
+### Middle Chop Zone
+Area tengah *Range Box* pada rentang persentase `25%–75%` di sekitar `EQ (50%)` yang dilarang untuk eksekusi *entry fresh* pada *Mode Range Mean-Reversion* karena rasio risiko-imbalan buruk dan rawan *whipsaw*.
+_Avoid_: Mid-Range Noise, Neutral Band.
+
+### Deviation Sweep
+Sapuan likuiditas manipulatif (`wick_sweep` atau `reclaim_sweep`) yang menembus sesaat keluar dari batas `0%` atau `100%` *Range Box* lalu berbalik masuk kembali (*reclaim*), berfungsi sebagai syarat wajib (*Deviation-First*) sebelum konfirmasi entry *Mode Range Mean-Reversion*.
+_Avoid_: Fake Breakout Trade, S/R Bounce.
+
+### Sweep Recency
+Umur terjadinya `wick_sweep` atau penyelesaian `reclaim_sweep` terakhir yang diukur dalam jumlah candle tertutup (`Nc`, di mana `0c` berarti baru terjadi pada candle tertutup terakhir). Dianggap masih segar apabila `<= 5c` pada MTF atau `<= 8c` pada LTF.
+_Avoid_: Sweep Age Flag, Freshness Timer.
+
+### Volatility Compression (ATR Ratio)
+Metrik perbandingan `ATR(14)` saat ini terhadap rata-rata `ATR(14)` 50 bar terakhir pada seri tertutup yang sama untuk mendeteksi fase penyempitan energi (`Compressed < 0.75x`), kondisi wajar (`Normal 0.75x–1.25x`), atau ekspansi (`Expanding > 1.25x`).
+_Avoid_: Volatility Squeeze Score, ATR Momentum.
+
+### Boundary Exhaustion
+Kondisi kejenuhan batas *Range Box* akibat pengujian berulang kali (`>= 4` *touch*, ditandai `[Exhaustion Risk]`) tanpa pantulan kuat menuju `EQ`, yang meningkatkan probabilitas tembusnya batas tersebut oleh *breakout*.
+_Avoid_: Weak Support, Over-Tested Line.
+

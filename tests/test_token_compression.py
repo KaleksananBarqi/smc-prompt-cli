@@ -705,10 +705,12 @@ def test_smc_v2_prompt_instructions_restructuring(tmp_path: Path) -> None:
     assert "Equal Highs/Lows" in prompt
     assert "Unfilled FVG" in prompt
 
-    # 5. Bagian 4 wajib membedakan Mode Eksekusi (Continuation vs Sweep) dan Tipe A/B
+    # 5. Bagian 4 wajib membedakan Mode Eksekusi (Continuation/Breakout, Sweep, dan Range) dan Tipe A/B
     assert "## 4. Mode Eksekusi, Logika Kontra-Ritel & Status Konfirmasi Entry" in prompt
     assert "Mode Continuation (Trend Kuat)" in prompt
-    assert "Mode Sweep / Reversal (Ranging/Counter)" in prompt
+    assert "Mode Breakout (Ekspansi Pasca-Range)" in prompt
+    assert "Mode Sweep / Reversal (Pullback/Counter)" in prompt
+    assert "Mode Range Mean-Reversion (Horizontal Range)" in prompt
     assert "Tipe A — `ACTIVE / TRIGGERED` `[FAKTA]`" in prompt
     assert "Tipe B — `PENDING / CONDITIONAL` `[INFERENSI]`" in prompt
 
@@ -724,9 +726,13 @@ def test_smc_v2_prompt_instructions_restructuring(tmp_path: Path) -> None:
     assert "RRR aktual (TP1)" not in prompt
     assert "RRR aktual (TP2)" not in prompt
 
-    # 7. Bagian 6 wajib memuat Rubrik Skor Konfluensi (0-5), Confidence Level, dan Invalidasi & Skenario Flip
+    # 7. Bagian 6 wajib memuat Rubrik Skor Konfluensi (0-5) adaptif, Confidence Level, dan Invalidasi & Skenario Flip
     assert "## 6. Kesimpulan, Rubrik Confidence & Invalidasi" in prompt
     assert "**Skor Konfluensi (0–5):**" in prompt
+    assert "*Trend / Breakout / Sweep:*" in prompt
+    assert "*Range Mean-Reversion:*" in prompt
+    assert "Regime pasar (mekanis):" in prompt
+    assert "- Range Box:" in prompt
     assert "High (4–5 poin)" in prompt
     assert "Medium (3 poin)" in prompt
     assert "Low (≤2 poin" in prompt

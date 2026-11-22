@@ -53,12 +53,12 @@ tinggal menjalankan satu perintah lalu menempelkan hasilnya ke LLM mana pun.
 - **Pengayaan Konteks Pasar Otomatis (Binance-First Enrichment):**
   - **Konteks Derivatif (`DERIVATIVES_CONTEXT`):** Menarik *Funding Rate*, *Open Interest* (OI), dan perubahan 4H (`OI Delta 4H`) secara otomatis untuk pasangan kripto (prioritas Binance Futures dengan *fallback* anggun ke Bitunix, MEXC, atau Gate.io).
   - **Acuan Struktur BTC & Deteksi SMT Divergence (`BTC_BENCHMARK`):** Saat menganalisis *altcoin* (simbol kripto selain BTC), sistem otomatis menyertakan ringkasan struktur HTF/MTF `BTCUSDT` beserta status swing terbarunya agar LLM dapat memvalidasi *Smart Money Technique (SMT) Divergence* secara kuantitatif.
-- **Kerangka Analisis SMC/ICT v2 Terstruktur:** Template prompt membimbing LLM melalui pemisahan tegas antara **Inducement (IDM / *internal liquidity trap*)** vs **Draw on Liquidity (DOL / target eksternal)**, **Sesi & Killzone UTC** (Asian Range, London Open, NY AM/PM), dual-skenario eksekusi **Tipe A (Active Entry)** vs **Tipe B (Pending Confirmation)**, kalkulasi **Position Sizing `1R` & Buffer Taker Fee**, serta **Rubrik Skor Konfluensi (0–5)** dengan batas tegas `NO TRADE` jika skor `< 3/5`.
+- **Kerangka Analisis SMC/ICT v2 Terstruktur & Dual-Playbook Sideways:** Template prompt membimbing LLM melalui pemisahan tegas antara **Inducement (IDM / *internal liquidity trap*)** vs **Draw on Liquidity (DOL / target eksternal)**, **Sesi & Killzone UTC** (Asian Range, London Open, NY AM/PM), **3 Mode Eksekusi Otomatis** (`Mode Continuation / Breakout` dengan syarat kumulatif `broken ≥2 close + displacement + retest`, `Mode Sweep / Reversal`, serta **`Mode Range Mean-Reversion`** berbasis *Deviation-First* di zona ekstrem `≤25%` / `≥75%` sambil memblokir `Middle Chop 25%–75%`), **Dual-Entry (`Entry 1 Aggressive`, `Entry 2 Moderate`, `Entry` Blended)**, kalkulasi **Position Sizing `1R` & Buffer Taker Fee**, serta **Rubrik Skor Konfluensi Adaptif (0–5)** (cabang Trend/Breakout/Sweep dan cabang khusus Range Mean-Reversion) dengan batas tegas `NO VALID SETUP` jika skor `≤ 2/5` atau regime `Broadening/Chop`.
 - **Dua lapisan payload** yang disuntikkan ke prompt:
   - **Layer A — Computed Summary:** harga saat ini, swing high/low terdeteksi
-    (harga + timestamp), **sequence swing berlabel** (HH/HL/LH/LL/EQH/EQL) lengkap dengan **status likuiditas 5 level** (`untested`, `wick_sweep`, `reclaim_sweep`, `pending_break`, `broken`),
-    klasifikasi struktur mekanis (otomatis turun ke `Ranging/Mixed` apabila *protected swing* `HL`/`LH` terakhir sudah `broken`), **Dealing Range & Equilibrium (EQ 50%)** dari batas swing aktif (non-`broken`) yang mengapit harga beserta zona valuasi (`DISCOUNT` / `PREMIUM` / `AT EQ`), **equal highs/lows (liquidity pool aktif)** yang menyaring level `broken` dan memvalidasi sisi harga (`EQH >= current_price`, `EQL <= current_price`),
-    **Fair Value Gap (FVG) mekanis** (3-candle, hanya menyaring gap `unfilled` atau yang baru `filled` dalam $\le 3$ candle terakhir), **Order Block (OB) mekanis** berbasis FVG displacement lengkap dengan 50% *Mean Threshold* (`mt`) dan status aktif (`unmitigated`, `tapped`; OB `invalidated` disaring keluar), **tiga jenis referensi level** (recent / nearest /
+    (harga + timestamp), **sequence swing berlabel** (HH/HL/LH/LL/EQH/EQL) lengkap dengan **status likuiditas 5 level + Sweep Recency** (`untested`, `wick_sweep(Nc)`, `reclaim_sweep(Nc)`, `pending_break`, `broken`),
+    klasifikasi struktur mekanis (otomatis turun ke `Ranging/Mixed` apabila *protected swing* `HL`/`LH` terakhir sudah `broken`), **Market Regime (Mekanis) 5 kelas** (`Trending`, `Horizontal Range`, `Contraction/Squeeze`, `Broadening/Chop`, `Breakout/Transition`) yang berjalan 100% otomatis tanpa flag manual, **Dealing Range & Equilibrium (EQ 50%)**, **Range Box aktif** (batas konsolidasi multi-touch dengan toleransi terpisah `0.35×ATR`, posisi harga `0%–100%`, zona ekstrem vs `Middle Chop`, lebar `%` & `×ATR` dengan guard `Too Narrow < 2.0×ATR`, serta *touch count* beserta tanda `[Exhaustion Risk]` bila `≥ 4` touch), **Kompresi Volatilitas (`ATR Ratio` vs rata-rata 50 bar)** (`Compressed <0.75x`, `Normal`, `Expanding >1.25x`), **equal highs/lows (liquidity pool aktif)** yang menyaring level `broken` dan memvalidasi sisi harga (`EQH >= current_price`, `EQL <= current_price`),
+    **Fair Value Gap (FVG) mekanis** (3-candle lengkap dengan 50% *Consequent Encroachment* `ce`, hanya menyaring gap `unfilled` atau yang baru `filled` dalam $\le 3$ candle terakhir, serta filter jarak `≤ 5.0×ATR` pada MTF/LTF), **Order Block (OB) mekanis** berbasis FVG displacement lengkap dengan 50% *Mean Threshold* (`mt`) dan status aktif (`unmitigated`, `tapped`; OB `invalidated` disaring keluar), **tiga jenis referensi level** (recent / nearest /
     window-extreme) diringkas secara padat, metrik jarak, dan
     ATR(14) opsional. Jarak swing juga disajikan **ternormalisasi ATR**
     (`x{n}×ATR`), ATR(14) diringkas sebagai **persentase harga**
@@ -322,21 +322,21 @@ konstanta `DEFAULT_BASE_URLS`.
   dibulatkan menjadi integer deterministik. Secara default hanya merender
   candle tail (20 HTF, 30 MTF, 40 LTF) untuk efisiensi token, atau seluruh
   candle kalkulasi bila menggunakan flag `--full-candles`.
-- Setiap blok `Ringkasan Data [TF]` memuat baris **Dealing Range (Recent)** dari batas swing aktif (non-`broken`) yang mengapit harga saat ini, nilai titik tengah **EQ (50%)**, serta posisi valuasi harga (`DISCOUNT`, `PREMIUM`, atau `AT EQ`).
+- Setiap blok `Ringkasan Data [TF]` memuat baris **Klasifikasi struktur**, **Regime pasar (mekanis)** (`Trending`, `Horizontal Range`, `Contraction/Squeeze`, `Broadening/Chop`, `Breakout/Transition`), **Dealing Range (Recent)** + `EQ (50%)`, **Range Box** (batas klaster konsolidasi, posisi `%` & zona, lebar `%`/`×ATR` + flag `Too Narrow`, *touch count* + `[Exhaustion Risk]`), serta **Kompresi volatilitas (rasio ATR vs rata-rata 50 bar)**.
 - Prompt memuat **tabel sequence swing** (oldest→newest, maksimum
   `swings_table_rows = 12` baris) berformat 5 kolom:
   `stamp,tipe,level,label,status` (tipe `SH`/`SL`, label `HH`/`HL`/`LH`/`LL`/`EQH`/`EQL`/`-`,
-  dan status likuiditas `untested`/`wick_sweep`/`reclaim_sweep`/`pending_break`/`broken`).
+  dan status likuiditas `untested`/`wick_sweep(Nc)`/`reclaim_sweep(Nc)`/`pending_break`/`broken`).
 - Prompt memuat **tabel FVG mekanis (unfilled)** per timeframe (oldest→newest,
   maksimum `fvg_table_rows = 8` gap) dengan baris:
-  `stamp,tipe,lower,upper,status` (tipe `BULL`/`BEAR`, menyaring hanya gap `unfilled`
-  atau gap `filled` yang baru tertembus dalam $\le 3$ candle terakhir).
+  `stamp,tipe,lower,upper,ce,status` (tipe `BULL`/`BEAR`, `ce` 50% *Consequent Encroachment*, menyaring hanya gap `unfilled`
+  atau gap `filled` yang baru tertembus dalam $\le 3$ candle terakhir, serta radius `≤ 5.0×ATR` pada MTF/LTF).
 - Prompt memuat **tabel Order Block Aktif** per timeframe (oldest→newest,
   maksimum `ob_table_rows = 5` baris) dengan baris:
   `stamp,tipe,lower,upper,mt,status` (tipe `BULL_OB`/`BEAR_OB`, level 50% Mean Threshold `mt`,
   dan hanya menyaring status aktif `unmitigated`/`tapped` — OB `invalidated` dikecualikan agar tidak memakan kuota slot aktif).
 - Seluruh blok data per timeframe disusun konsisten:
-  1. Ringkasan Data [TF] (struktur, summary referensi level padat, Dealing Range + EQ 50%, pool equal levels aktif, volume)
+  1. Ringkasan Data [TF] (struktur, regime pasar, summary referensi level padat, Dealing Range + EQ 50%, Range Box, ATR & kompresi volatilitas, pool equal levels aktif, volume)
   2. Sequence Swing Terdeteksi [TF]
   3. FVG Mekanis (Unfilled) [TF]
   4. Order Block Aktif [TF]
@@ -729,7 +729,7 @@ smc-prompt SOLUSDT --validate-setup --status partial --entry1 140 --entry2 136 -
 Berkas ditulis ke `<output_dir>/<SYMBOL>-VALIDATION-<TIMESTAMP>.md` dan disalin ke clipboard. Prompt ini memuat:
 - **Fakta Kuantitatif Setup:** Level Entry 1, Entry 2, Blended Entry (acuan 1R & RRR), Stop Loss, Target TP1 (Nearest DOL), Target TP2 (Main DOL), rasio RRR terencana, status order trader, titik pendekatan terdekat (*closest approach*), selisih jarak ke Entry 1 dan Entry 2 (dalam harga dan kelipatan ATR), status mitigasi entry, status DOL, serta **Rasio Jelajah Target (*Target Travel Ratio* dihitung dari E1 ➔ TP1)**.
 - **Konteks Derivatif & Benchmark BTC:** Funding Rate, Open Interest, dan benchmarking struktural `BTCUSDT` otomatis disertakan untuk pairs kripto live.
-- **Konteks Struktur Pasar Layer-A:** Dealing Range & EQ 50% (Premium vs Discount), Sequence Swings mekanis, FVG dengan Consequent Encroachment (`ce`), dan Order Block aktif (`mt`).
+- **Konteks Struktur Pasar Layer-A:** Klasifikasi struktur & **Regime Pasar (Mekanis)**, Dealing Range & **Range Box** (posisi `%`, lebar `×ATR`, *touch count*), **Kompresi Volatilitas (`ATR Ratio`)**, Sequence Swings mekanis dengan umur sweep `(Nc)`, FVG dengan Consequent Encroachment (`ce`), dan Order Block aktif (`mt`), dilengkapi pengecekan **Regime Shift / Range Broken** (batal otomatis jika batas range `broken` melawan setup) serta peringatan **Boundary Exhaustion (`≥ 4` touch / `[Exhaustion Risk]`)**.
 - **Indikasi Status Mekanis:**
   - `FRESH`: Limit order belum terjemput dan pantulan harga pasca-pendekatan baru menempuh <60% ke target TP1. Setup segar & valid.
   - `FRONT_RUNNED`: Harga berbalik arah sebelum menyentuh Entry 1 dan telah melaju $\ge 60\%$ menuju target TP1. Risiko *chasing* tinggi / order rawan dibatalkan.
