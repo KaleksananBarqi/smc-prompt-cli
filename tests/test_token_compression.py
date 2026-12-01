@@ -726,7 +726,7 @@ def test_smc_v2_prompt_instructions_restructuring(tmp_path: Path) -> None:
     assert "RRR aktual (TP1)" not in prompt
     assert "RRR aktual (TP2)" not in prompt
 
-    # 7. Bagian 6 wajib memuat Rubrik Skor Konfluensi (0-5) adaptif, Confidence Level, dan Invalidasi & Skenario Flip
+    # 7. Bagian 6 wajib memuat Rubrik Skor Konfluensi (0-5) adaptif, Confidence Level, Trade Thesis, dan Invalidasi & Skenario Flip
     assert "## 6. Kesimpulan, Rubrik Confidence & Invalidasi" in prompt
     assert "**Skor Konfluensi (0–5):**" in prompt
     assert "*Trend / Breakout / Sweep:*" in prompt
@@ -736,7 +736,14 @@ def test_smc_v2_prompt_instructions_restructuring(tmp_path: Path) -> None:
     assert "High (4–5 poin)" in prompt
     assert "Medium (3 poin)" in prompt
     assert "Low (≤2 poin" in prompt
+    assert "**Confidence Level:**" in prompt
+    assert "**Trade Thesis (1–2 Kalimat):**" in prompt
     assert "**Invalidasi & Skenario Flip (1 Kalimat):**" in prompt
+    assert (
+        prompt.index("**Confidence Level:**")
+        < prompt.index("**Trade Thesis (1–2 Kalimat):**")
+        < prompt.index("**Invalidasi & Skenario Flip (1 Kalimat):**")
+    )
 
 
 def test_adr0003_fvg_ce_and_poi_proximity_filter() -> None:

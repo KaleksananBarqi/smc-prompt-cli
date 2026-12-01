@@ -24,19 +24,19 @@ LTF_CSV = FIXTURE_DIR / "ltf_hourly.csv"
 #: Regenerate with ``python tests/fixtures/generate_fixtures.py`` (deterministic
 #: fixtures) and the hash with::
 #:
-#:     python -c "import hashlib; from smc_prompt import cli; \
+#:     python -c "import hashlib, tempfile; from smc_prompt import cli; \
 #:       from tests.conftest import HTF_CSV, MTF_CSV, LTF_CSV; \
-#:       t=cli.run('BTCUSDT', htf_candles=60, ltf_candles=100, \
+#:       t=cli.run('BTCUSDT', htf_candles=60, mtf_candles=120, ltf_candles=100, \
 #:       swing_lookback=5, distance_reference='nearest', include_atr=True, \
-#:       output_dir='output', htf_interval='1d', ltf_interval='1h', \
-#:       input_csv=str(HTF_CSV), htf_file=str(HTF_CSV), \
+#:       output_dir=tempfile.mkdtemp(), htf_interval='1d', mtf_interval='4h', \
+#:       ltf_interval='1h', input_csv=str(HTF_CSV), htf_file=str(HTF_CSV), \
 #:       mtf_file=str(MTF_CSV), ltf_file=str(LTF_CSV)).prompt; \
 #:       print(hashlib.sha256(t.encode('utf-8')).hexdigest(), len(t.encode('utf-8')))"
 #:
-#: The 3-tier extension added the MTF data block, so the hash and byte count
-#: were regenerated from the 3-fixture offline render (HTF + MTF + LTF).
-GOLDEN_SHA256 = "fae61ce66cae857c2847b208e1773af0315415d6a62cfc5738277e59cf8f615a"
-GOLDEN_BYTES = 25264
+#: Diregenerasi dari 3-fixture offline render (HTF + MTF + LTF) pasca penambahan
+#: ringkasan Trade Thesis dan klarifikasi aturan integritas di prompt_template.j2.
+GOLDEN_SHA256 = "f3fa7cb1511598b9622150292b34b19c81806c04e3642f86cdc21033a8441850"
+GOLDEN_BYTES = 25771
 
 BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
