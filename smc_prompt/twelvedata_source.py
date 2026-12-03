@@ -114,32 +114,75 @@ class TwelveDataSource:
             api_key=self._api_key,
             base_urls=self._hosts,
             session=self._http.session,
+            sleep=self._http.sleep_fn,
+            rand=self._http.rand_fn,
             now=lambda: moment,
         )
 
     def _request(self, path: str, params: dict[str, Any], *, context: str) -> Any:
-        """GET one Twelve Data endpoint and unwrap its error envelope.
+        """Kirim GET ke satu endpoint Twelve Data dan bongkar *error envelope*-nya.
 
-        Twelve Data reports application-level failures with HTTP 200 and a
-        ``status: "error"`` body, so the envelope is inspected explicitly and
-        mapped onto the friendly :class:`SymbolNotFoundError`.
+        Twelve Data dapat melaporkan kegagalan aplikasi lewat HTTP 200 dengan
+        body ``status: "error"``, sehingga *envelope* diperiksa eksplisit dan
+        dipetakan ke ``ConfigError`` (401/403), ``NetworkError`` (429/5xx dengan
+        *retry*), atau ``SymbolNotFoundError`` (400/404 dan error simbol lain).
         """
 
         query = dict(params)
         query["apikey"] = self._api_key
         query["format"] = "JSON"
-        payload = self._http.get_json(self._hosts, path, query, context=context)
+        attempts = max(1, self._config.retry_max)
 
-        if isinstance(payload, dict):
+        for attempt in range(attempts):
+            payload = self._http.get_json(self._hosts, path, query, context=context)
+
+            if not isinstance(payload, dict):
+                return payload
+
             status = payload.get("status")
             code = payload.get("code")
-            if status == "error" or (code is not None and code != 200):
-                message = payload.get("message") or "unknown error"
-                raise SymbolNotFoundError(
-                    f"Twelve Data rejected the {context} request "
-                    f"(code {code}): {message}"
+            try:
+                code_int = int(code) if code is not None else None
+            except (TypeError, ValueError):
+                code_int = None
+
+            if status != "error" and (code is None or code_int == 200):
+                return payload
+
+            message = str(payload.get("message") or "unknown error").strip()
+
+            if code_int == 401:
+                raise ConfigError(
+                    f"Twelve Data rejected the API key while fetching {context} "
+                    f"(code {code}): {message}. Check --twelvedata-key or TWELVEDATA_API_KEY."
                 )
-        return payload
+            if code_int == 403:
+                raise ConfigError(
+                    f"Twelve Data denied access while fetching {context} "
+                    f"(code {code}): {message}. Check your Twelve Data API key and plan."
+                )
+            if code_int == 429 or (code_int is not None and code_int >= 500):
+                # Error sementara (rate limit / server 5xx): coba ulang sebelum gagal.
+                if attempt < attempts - 1:
+                    self._http.sleep_backoff(attempt)
+                    continue
+                if code_int == 429:
+                    raise NetworkError(
+                        f"Twelve Data rate limit exceeded while fetching {context} "
+                        f"(code {code}): {message}. Wait a moment before retrying."
+                    )
+                raise NetworkError(
+                    f"Twelve Data server error while fetching {context} "
+                    f"(code {code}): {message}. No prompt generated."
+                )
+            raise SymbolNotFoundError(
+                f"Twelve Data rejected the {context} request "
+                f"(code {code}): {message}"
+            )
+
+        raise NetworkError(
+            f"Twelve Data request failed for {context}. No prompt generated."
+        )
 
     def _candle_from_row(
         self,
@@ -307,10 +350,22 @@ class TwelveDataSource:
         except (NetworkError, SymbolNotFoundError) as exc:
             ticker_error = str(exc)
 
-        fallback = closed_ltf_fallback_price(
-            self.fetch_klines(self._config.ltf_interval, cfg.MIN_CANDLES),
-            interval=self._config.ltf_interval,
-        )
+        try:
+            fallback = closed_ltf_fallback_price(
+                self.fetch_klines(self._config.ltf_interval, cfg.MIN_CANDLES),
+                interval=self._config.ltf_interval,
+            )
+        except NetworkError:
+            # Jika candle LTF tertutup sudah tersedia dari tahap akuisisi,
+            # pakai harga penutupan terakhir agar tidak menggagalkan seluruh run.
+            if (
+                reference_candle is None
+                or not reference_candle.is_closed
+                or reference_candle.close <= 0
+            ):
+                raise
+            fallback = reference_candle.close
+
         if ticker_error is not None:
             self._price_notes.append(
                 f"Ticker price rejected ({ticker_error}) Using last closed "

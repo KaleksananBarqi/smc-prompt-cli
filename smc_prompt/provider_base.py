@@ -21,6 +21,7 @@ jitter, which changes network timing and never a rendered value.
 
 from __future__ import annotations
 
+import math
 import random
 import re
 import time
@@ -283,6 +284,62 @@ def get_json_once(
     return response.json()
 
 
+def _extract_error_detail(response: Any) -> str | None:
+    """Ambil pesan error ringkas dari payload JSON respons HTTP jika tersedia."""
+
+    try:
+        body = response.json()
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if not isinstance(body, Mapping):
+        return None
+    for key in ("message", "msg", "errorMessage", "error"):
+        raw = body.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return None
+
+
+def _parse_retry_after(response: Any, *, max_seconds: float = 60.0) -> float | None:
+    """Baca header Retry-After numerik (detik) dengan batas aman maksimum."""
+
+    headers = getattr(response, "headers", None)
+    if not headers or not hasattr(headers, "get"):
+        return None
+    raw = headers.get("Retry-After")
+    if raw is None:
+        raw = headers.get("retry-after")
+    if raw is None:
+        return None
+    try:
+        seconds = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return min(seconds, max_seconds)
+
+
+def _format_http_reason(
+    status: int,
+    base: str,
+    detail: str | None,
+    *,
+    tag: str = "",
+) -> str:
+    """Format ringkasan alasan kegagalan HTTP beserta detail JSON bila ada."""
+
+    label = f"HTTP {status} {tag}" if tag else f"HTTP {status}"
+    return f"{label} from {base}: {detail}" if detail else f"{label} from {base}"
+
+
+def _format_detail_suffix(response: Any) -> str:
+    """Format akhiran pesan detail error JSON untuk ConfigError/SymbolNotFoundError."""
+
+    detail = _extract_error_detail(response)
+    return f" Details: {detail}" if detail else ""
+
+
 class ProviderHttp:
     """Retry/backoff + host-failover JSON GET shared by the providers.
 
@@ -330,6 +387,23 @@ class ProviderHttp:
 
         return self._session
 
+    @property
+    def sleep_fn(self) -> Callable[[float], None]:
+        """Fungsi jeda yang disuntikkan untuk kloning sumber data via ``with_now``."""
+
+        return self._sleep
+
+    @property
+    def rand_fn(self) -> Callable[[], float]:
+        """Fungsi jitter acak yang disuntikkan untuk kloning sumber data."""
+
+        return self._rand
+
+    def sleep_backoff(self, attempt: int) -> None:
+        """Jalankan jeda *exponential backoff* untuk percobaan ulang ke-``attempt``."""
+
+        self._sleep(self._backoff(attempt))
+
     def _jitter(self) -> float:
         """Small +/-250ms jitter; affects network timing only, not output."""
 
@@ -358,6 +432,7 @@ class ProviderHttp:
             request_headers.update(headers)
 
         last_reason = "unknown error"
+        last_status: int | None = None
         attempts_total = 0
 
         for host in hosts:
@@ -373,6 +448,7 @@ class ProviderHttp:
                         headers=request_headers,
                     )
                 except (requests.ConnectionError, requests.Timeout) as exc:
+                    last_status = None
                     last_reason = f"{type(exc).__name__}: {exc}"
                     if attempt < self._config.retry_max - 1:
                         self._sleep(self._backoff(attempt))
@@ -380,44 +456,61 @@ class ProviderHttp:
                     break
 
                 status = response.status_code
+                last_status = status
 
                 if status in HOST_BLOCK_STATUSES:
-                    last_reason = f"HTTP {status} from {base}"
+                    last_reason = _format_http_reason(
+                        status, base, _extract_error_detail(response)
+                    )
                     break
 
                 if status in AUTH_STATUSES:
                     # A rejected credential is a configuration problem, not a
                     # transient network one: fail fast with remediation advice
                     # instead of burning the retry budget.
+                    suffix = _format_detail_suffix(response)
                     raise ConfigError(
                         f"The provider credential was rejected while fetching "
                         f"{context} (HTTP {status} from {base}). Check the API "
-                        f"key/token and that your plan covers this instrument."
+                        f"key/token and that your plan covers this instrument.{suffix}"
                     )
 
                 if status in FATAL_CLIENT_STATUSES:
                     if not_found_message is not None:
                         raise SymbolNotFoundError(not_found_message)
+                    suffix = _format_detail_suffix(response)
                     raise SymbolNotFoundError(
                         f"{context} is not available from this provider "
                         f"(HTTP {status} from {base}). Check the symbol "
-                        f"spelling and that your plan covers this instrument."
+                        f"spelling and that your plan covers this instrument.{suffix}"
                     )
 
                 if status in RETRY_STATUSES:
-                    last_reason = f"HTTP {status} from {base}"
+                    tag = "rate limit" if status == 429 else ""
+                    last_reason = _format_http_reason(
+                        status, base, _extract_error_detail(response), tag=tag
+                    )
                     if attempt < self._config.retry_max - 1:
-                        self._sleep(self._backoff(attempt))
+                        retry_after = (
+                            _parse_retry_after(response) if status == 429 else None
+                        )
+                        if retry_after is not None:
+                            self._sleep(retry_after)
+                        else:
+                            self.sleep_backoff(attempt)
                         continue
                     break
 
                 if status >= 400:
-                    last_reason = f"HTTP {status} from {base}"
+                    last_reason = _format_http_reason(
+                        status, base, _extract_error_detail(response)
+                    )
                     break
 
                 try:
                     payload = response.json()
                 except ValueError as exc:
+                    last_status = None
                     last_reason = f"invalid JSON from {base}: {exc}"
                     if attempt < self._config.retry_max - 1:
                         self._sleep(self._backoff(attempt))
@@ -427,11 +520,12 @@ class ProviderHttp:
                 self._active_host = base
                 return payload
 
-        prefix = (
-            unreachable_prefix
-            if unreachable_prefix is not None
-            else f"Provider unreachable while fetching {context}"
-        )
+        if unreachable_prefix is not None:
+            prefix = unreachable_prefix
+        elif last_status == 429:
+            prefix = f"Rate limit exceeded while fetching {context}"
+        else:
+            prefix = f"Provider unreachable while fetching {context}"
         raise NetworkError(
             f"{prefix} after "
             f"{attempts_total} attempts ({last_reason}). No prompt generated."

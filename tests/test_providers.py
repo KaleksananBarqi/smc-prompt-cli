@@ -999,3 +999,282 @@ def test_twelvedata_fetch_current_price_errors(xau_config: cfg.Config) -> None:
     )
     assert source3.fetch_current_price(reference_candle=ref, tolerance=Decimal("1")) == Decimal("2405.50")
     assert "outside the last closed candle range" in source3.price_notes[0]
+
+
+class _RichResponse:
+    def __init__(
+        self,
+        payload: object,
+        status_code: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self._payload = payload
+        self.status_code = status_code
+        self.headers = headers or {}
+
+    def json(self) -> object:
+        if isinstance(self._payload, Exception):
+            raise self._payload
+        return self._payload
+
+
+class _SequenceSession:
+    def __init__(self, responses: list[_RichResponse]) -> None:
+        self._responses = list(responses)
+        self.calls: list[tuple[str, dict]] = []
+
+    def get(self, url: str, params=None, timeout=None, headers=None):
+        self.calls.append((url, dict(params or {})))
+        if not self._responses:
+            raise AssertionError(f"No more fake responses for {url}")
+        return self._responses.pop(0)
+
+
+def test_twelvedata_json_429_retries_and_raises_network_error(
+    xau_config: cfg.Config,
+) -> None:
+    scalp_cfg = cfg.build_config("XAUUSD", preset="scalp", provider=cfg.PROVIDER_TWELVEDATA)
+    err_body = {
+        "status": "error",
+        "code": 429,
+        "message": "You have run out of API credits for the current minute.",
+    }
+    session = _SequenceSession([
+        _RichResponse(err_body),
+        _RichResponse(err_body),
+        _RichResponse(err_body),
+    ])
+    sleeps: list[float] = []
+    source = TwelveDataSource(
+        scalp_cfg,
+        api_key="test-key",
+        session=session,
+        sleep=sleeps.append,
+        now=lambda: _NOW,
+    )
+    with pytest.raises(NetworkError, match="rate limit exceeded"):
+        source.fetch_klines("5m", 10)
+    assert len(session.calls) == scalp_cfg.retry_max
+    assert len(sleeps) == scalp_cfg.retry_max - 1
+
+
+def test_twelvedata_json_429_recovers_on_retry(xau_config: cfg.Config) -> None:
+    err_body = {"status": "error", "code": 429, "message": "Rate limit"}
+    ok_body = {"values": [_td_row("2026-07-15 00:00:00", close="2410.00")]}
+    session = _SequenceSession([_RichResponse(err_body), _RichResponse(ok_body)])
+    source = TwelveDataSource(
+        xau_config,
+        api_key="test-key",
+        session=session,
+        sleep=lambda _: None,
+        now=lambda: _NOW,
+    )
+    candles = source.fetch_klines("1d", 1)
+    assert len(candles) == 1
+    assert candles[0].close == Decimal("2410.00")
+
+
+def test_twelvedata_json_401_and_403_raise_config_error(
+    xau_config: cfg.Config,
+) -> None:
+    for code in (401, 403):
+        session = _SequenceSession([
+            _RichResponse({"status": "error", "code": code, "message": "denied"}),
+        ])
+        source = TwelveDataSource(
+            xau_config,
+            api_key="test-key",
+            session=session,
+            sleep=lambda _: None,
+            now=lambda: _NOW,
+        )
+        with pytest.raises(ConfigError):
+            source.validate_symbol()
+        assert len(session.calls) == 1
+
+
+def test_twelvedata_json_500_raises_network_error(xau_config: cfg.Config) -> None:
+    err_body = {"status": "error", "code": 500, "message": "Internal error"}
+    session = _SequenceSession([
+        _RichResponse(err_body),
+        _RichResponse(err_body),
+        _RichResponse(err_body),
+    ])
+    source = TwelveDataSource(
+        xau_config,
+        api_key="test-key",
+        session=session,
+        sleep=lambda _: None,
+        now=lambda: _NOW,
+    )
+    with pytest.raises(NetworkError, match="server error"):
+        source.fetch_klines("1d", 1)
+
+
+def test_twelvedata_http_429_respects_retry_after_and_surfaces_rate_limit() -> None:
+    scalp_cfg = cfg.build_config("XAUUSD", preset="scalp", provider=cfg.PROVIDER_TWELVEDATA)
+    body = {"status": "error", "code": 429, "message": "API credits exhausted"}
+    session = _SequenceSession([
+        _RichResponse(body, status_code=429, headers={"Retry-After": "7"}),
+        _RichResponse(body, status_code=429, headers={"Retry-After": "9"}),
+        _RichResponse(body, status_code=429, headers={"Retry-After": "11"}),
+    ])
+    sleeps: list[float] = []
+    source = TwelveDataSource(
+        scalp_cfg,
+        api_key="test-key",
+        session=session,
+        sleep=sleeps.append,
+        now=lambda: _NOW,
+    )
+    with pytest.raises(NetworkError, match="Rate limit exceeded.*API credits exhausted"):
+        source.fetch_klines("5m", 10)
+    assert sleeps == [7.0, 9.0]
+
+
+def test_twelvedata_fetch_current_price_degrades_to_reference_candle_on_rate_limit() -> None:
+    scalp_cfg = cfg.build_config("XAUUSD", preset="scalp", provider=cfg.PROVIDER_TWELVEDATA)
+    body = {"status": "error", "code": 429, "message": "API credits exhausted"}
+    session = _SequenceSession([
+        _RichResponse(body, status_code=429),
+        _RichResponse(body, status_code=429),
+        _RichResponse(body, status_code=429),
+        _RichResponse(body, status_code=429),
+        _RichResponse(body, status_code=429),
+        _RichResponse(body, status_code=429),
+    ])
+    source = TwelveDataSource(
+        scalp_cfg,
+        api_key="test-key",
+        session=session,
+        sleep=lambda _: None,
+        now=lambda: _NOW,
+    )
+    ref = Candle(
+        open_time=datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc),
+        open=Decimal("3720"),
+        high=Decimal("3735"),
+        low=Decimal("3718"),
+        close=Decimal("3728.73"),
+        volume=Decimal("0"),
+        close_time=datetime(2026, 7, 15, 0, 5, tzinfo=timezone.utc),
+        is_closed=True,
+    )
+    price = source.fetch_current_price(reference_candle=ref, tolerance=Decimal("5"))
+    assert price == Decimal("3728.73")
+    assert len(source.price_notes) == 1
+    assert "3728.73" in source.price_notes[0]
+
+
+def test_twelvedata_with_now_preserves_sleep_and_rand(xau_config: cfg.Config) -> None:
+    def fake_sleep(t: float) -> None:
+        pass
+
+    def fake_rand() -> float:
+        return 0.5
+
+    source = TwelveDataSource(
+        xau_config,
+        api_key="test-key",
+        sleep=fake_sleep,
+        rand=fake_rand,
+    )
+    cloned = source.with_now(_NOW)
+    assert cloned._http.sleep_fn == fake_sleep
+    assert cloned._http.rand_fn == fake_rand
+
+
+def test_twelvedata_http_429_caps_retry_after_and_ignores_non_finite() -> None:
+    scalp_cfg = cfg.build_config("XAUUSD", preset="scalp", provider=cfg.PROVIDER_TWELVEDATA)
+    body = {"status": "error", "code": 429, "message": "API credits exhausted"}
+    session = _SequenceSession([
+        _RichResponse(body, status_code=429, headers={"Retry-After": "120"}),
+        _RichResponse(body, status_code=429, headers={"Retry-After": "nan"}),
+        _RichResponse({"values": [_td_row("2026-07-15 00:00:00", close="2415.00")]}),
+    ])
+    sleeps: list[float] = []
+    source = TwelveDataSource(
+        scalp_cfg,
+        api_key="test-key",
+        session=session,
+        sleep=sleeps.append,
+        rand=lambda: 0.5,
+        now=lambda: _NOW,
+    )
+    candles = source.fetch_klines("5m", 1)
+    assert candles[0].close == Decimal("2415.00")
+    assert sleeps[0] == 60.0
+    assert sleeps[1] == scalp_cfg.retry_backoff_base * scalp_cfg.retry_backoff_factor
+
+
+def test_twelvedata_http_4xx_5xx_extracts_json_details(xau_config: cfg.Config) -> None:
+    # HTTP 401 -> ConfigError with JSON message
+    s401 = _SequenceSession([_RichResponse({"message": "invalid api key"}, status_code=401)])
+    src401 = TwelveDataSource(xau_config, api_key="k", session=s401, sleep=lambda _: None)
+    with pytest.raises(ConfigError, match="Details: invalid api key"):
+        src401.validate_symbol()
+
+    # HTTP 404 -> SymbolNotFoundError with JSON message
+    s404 = _SequenceSession([_RichResponse({"message": "unknown pair"}, status_code=404)])
+    src404 = TwelveDataSource(xau_config, api_key="k", session=s404, sleep=lambda _: None)
+    with pytest.raises(SymbolNotFoundError, match="Details: unknown pair"):
+        src404.validate_symbol()
+
+    # HTTP 403 -> NetworkError with JSON message
+    s403 = _SequenceSession([_RichResponse({"message": "plan blocked"}, status_code=403)])
+    src403 = TwelveDataSource(xau_config, api_key="k", session=s403, sleep=lambda _: None)
+    with pytest.raises(NetworkError, match="HTTP 403 from .*: plan blocked"):
+        src403.validate_symbol()
+
+    # HTTP 500 -> NetworkError with JSON message after retries
+    s500 = _SequenceSession([
+        _RichResponse({"message": "upstream down"}, status_code=500),
+        _RichResponse({"message": "upstream down"}, status_code=500),
+        _RichResponse({"message": "upstream down"}, status_code=500),
+    ])
+    src500 = TwelveDataSource(xau_config, api_key="k", session=s500, sleep=lambda _: None)
+    with pytest.raises(NetworkError, match="HTTP 500 from .*: upstream down"):
+        src500.validate_symbol()
+
+
+def test_twelvedata_string_200_code_not_treated_as_error(xau_config: cfg.Config) -> None:
+    session = _SequenceSession([
+        _RichResponse({"code": "200", "values": [_td_row("2026-07-15 00:00:00", close="2408.00")]})
+    ])
+    source = TwelveDataSource(
+        xau_config,
+        api_key="test-key",
+        session=session,
+        sleep=lambda _: None,
+        now=lambda: _NOW,
+    )
+    candles = source.fetch_klines("1d", 1)
+    assert candles[0].close == Decimal("2408.00")
+
+
+def test_twelvedata_fetch_current_price_rejects_unclosed_reference_candle(
+    xau_config: cfg.Config,
+) -> None:
+    body = {"status": "error", "code": 429, "message": "API credits exhausted"}
+    session = _SequenceSession([
+        _RichResponse(body, status_code=429) for _ in range(6)
+    ])
+    source = TwelveDataSource(
+        xau_config,
+        api_key="test-key",
+        session=session,
+        sleep=lambda _: None,
+        now=lambda: _NOW,
+    )
+    unclosed_ref = Candle(
+        open_time=datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc),
+        open=Decimal("3720"),
+        high=Decimal("3735"),
+        low=Decimal("3718"),
+        close=Decimal("3728.73"),
+        volume=Decimal("0"),
+        close_time=datetime(2026, 7, 15, 0, 5, tzinfo=timezone.utc),
+        is_closed=False,
+    )
+    with pytest.raises(NetworkError, match="Rate limit exceeded"):
+        source.fetch_current_price(reference_candle=unclosed_ref, tolerance=Decimal("5"))
