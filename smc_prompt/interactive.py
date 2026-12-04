@@ -10,11 +10,17 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 import click
 
 from . import config as cfg
 from .errors import SmcPromptError, exit_code_for
+from .mt5_source import (
+    BRIDGE_SUBDIR,
+    HEARTBEAT_FILENAME,
+    HEARTBEAT_MAX_AGE_SECONDS,
+)
 
 
 def _banner() -> None:
@@ -83,6 +89,8 @@ def format_cli_command(
     input_csv: str | None = None,
     twelvedata_key: str | None = None,
     oanda_token: str | None = None,
+    mt5_files_dir: str | None = None,
+    mt5_symbol_suffix: str | None = None,
     action: str = "prompt",
     preset: str | None = None,
     htf_interval: str = cfg.HTF_INTERVAL,
@@ -113,7 +121,8 @@ def format_cli_command(
     print_stdout: bool = False,
 ) -> str:
     """Rakit perintah CLI satu baris (one-liner) smc-prompt murni dari kumpulan konfigurasi."""
-    cli_parts = [f"smc-prompt {symbol.upper()}"]
+    formatted_symbol = symbol.strip() if provider == cfg.PROVIDER_MT5 else symbol.upper()
+    cli_parts = [f"smc-prompt {formatted_symbol}"]
     if provider != cfg.PROVIDER_BINANCE and provider != "csv":
         cli_parts.append(f"--provider {provider}")
     if provider == "csv" and input_csv:
@@ -122,6 +131,10 @@ def format_cli_command(
         cli_parts.append(f"--twelvedata-key {twelvedata_key}")
     if oanda_token:
         cli_parts.append(f"--oanda-token {oanda_token}")
+    if mt5_files_dir:
+        cli_parts.append(f'--mt5-files-dir "{mt5_files_dir}"')
+    if mt5_symbol_suffix:
+        cli_parts.append(f"--mt5-symbol-suffix {mt5_symbol_suffix}")
 
     is_review = action == "review" or candles_only
     is_validate = action == "validate" or validate_setup
@@ -215,6 +228,7 @@ def run_interactive_wizard() -> None:
             (cfg.PROVIDER_GATE, "Gate.io Futures (Crypto USDT-M, tanpa API key)"),
             (cfg.PROVIDER_TWELVEDATA, "Twelve Data (Spot Forex & Logam Mulia seperti XAUUSD)"),
             (cfg.PROVIDER_OANDA, "OANDA (Spot Forex & Logam Mulia seperti XAUUSD)"),
+            (cfg.PROVIDER_MT5, "MetaTrader 5 Lokal (Forex/Gold/Indeks langsung dari broker MT5 kamu)"),
             ("csv", "Offline CSV (Membaca file data lokal di komputer)"),
         ]
         provider = _prompt_choice(
@@ -227,7 +241,7 @@ def run_interactive_wizard() -> None:
         # Step 2: Simbol / Ticker
         default_symbol = "BTCUSDT"
         symbol_hint = "Contoh: BTCUSDT, ETHUSDT, SOLUSDT"
-        if provider in (cfg.PROVIDER_TWELVEDATA, cfg.PROVIDER_OANDA):
+        if provider in (cfg.PROVIDER_TWELVEDATA, cfg.PROVIDER_OANDA, cfg.PROVIDER_MT5):
             default_symbol = "XAUUSD"
             symbol_hint = "Contoh: XAUUSD, EURUSD, GBPUSD"
 
@@ -244,10 +258,12 @@ def run_interactive_wizard() -> None:
             ).strip().upper()
         else:
             click.secho(f"[Langkah 2/5] Masukkan Ticker / Simbol ({symbol_hint}):", fg="yellow", bold=True)
-            symbol = click.prompt(
+            entered_symbol = click.prompt(
                 click.style("Ticker Simbol", fg="bright_white"),
                 default=default_symbol,
-            ).strip().upper()
+            ).strip()
+            # Pertahankan kapitalisasi asli untuk MT5 karena suffix broker bisa case-sensitive (mis. EURUSDm).
+            symbol = entered_symbol if provider == cfg.PROVIDER_MT5 else entered_symbol.upper()
         click.echo("")
 
         # Validasi kredensial provider jika diperlukan (Twelve Data / OANDA)
@@ -255,6 +271,8 @@ def run_interactive_wizard() -> None:
         oanda_token: str | None = None
         oanda_account_id: str | None = None
         oanda_env: str = cfg.OANDA_ENV_PRACTICE
+        mt5_files_dir: str | None = None
+        mt5_symbol_suffix: str | None = None
 
         if provider == cfg.PROVIDER_TWELVEDATA:
             existing_key = os.environ.get("TWELVEDATA_API_KEY", "").strip()
@@ -282,6 +300,49 @@ def run_interactive_wizard() -> None:
                     type=str,
                 ).strip()
             oanda_account_id = os.environ.get("OANDA_ACCOUNT_ID", "").strip() or None
+
+        elif provider == cfg.PROVIDER_MT5:
+            env_mt5_dir = os.environ.get("MT5_FILES_DIR", "").strip()
+            candidate_dir = env_mt5_dir or cfg.default_mt5_files_dir()
+            if not os.path.isdir(candidate_dir):
+                click.secho(
+                    f"  [!] Direktori MQL5/Files MT5 tidak ditemukan di '{candidate_dir}'.",
+                    fg="yellow",
+                    bold=True,
+                )
+                mt5_files_dir = click.prompt(
+                    click.style("  Masukkan path direktori MQL5/Files MT5", fg="bright_white"),
+                    type=click.Path(exists=True, file_okay=False),
+                ).strip()
+            else:
+                mt5_files_dir = env_mt5_dir or None
+
+            active_dir = mt5_files_dir or candidate_dir
+            hb_path = os.path.join(active_dir, BRIDGE_SUBDIR, HEARTBEAT_FILENAME)
+            if os.path.exists(hb_path):
+                hb_age = time.time() - os.path.getmtime(hb_path)
+                if hb_age <= HEARTBEAT_MAX_AGE_SECONDS:
+                    click.secho(f"  [+] Bridge MT5 terdeteksi aktif di: {active_dir}", fg="green")
+                else:
+                    click.secho(
+                        f"  [!] Heartbeat Service SmcPromptBridge sudah kedaluwarsa ({hb_age:.0f}s lalu).\n"
+                        f"      Pastikan MT5 aktif dan Service SmcPromptBridge berjalan.",
+                        fg="yellow",
+                    )
+            else:
+                click.secho(
+                    f"  [!] Heartbeat Service SmcPromptBridge belum ditemukan di '{hb_path}'.\n"
+                    f"      Pastikan MT5 aktif dan Service SmcPromptBridge berjalan.",
+                    fg="yellow",
+                )
+
+            env_suffix = os.environ.get("MT5_SYMBOL_SUFFIX", "").strip()
+            entered_suffix = click.prompt(
+                click.style("  Suffix simbol broker MT5 (mis. 'm' untuk EURUSDm, Enter jika tidak ada)", fg="bright_white"),
+                default=env_suffix,
+                show_default=bool(env_suffix),
+            ).strip()
+            mt5_symbol_suffix = entered_suffix or None
 
         # Step 3: Mode Tindakan / Mau Ngapain
         action_options = [
@@ -553,6 +614,8 @@ def run_interactive_wizard() -> None:
             input_csv=input_csv,
             twelvedata_key=twelvedata_key,
             oanda_token=oanda_token,
+            mt5_files_dir=mt5_files_dir,
+            mt5_symbol_suffix=mt5_symbol_suffix,
             action=action,
             preset=selected_preset,
             htf_interval=htf_interval,
@@ -594,6 +657,11 @@ def run_interactive_wizard() -> None:
         elif provider == cfg.PROVIDER_OANDA:
             token_status = "Tersedia (via .env/environment)" if not oanda_token else "Diberikan secara manual"
             click.echo(f"  * Token OANDA    : {click.style(token_status, fg='cyan')}")
+        elif provider == cfg.PROVIDER_MT5:
+            shown_dir = mt5_files_dir or os.environ.get("MT5_FILES_DIR", "").strip() or cfg.default_mt5_files_dir()
+            click.echo(f"  * MT5 Files Dir  : {click.style(shown_dir, fg='cyan')}")
+            if mt5_symbol_suffix:
+                click.echo(f"  * MT5 Suffix     : {click.style(mt5_symbol_suffix, fg='cyan')}")
         click.echo(f"  * Simbol Aset    : {click.style(symbol, fg='bright_green', bold=True)}")
         action_label = "SMC/ICT Prompt Generator" if action == "prompt" else ("Review Pasca-Trade" if action == "review" else "Validasi Setup")
         click.echo(f"  * Mode Tindakan  : {click.style(action_label, fg='bright_white')}")
@@ -677,6 +745,8 @@ def run_interactive_wizard() -> None:
             oanda_token=oanda_token,
             oanda_account_id=oanda_account_id,
             oanda_env=oanda_env,
+            mt5_files_dir=mt5_files_dir,
+            mt5_symbol_suffix=mt5_symbol_suffix,
             candles_only=candles_only,
             review_interval=review_interval,
             review_candles=review_candles,

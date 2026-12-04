@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from pathlib import Path
 from typing import Sequence
 
 from .errors import ConfigError
@@ -137,6 +138,9 @@ DAILY_OR_ABOVE_INTERVALS: frozenset[str] = frozenset(
         "D",
         "W",
         "M",
+        "D1",
+        "W1",
+        "MN1",
     }
 )
 
@@ -181,6 +185,7 @@ PROVIDER_MEXC: str = "mexc"
 PROVIDER_GATE: str = "gate"
 PROVIDER_TWELVEDATA: str = "twelvedata"
 PROVIDER_OANDA: str = "oanda"
+PROVIDER_MT5: str = "mt5"
 PROVIDERS: tuple[str, ...] = (
     PROVIDER_BINANCE,
     PROVIDER_BITUNIX,
@@ -188,6 +193,7 @@ PROVIDERS: tuple[str, ...] = (
     PROVIDER_GATE,
     PROVIDER_TWELVEDATA,
     PROVIDER_OANDA,
+    PROVIDER_MT5,
 )
 
 #: Urutan prioritas rantai failover otomatis untuk provider crypto publik (USDT-M Futures).
@@ -206,6 +212,7 @@ PROVIDER_LABELS: dict[str, str] = {
     PROVIDER_GATE: "Gate.io",
     PROVIDER_TWELVEDATA: "Twelve Data",
     PROVIDER_OANDA: "OANDA",
+    PROVIDER_MT5: "MetaTrader 5 (Local)",
 }
 
 #: Canonical interval -> Bitunix ``interval`` parameter.
@@ -287,6 +294,40 @@ OANDA_INTERVAL_MAP: dict[str, str] = {
     "1M": "M",
 }
 
+#: Pemetaan interval kanonis -> token timeframe MQL5 pada MetaTrader 5 Lokal.
+MT5_INTERVAL_MAP: dict[str, str] = {
+    "1m": "M1",
+    "5m": "M5",
+    "15m": "M15",
+    "30m": "M30",
+    "1h": "H1",
+    "2h": "H2",
+    "4h": "H4",
+    "6h": "H6",
+    "8h": "H8",
+    "12h": "H12",
+    "1d": "D1",
+    "1w": "W1",
+    "1M": "MN1",
+}
+
+#: Batas waktu tunggu default (detik) untuk respons bridge file-based MT5.
+DEFAULT_MT5_TIMEOUT_SECONDS: float = 10.0
+
+
+def default_mt5_files_dir() -> str:
+    """Kembalikan lokasi default direktori ``MQL5/Files`` pada instalasi MT5 Wine."""
+
+    return str(
+        Path.home()
+        / ".wine"
+        / "drive_c"
+        / "Program Files"
+        / "MetaTrader 5"
+        / "MQL5"
+        / "Files"
+    )
+
 #: Default Bitunix Futures host.
 BITUNIX_HOST: str = "https://fapi.bitunix.com"
 
@@ -345,6 +386,8 @@ def provider_symbol(provider: str, symbol: str) -> str:
     """
 
     normalized = (symbol or "").strip().upper()
+    if provider == PROVIDER_MT5:
+        return (symbol or "").strip()
     if provider in (PROVIDER_BINANCE, PROVIDER_BITUNIX):
         return normalized
 
@@ -389,6 +432,8 @@ def provider_interval(provider: str, interval: str) -> str:
         table = TWELVEDATA_INTERVAL_MAP
     elif provider == PROVIDER_OANDA:
         table = OANDA_INTERVAL_MAP
+    elif provider == PROVIDER_MT5:
+        table = MT5_INTERVAL_MAP
     else:  # pragma: no cover - guarded by build_config
         return interval
 
@@ -959,7 +1004,9 @@ def build_config(
     (spec §9.3, exit code 2).
     """
 
-    normalized_symbol = (symbol or "").strip().upper()
+    raw_symbol = (symbol or "").strip()
+    # Simbol MT5 bisa mengandung suffix huruf kecil yang case-sensitive (mis. EURUSDm).
+    normalized_symbol = raw_symbol if provider == PROVIDER_MT5 else raw_symbol.upper()
     if not normalized_symbol:
         raise ConfigError("SYMBOL is required. Example: smc-prompt BTCUSDT.")
 
@@ -1033,9 +1080,10 @@ def build_config(
 
     # Twelve Data and OANDA report no usable volume on their FX/metal feeds, so
     # the derived volume facts (and the zero-volume delisted heuristic) are
-    # disabled unless the caller explicitly overrides it.
+    # disabled unless the caller explicitly overrides it. MT5 tetap menampilkan
+    # volume (real_volume jika tersedia, atau tick_volume broker sebagai konteks).
     resolved_volume_available = (
-        provider in CRYPTO_FAILOVER_CHAIN
+        provider in (*CRYPTO_FAILOVER_CHAIN, PROVIDER_MT5)
         if volume_available is None
         else bool(volume_available)
     )

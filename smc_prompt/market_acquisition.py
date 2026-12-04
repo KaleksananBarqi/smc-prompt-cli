@@ -29,6 +29,7 @@ from .gate_source import GateSource
 from .market_context import fetch_btc_benchmark_context, fetch_derivatives_context
 from .mexc_source import MexcSource
 from .models import Candle
+from .mt5_source import Mt5Source
 from .oanda_source import OandaSource
 from .provider_base import (
     MarketDataSource,
@@ -59,6 +60,10 @@ class SourceFactory(Protocol):
         token: str | None,
         account_id: str | None,
         oanda_env: str,
+        mt5_files_dir: str | None = None,
+        mt5_symbol_suffix: str | None = None,
+        mt5_timeout_seconds: float | None = None,
+        status_callback: Callable[[str], None] | None = None,
     ) -> Any: ...
 
 
@@ -130,7 +135,11 @@ def make_provider_source(
     oanda_token: str | None,
     oanda_account_id: str | None,
     oanda_env: str,
-) -> TwelveDataSource | OandaSource | BitunixSource | MexcSource | GateSource:
+    mt5_files_dir: str | None = None,
+    mt5_symbol_suffix: str | None = None,
+    mt5_timeout_seconds: float | None = None,
+    status_callback: Callable[[str], None] | None = None,
+) -> TwelveDataSource | OandaSource | BitunixSource | MexcSource | GateSource | Mt5Source:
     """Membangun sumber data jaringan non-Binance berdasarkan ``config.provider``."""
 
     if config.provider == cfg.PROVIDER_BITUNIX:
@@ -148,6 +157,14 @@ def make_provider_source(
             environment=oanda_env,
             account_id=oanda_account_id,
         )
+    if config.provider == cfg.PROVIDER_MT5:
+        return Mt5Source(
+            config,
+            files_dir=mt5_files_dir,
+            symbol_suffix=mt5_symbol_suffix,
+            timeout_seconds=mt5_timeout_seconds,
+            status_callback=status_callback,
+        )
     raise ConfigError(f"Unsupported provider '{config.provider}'.")
 
 
@@ -163,6 +180,10 @@ def build_provider_fetcher(
     token: str | None,
     account_id: str | None,
     oanda_env: str,
+    mt5_files_dir: str | None = None,
+    mt5_symbol_suffix: str | None = None,
+    mt5_timeout_seconds: float | None = None,
+    status_callback: Callable[[str], None] | None = None,
 ) -> (
     DataFetcher
     | LocalCsvSource
@@ -171,6 +192,7 @@ def build_provider_fetcher(
     | BitunixSource
     | MexcSource
     | GateSource
+    | Mt5Source
 ):
     """Implementasi default ``SourceFactory`` untuk membuat instance fetcher."""
 
@@ -189,6 +211,10 @@ def build_provider_fetcher(
         oanda_token=token,
         oanda_account_id=account_id,
         oanda_env=oanda_env,
+        mt5_files_dir=mt5_files_dir,
+        mt5_symbol_suffix=mt5_symbol_suffix,
+        mt5_timeout_seconds=mt5_timeout_seconds,
+        status_callback=status_callback,
     )
 
 
@@ -289,6 +315,10 @@ def acquire_market_snapshot(
     token: str | None = None,
     account_id: str | None = None,
     oanda_env: str = cfg.OANDA_ENV_PRACTICE,
+    mt5_files_dir: str | None = None,
+    mt5_symbol_suffix: str | None = None,
+    mt5_timeout_seconds: float | None = None,
+    status_callback: Callable[[str], None] | None = None,
     source_factory: SourceFactory | None = None,
     warn_callback: Callable[[str], None] | None = None,
 ) -> MarketSnapshot:
@@ -369,6 +399,10 @@ def acquire_market_snapshot(
             token=token,
             account_id=account_id,
             oanda_env=oanda_env,
+            mt5_files_dir=mt5_files_dir,
+            mt5_symbol_suffix=mt5_symbol_suffix,
+            mt5_timeout_seconds=mt5_timeout_seconds,
+            status_callback=status_callback,
         )
 
         try:

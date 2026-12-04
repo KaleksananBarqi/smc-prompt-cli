@@ -2,7 +2,7 @@
 
 `smc-prompt` adalah **CLI Python sekali-jalan (single-run)** yang mengambil data
 OHLC dari **provider market data publik read-only** (Binance, Bitunix, MEXC, dan
-Gate.io USDT-M Futures secara publik tanpa API key; Twelve Data atau OANDA untuk FX/logam),
+Gate.io USDT-M Futures secara publik tanpa API key; Twelve Data, OANDA, atau **MetaTrader 5 Lokal** via `--provider mt5` untuk FX/logam/indeks),
 menghitung **fakta struktural yang objektif dan mekanis** (lapisan `[FAKTA]`),
 menyuntikkan fakta tersebut ke dalam template prompt yang tetap, lalu
 **menulis prompt akhir ke berkas `.md` di `./output`**, **menyalinnya ke clipboard**
@@ -109,10 +109,12 @@ tinggal menjalankan satu perintah lalu menempelkan hasilnya ke LLM mana pun.
 - **`--dry-run` (Phase 5, #16)** — validasi konfigurasi + simbol lalu cetak
   pengaturan yang diresolusi ke **stderr**, tanpa fetch klines, render, atau
   menulis berkas (cocok untuk CI/pre-flight).
-- **Dukungan XAUUSD / FX-logam (Phase 6)** — Binance Futures **tidak melisting**
+- **Dukungan XAUUSD / FX-logam & MetaTrader 5 Lokal** — Binance Futures **tidak melisting**
   instrumen fiat/forex/logam, sehingga XAUUSD tidak bisa diambil dari Binance.
-  Provider `twelvedata` (key gratis, **4h native**) dan `oanda` (akun practice
-  gratis, spot `XAU_USD` asli, `H4` native) menyajikan pair/logam sungguhan.
+  Provider `twelvedata` (key gratis, **4h native**), `oanda` (akun practice
+  gratis, spot `XAU_USD` asli, `H4` native), dan **`mt5` (MetaTrader 5 Lokal**
+  via MQL5 Service bridge agar candle & *wick* 100% identik dengan chart broker
+  Anda sendiri) menyajikan pair/logam sungguhan.
   Pipeline analisis **tidak berubah**: provider hanyalah sumber data lain dengan
   kontrak yang sama (`validate_symbol` / `fetch_klines` / `fetch_current_price` /
   `fetch_server_time` / `price_notes` / `with_now`).
@@ -221,7 +223,10 @@ dan [`smc_prompt/config.py`](smc_prompt/config.py).
 |---|---|---|---|
 | `SYMBOL` | positional `str` | `None` (opsional) | Simbol instrumen (mis. `BTCUSDT`, `ETHUSDT` untuk crypto; `XAUUSD` untuk FX/logam). Jika tidak diisi, otomatis meluncurkan **Terminal Interactive Mode**. |
 | `-i`, `--interactive` | flag | off | **Terminal Interactive Mode.** Menjalankan panduan interaktif ramah pengguna langkah-demi-langkah (pilih provider, ticker, aksi) dengan smart defaults untuk timeframe. |
-| `--provider` | pilihan: `binance` \| `bitunix` \| `mexc` \| `gate` \| `twelvedata` \| `oanda` | `binance` | Sumber data market data. `binance`, `bitunix`, `mexc`, dan `gate` untuk crypto (USDT-M Futures publik tanpa API key); `twelvedata` dan `oanda` untuk spot FX dan logam mulia (`XAUUSD`). |
+| `--provider` | pilihan: `binance` \| `bitunix` \| `mexc` \| `gate` \| `twelvedata` \| `oanda` \| `mt5` | `binance` | Sumber data market data. `binance`, `bitunix`, `mexc`, dan `gate` untuk crypto (USDT-M Futures publik tanpa API key); `twelvedata` dan `oanda` untuk spot FX/logam (`XAUUSD`); `mt5` untuk menarik candle & harga Bid langsung dari MetaTrader 5 lokal Anda (*fail-fast*, tanpa fallback ke pihak ketiga). |
+| `--mt5-files-dir` | `path` (folder) | auto-detect Wine / `MT5_FILES_DIR` | Path ke folder `MQL5/Files` milik MetaTrader 5 lokal (khusus `--provider mt5`). Jika kosong, otomatis mengarah ke `~/.wine/drive_c/Program Files/MetaTrader 5/MQL5/Files`. |
+| `--mt5-symbol-suffix` | `str` | `None` / `MT5_SYMBOL_SUFFIX` | Suffix simbol broker MT5 (bersifat **case-sensitive**, mis. `m` untuk `EURUSDm`, `c` untuk `XAUUSDc`). CLI mencoba *exact match* terlebih dahulu sebelum menambahkan suffix ini. |
+| `--mt5-timeout` | `float` (detik) | `10.0` / `MT5_TIMEOUT_SECONDS` | Batas waktu tunggu respons dari MQL5 Service bridge sebelum gagal (*fail-fast*). |
 | `--no-fallback` | flag | off | **Strict Provider Mode.** Nonaktifkan rantai pengalihan otomatis antar-exchange crypto (`binance` ➔ `bitunix` ➔ `mexc` ➔ `gate`). Gagal seketika (*fail-fast*) jika exchange yang diminta mengalami error jaringan. |
 | `--preset` (atau `--style`) | pilihan: `intraday` \| `sniper` \| `balanced` \| `swing` \| `scalp` | `intraday` (implisit) | **Preset Gaya Trading.** Otomatis mengonfigurasi trio timeframe (HTF/MTF/LTF): `intraday` (`1d/1h/15m`), `sniper` (`4h/1h/5m`), `balanced` (`4h/1h/15m`), `swing` (`1d/4h/1h`), `scalp` (`1h/15m/5m`). Dapat dioverride oleh `--htf-interval`, `--mtf-interval`, atau `--ltf-interval`. |
 | `--htf-interval` | interval Binance | `1d` | Interval kline Binance untuk seri HTF. Nilai valid: `1m,3m,5m,15m,30m,1h,2h,4h,6h,8h,12h,1d,3d,1w,1M`. Nilai di luar daftar ditolak dengan exit code `2`. |
@@ -359,7 +364,7 @@ smc-prompt -i
 ```
 
 CLI akan memandu Anda langkah-demi-langkah:
-1. Memilih asal data (Binance, Bitunix, MEXC, Gate.io, Twelve Data, OANDA, atau CSV lokal).
+1. Memilih asal data (Binance, Bitunix, MEXC, Gate.io, Twelve Data, OANDA, MetaTrader 5 Lokal, atau CSV lokal).
 2. Memilih simbol/ticker (mis. `BTCUSDT`, `ETHUSDT`, `XAUUSD`).
 3. Memilih tindakan (Generate Prompt SMC/ICT, Review Pasca-Trade, atau Validasi Setup).
 4. **Pemilihan Template Gaya Trading:** Wizard menyediakan pilihan template siap pakai: Intraday Konservatif (`1d / 1h / 15m` [Default]), Sniper Killzone (`4h / 1h / 5m`), Intraday Seimbang (`4h / 1h / 15m`), Swing Trading (`1d / 4h / 1h`), Scalping Cepat (`1h / 15m / 5m`), atau Kustom. Cukup tekan `ENTER` untuk langsung memilih default Intraday!
@@ -780,7 +785,7 @@ Keluaran yang diharapkan:
 
 ---
 
-## Provider Data: Binance, Bitunix, MEXC, Gate.io, Twelve Data, dan OANDA
+## Provider Data: Binance, Bitunix, MEXC, Gate.io, Twelve Data, OANDA, dan MetaTrader 5 Lokal
 
 ### Kenapa XAUUSD tidak bisa diambil dari Binance
 
@@ -810,6 +815,7 @@ spot gold:
 | Gate.io Futures | `gate` | crypto | USDT-M Perpetual | ya | ya | tidak perlu (publik) |
 | Twelve Data | `twelvedata` | FX & logam (`XAU/USD`) | Spot OTC | ya | tidak (0) | API key gratis |
 | OANDA v20 | `oanda` | FX & logam (`XAU_USD`) | Spot CFD/OTC | ya | tick count → dinolkan | token (akun practice gratis) |
+| MetaTrader 5 Lokal | `mt5` | Semua simbol di broker MT5 Anda (FX, Gold, Indeks, dll.) | Broker MT5 aktif (100% identik dengan chart) | ya (`D1`/`H4`/`H1`/`M15` native) | ya (`real_volume` atau `tick_volume` broker) | Tidak perlu API key (pakai terminal MT5 lokal + Service `SmcPromptBridge`) |
 
 Seluruh provider menyajikan interval `1d`, `4h`, `1h`, dan `15m` secara **native**, sehingga seluruh preset gaya trading (termasuk default `1d` / `1h` / `15m`) dipetakan
 1:1 tanpa memerlukan resample atau agregasi buatan.
@@ -894,6 +900,121 @@ Interval yang tidak didukung provider ditolak dengan `ConfigError` (exit `2`).
 - **Baris provenance prompt** kini mengikuti provider terpilih, mis.
   `live market data API (Twelve Data)` — template tetap provider-agnostic, dan
   output Binance **byte-identik** dengan sebelumnya.
+
+---
+
+## MetaTrader 5 Lokal (`--provider mt5`)
+
+Di pasar forex/CFD yang bersifat OTC (*Over-The-Counter*), setiap *liquidity provider* dan broker memiliki variasi spread, jam pergantian candle harian, serta panjang *wick* (ekor candle) masing-masing. Mengambil data dari API pihak ketiga seperti Twelve Data atau OANDA sering kali berbeda beberapa pip dibanding chart MT5 tempat Anda mengeksekusi order.
+
+Dengan `--provider mt5`, `smc-prompt` menarik **OHLCV dan harga Bid terkini langsung dari terminal MetaTrader 5 yang sedang berjalan di komputer Anda**, sehingga struktur swing, FVG, Order Block, dan *sweep* pada prompt **100% cocok hingga ke ujung wick-nya** dengan chart broker Anda.
+
+### Cara Kerja (File-Based Bridge)
+
+Karena paket Python resmi `MetaTrader5` hanya berjalan di Windows native (tidak berjalan langsung di Python Linux), integrasi ini menggunakan **MQL5 Service** ringan ([`integrations/mt5/SmcPromptBridge.mq5`](integrations/mt5/SmcPromptBridge.mq5)) yang berkomunikasi secara atomik lewat folder `MQL5/Files/smc_bridge/`:
+
+1. `smc-prompt` menulis file request sementara (`.tmp`) lalu me-rename secara atomik menjadi `req_<id>.json`.
+2. `SmcPromptBridge` (berjalan di background MT5 tanpa perlu membuka chart khusus) membaca request, melakukan resolusi simbol + sinkronisasi *history* (`SymbolSelect` + `CopyRates`), lalu menulis hasil atomik ke `res_<id>.json`.
+3. `smc-prompt` memvalidasi, menormalisasi seluruh angka melalui `Decimal` (tanpa pembulatan `float`), dan mengonversi timestamp server broker ke **UTC**.
+
+Keunggulan pendekatan ini: **nol dependensi tambahan di Wine/Windows** (tidak perlu menginstall Python Windows atau mengaktifkan izin DLL/socket eksternal).
+
+### Panduan Instalasi & Setup (Sekali Saja)
+
+#### 1. Salin file source MQL5 Service ke folder MT5
+Salin [`integrations/mt5/SmcPromptBridge.mq5`](integrations/mt5/SmcPromptBridge.mq5) ke folder `MQL5/Services/` di instalasi MT5 Anda:
+
+- **Linux (Wine Portable Default):**
+  ```bash
+  cp integrations/mt5/SmcPromptBridge.mq5 \
+    "$HOME/.wine/drive_c/Program Files/MetaTrader 5/MQL5/Services/SmcPromptBridge.mq5"
+  ```
+- **Windows Native:**
+  Buka MT5 → `File` → `Open Data Folder` → buka `MQL5/Services/` → salin `SmcPromptBridge.mq5` ke sana.
+
+#### 2. Compile `SmcPromptBridge.mq5`
+Buka **MetaEditor** (tekan `F4` di dalam MetaTrader 5):
+1. Di panel Navigator MetaEditor sebelah kiri, buka folder `Services` → klik ganda `SmcPromptBridge.mq5`.
+2. Tekan **`F7` (Compile)** — pastikan tab *Errors* di bawah menunjukkan `0 errors, 0 warnings` dan menghasilkan file `SmcPromptBridge.ex5`.
+
+*(Opsional via terminal Linux/Wine)*:
+```bash
+wine "$HOME/.wine/drive_c/Program Files/MetaTrader 5/MetaEditor64.exe" \
+  /compile:"C:\Program Files\MetaTrader 5\MQL5\Services\SmcPromptBridge.mq5" /log
+```
+
+#### 3. Jalankan Service di MetaTrader 5
+1. Di jendela utama MetaTrader 5, buka panel **Navigator** (`Ctrl+N`).
+2. Perluas bagian **Services** (jika belum muncul, klik kanan `Services` → **Refresh**).
+3. Klik kanan **`SmcPromptBridge`** → pilih **Start** (atau **Add** jika belum ada instance service-nya).
+4. Periksa tab **Experts** atau **Journal** di bawah: akan muncul pesan `SmcPromptBridge aktif di MQL5\Files\smc_bridge`.
+
+> **Catatan:** Service akan otomatis menjaga statusnya tetap aktif (`bridge_heartbeat.json` diperbarui setiap 2 detik). Selama MT5 terbuka dan Anda tidak menghentikan Service secara manual, Service tetap berjalan setiap kali MT5 dibuka kembali.
+
+### Konfigurasi `.env` & Flag CLI MT5
+
+Tambahkan konfigurasi berikut di berkas `.env` Anda bila diperlukan (lihat [`.env.example`](.env.example)):
+
+```env
+# Opsional — kosongkan jika memakai path Wine portable default:
+# ~/.wine/drive_c/Program Files/MetaTrader 5/MQL5/Files
+MT5_FILES_DIR=
+
+# Opsional — isi jika broker memakai suffix simbol (CASE-SENSITIVE! mis. 'm' untuk EURUSDm)
+MT5_SYMBOL_SUFFIX=
+
+# Opsional — timeout tunggu respons MT5 dalam detik (default: 10)
+MT5_TIMEOUT_SECONDS=10
+```
+
+Urutan resolusi simbol di bridge MT5:
+1. **Exact match** sesuai input (mis. `XAUUSD`, `EURUSD`, `EURUSDm`). Kapitalisasi input dipertahankan *case-sensitive* khusus untuk provider `mt5`.
+2. Jika tidak ketemu dan `MT5_SYMBOL_SUFFIX` / `--mt5-symbol-suffix` diisi, coba **`<SYMBOL><SUFFIX>`** (mis. `EURUSD` + `m` → `EURUSDm`).
+
+### Contoh Pemakaian MT5 Lokal
+
+```bash
+# 1. Generate prompt SMC/ICT standar untuk XAUUSD (1d / 1h / 15m)
+smc-prompt XAUUSD --provider mt5
+
+# 2. Menggunakan preset gaya trading (mis. sniper 4h / 1h / 5m)
+smc-prompt EURUSD --provider mt5 --preset sniper
+
+# 3. Broker dengan suffix simbol (mis. akun Cent / Micro: EURUSDm, XAUUSDc)
+smc-prompt EURUSD --provider mt5 --mt5-symbol-suffix m
+
+# 4. Validasi setup limit order sebelum entry
+smc-prompt XAUUSD --provider mt5 --validate-setup --unfilled \
+  --entry 2645.50 --tp 2668.00 --sl 2639.00
+
+# 5. Review pasca-trade / ekspor candle mentah
+smc-prompt GBPUSD --provider mt5 --candles-only --review-interval 1h --review-candles 30
+
+# 6. Override folder MQL5/Files kustom dan batas timeout 15 detik
+smc-prompt XAUUSD --provider mt5 \
+  --mt5-files-dir "/path/ke/MT5/MQL5/Files" \
+  --mt5-timeout 15
+
+# 7. Lewat Mode Interaktif Wizard (pilih nomor 7: mt5)
+smc-prompt -i
+```
+
+### Perilaku Khusus Provider MT5
+
+- **Fail-Fast (Tanpa Auto-Failover):** Jika MT5 sedang tutup, tidak terkoneksi ke broker, atau Service `SmcPromptBridge` belum aktif, CLI langsung berhenti dengan error yang jelas — **tidak pernah** diam-diam pindah ke Twelve Data atau OANDA agar kemurnian data & wick broker Anda tidak tercampur.
+- **Progress Interaktif di `stderr`:** Saat mengambil data dan menunggu sinkronisasi history simbol baru di MT5, CLI menampilkan status progres ke `stderr` (`[MT5] Mengambil data ...`, `[MT5] Menunggu sinkronisasi history MT5 ...`) tanpa mengganggu output prompt di `stdout`.
+- **Konversi Waktu Server Broker → UTC:** MT5 menyimpan bar dalam jam server broker (umumnya UTC+2 / UTC+3). Bridge menghitung selisih `TimeTradeServer() - TimeGMT()` (dibulatkan ke kelipatan 15 menit agar tahan drift & tetap akurat saat akhir pekan) lalu mengonversi seluruh timestamp candle ke **UTC**. Candle `D1` dan `H4` diambil langsung secara native tanpa re-aggregate agar bentuk body & wick sama persis dengan chart broker.
+- **Harga Saat Ini Menggunakan Bid:** Karena seluruh OHLC candle di MT5 dibentuk dari harga **Bid**, `current_price` juga mengambil **Bid** agar jarak ke POI/swing cocok 1:1 dengan chart (nilai *Ask* dan *spread* dicatat di bagian notes/peringatan non-fatal).
+- **Volume Tetap Dimunculkan:** Untuk forex/CFD di mana `real_volume` bernilai `0`, provider otomatis menggunakan `tick_volume` broker (`volume_available=True`) disertai catatan di prompt agar LLM dapat memanfaatkannya sebagai konteks tambahan aktivitas pasar.
+
+### Troubleshooting MT5 Lokal
+
+| Masalah / Pesan Error | Penyebab | Solusi |
+|---|---|---|
+| `Direktori MQL5/Files MT5 tidak ditemukan` | Path instalasi MT5 bukan di `~/.wine/drive_c/Program Files/MetaTrader 5/MQL5/Files` (mis. pakai Lutris/Bottles/Windows). | Set `MT5_FILES_DIR` di `.env` atau kirim `--mt5-files-dir "/path/ke/MQL5/Files"`. |
+| `Bridge MetaTrader 5 belum aktif` / `Heartbeat ... kedaluwarsa` | Terminal MT5 tutup atau Service `SmcPromptBridge` belum dijalankan. | Buka MT5, buka Navigator (`Ctrl+N`) → `Services` → klik kanan `SmcPromptBridge` → **Start**. |
+| `Simbol '<SYM>' tidak ditemukan di MetaTrader 5` | Broker memakai nama/suffix khusus (mis. `EURUSDm`, `GOLD`, `XAUUSD.pro`). | Cek nama persis di **Market Watch** MT5 (`Ctrl+M`), lalu pakai nama tsb atau set `MT5_SYMBOL_SUFFIX`. |
+| `Timeout (10s) menunggu respons MetaTrader 5` | Simbol baru pertama kali dibuka sehingga MT5 sedang mengunduh history dari broker. | Pastikan koneksi internet/broker di MT5 tersambung (pojok kanan bawah MT5 hijau/biru), atau naikkan `--mt5-timeout 20` / buka chart simbol sebentar. |
 
 ---
 
@@ -991,9 +1112,13 @@ copy .env.example .env          # Windows cmd
 
 # 2. Isi nilainya (buka .env di editor)
 TWELVEDATA_API_KEY=key-anda-di-sini
+# atau untuk MetaTrader 5 Lokal (opsional jika path Wine default & tanpa suffix):
+MT5_SYMBOL_SUFFIX=m
 
 # 3. Jalankan seperti biasa
 smc-prompt XAUUSD --provider twelvedata
+# atau via MT5 lokal:
+smc-prompt XAUUSD --provider mt5
 ```
 
 **Urutan prioritas (yang lebih atas menang):**
@@ -1064,6 +1189,7 @@ Konstanta penting (`smc_prompt/config.py`):
 | `FETCH_LIMIT_MAX` | `1000` | Batas keras klines Binance. |
 | `DEFAULT_REQUEST_TIMEOUT` | `10.0` | Timeout per request (detik). |
 | `DEFAULT_RETRY_MAX` | `3` | Jumlah percobaan ulang. |
+| `DEFAULT_MT5_TIMEOUT_SECONDS` | `10.0` | Batas tunggu respons default (detik) untuk bridge MetaTrader 5 Lokal (`--provider mt5`). |
 | `DEFAULT_OUTPUT_DIR` | `output` | Direktori berkas prompt `.md`. |
 | `DEFAULT_DELISTED_ZERO_VOLUME_STREAK` | `3` | Ambang peringatan zero-volume. |
 | `DEFAULT_VOLUME_MEAN_PERIOD` | `20` | Lookback rata-rata volume untuk volume relatif (`last / mean(N)`). |
@@ -1096,6 +1222,7 @@ smc_prompt/
 ├── market_context.py      # pengayaan konteks derivatif (Funding/OI) & BTC benchmark (Binance-First)
 ├── mexc_source.py         # data source MEXC USDT-M Futures publik (api.mexc.com)
 ├── models.py              # dataclass / kontrak payload bertipe
+├── mt5_source.py          # data source MetaTrader 5 Lokal berbasis file bridge
 ├── oanda_source.py        # data source OANDA v20 (XAU_USD, H4 native, flag `complete`)
 ├── output.py              # tulis berkas .md + salin clipboard (best-effort)
 ├── provider_base.py       # scaffolding provider bersama: ProviderHttp, SymbolMetadata, MarketDataSource
@@ -1107,6 +1234,10 @@ smc_prompt/
 ├── twelvedata_source.py   # data source Twelve Data (XAU/USD, 4h native)
 └── templates/
     └── prompt_template.j2 # template prompt SMC/ICT v2 (byte-frozen)
+
+integrations/
+└── mt5/
+    └── SmcPromptBridge.mq5 # MQL5 Service bridge file-based untuk MT5 Lokal
 
 docs/
 ├── DESIGN_SPEC.md         # spesifikasi desain beku

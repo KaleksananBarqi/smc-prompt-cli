@@ -12,7 +12,7 @@ import traceback
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any
+from typing import Any, Callable
 
 import click
 
@@ -35,11 +35,13 @@ from .market_acquisition import (
     MarketSnapshot,
     acquire_market_snapshot,
     extract_tick_size as _extract_tick_size_impl,
+    make_provider_source as _make_provider_source_impl,
     resolve_mode_intervals,
 )
 from .market_context import fetch_btc_benchmark_context, fetch_derivatives_context
 from .mexc_source import MexcSource
 from .models import Candle
+from .mt5_source import Mt5Source
 from .oanda_source import OandaSource
 from .output import deliver
 from .provider_base import price_sanity_warning
@@ -65,6 +67,9 @@ PROG = "smc-prompt"
 TWELVEDATA_KEY_ENV = "TWELVEDATA_API_KEY"
 OANDA_TOKEN_ENV = "OANDA_API_TOKEN"
 OANDA_ACCOUNT_ENV = "OANDA_ACCOUNT_ID"
+MT5_FILES_DIR_ENV = "MT5_FILES_DIR"
+MT5_SYMBOL_SUFFIX_ENV = "MT5_SYMBOL_SUFFIX"
+MT5_TIMEOUT_ENV = "MT5_TIMEOUT_SECONDS"
 
 #: Credential precedence, strongest first. Documented here because it is split
 #: across two mechanisms: the flag beats the environment inside
@@ -111,6 +116,11 @@ def _warn(message: str) -> None:
     click.echo(f"[{PROG}] WARN: {message}", err=True)
 
 
+def _status(message: str) -> None:
+    """Tampilkan pesan progres interaktif ke stderr tanpa mengotori stdout."""
+    click.secho(message, fg="cyan", err=True)
+
+
 def _error(message: str) -> None:
     click.echo(f"[{PROG}] ERROR: {message}", err=True)
 
@@ -151,6 +161,37 @@ def _resolve_credentials(
     )
 
 
+def _resolve_mt5_options(
+    mt5_files_dir: str | None,
+    mt5_symbol_suffix: str | None,
+    mt5_timeout_seconds: float | None,
+) -> tuple[str | None, str | None, float]:
+    """Resolusi konfigurasi MT5 Lokal dengan prioritas flag CLI > env > default."""
+
+    resolved_dir = mt5_files_dir or _env_value(MT5_FILES_DIR_ENV)
+    resolved_suffix = (
+        mt5_symbol_suffix
+        if mt5_symbol_suffix is not None
+        else _env_value(MT5_SYMBOL_SUFFIX_ENV)
+    )
+
+    if mt5_timeout_seconds is not None:
+        resolved_timeout = float(mt5_timeout_seconds)
+    else:
+        raw_timeout = _env_value(MT5_TIMEOUT_ENV)
+        if raw_timeout is not None:
+            try:
+                resolved_timeout = float(raw_timeout)
+            except ValueError as exc:
+                raise ConfigError(
+                    f"{MT5_TIMEOUT_ENV}='{raw_timeout}' bukan angka detik yang valid."
+                ) from exc
+        else:
+            resolved_timeout = cfg.DEFAULT_MT5_TIMEOUT_SECONDS
+
+    return resolved_dir, resolved_suffix, resolved_timeout
+
+
 def _make_provider_source(
     config: cfg.Config,
     *,
@@ -158,29 +199,24 @@ def _make_provider_source(
     oanda_token: str | None,
     oanda_account_id: str | None,
     oanda_env: str,
-) -> TwelveDataSource | OandaSource | BitunixSource | MexcSource | GateSource:
-    """Build the configured network data source (Binance is built separately).
+    mt5_files_dir: str | None = None,
+    mt5_symbol_suffix: str | None = None,
+    mt5_timeout_seconds: float | None = None,
+    status_callback: Callable[[str], None] | None = None,
+) -> TwelveDataSource | OandaSource | BitunixSource | MexcSource | GateSource | Mt5Source:
+    """Delegasikan pembangunan sumber data jaringan ke :func:`market_acquisition.make_provider_source`."""
 
-    Every provider exposes the same public shape, so the analysis pipeline below
-    is untouched by the choice.
-    """
-
-    if config.provider == cfg.PROVIDER_BITUNIX:
-        return BitunixSource(config)
-    if config.provider == cfg.PROVIDER_MEXC:
-        return MexcSource(config)
-    if config.provider == cfg.PROVIDER_GATE:
-        return GateSource(config)
-    if config.provider == cfg.PROVIDER_TWELVEDATA:
-        return TwelveDataSource(config, api_key=twelvedata_key or "")
-    if config.provider == cfg.PROVIDER_OANDA:
-        return OandaSource(
-            config,
-            token=oanda_token or "",
-            environment=oanda_env,
-            account_id=oanda_account_id,
-        )
-    raise ConfigError(f"Unsupported provider '{config.provider}'.")
+    return _make_provider_source_impl(
+        config,
+        twelvedata_key=twelvedata_key,
+        oanda_token=oanda_token,
+        oanda_account_id=oanda_account_id,
+        oanda_env=oanda_env,
+        mt5_files_dir=mt5_files_dir,
+        mt5_symbol_suffix=mt5_symbol_suffix,
+        mt5_timeout_seconds=mt5_timeout_seconds,
+        status_callback=status_callback,
+    )
 
 
 def _build_fetcher(
@@ -195,6 +231,10 @@ def _build_fetcher(
     token: str | None,
     account_id: str | None,
     oanda_env: str,
+    mt5_files_dir: str | None = None,
+    mt5_symbol_suffix: str | None = None,
+    mt5_timeout_seconds: float | None = None,
+    status_callback: Callable[[str], None] | None = None,
 ) -> (
     DataFetcher
     | LocalCsvSource
@@ -203,6 +243,7 @@ def _build_fetcher(
     | BitunixSource
     | MexcSource
     | GateSource
+    | Mt5Source
 ):
     """Membuat instance objek fetcher yang sesuai berdasarkan provider yang dipilih."""
     if offline_mode:
@@ -220,6 +261,10 @@ def _build_fetcher(
         oanda_token=token,
         oanda_account_id=account_id,
         oanda_env=oanda_env,
+        mt5_files_dir=mt5_files_dir,
+        mt5_symbol_suffix=mt5_symbol_suffix,
+        mt5_timeout_seconds=mt5_timeout_seconds,
+        status_callback=status_callback,
     )
 
 
@@ -443,6 +488,9 @@ def run(
     oanda_token: str | None = None,
     oanda_account_id: str | None = None,
     oanda_env: str = cfg.OANDA_ENV_PRACTICE,
+    mt5_files_dir: str | None = None,
+    mt5_symbol_suffix: str | None = None,
+    mt5_timeout_seconds: float | None = None,
     candles_only: bool = False,
     review_interval: str = cfg.DEFAULT_REVIEW_INTERVAL,
     review_candles: int = cfg.DEFAULT_REVIEW_CANDLES,
@@ -561,6 +609,9 @@ def run(
     key, token, account_id = _resolve_credentials(
         twelvedata_key, oanda_token, oanda_account_id
     )
+    resolved_mt5_dir, resolved_mt5_suffix, resolved_mt5_timeout = _resolve_mt5_options(
+        mt5_files_dir, mt5_symbol_suffix, mt5_timeout_seconds
+    )
 
     config = cfg.build_config(
         symbol,
@@ -656,6 +707,10 @@ def run(
         token=token,
         account_id=account_id,
         oanda_env=oanda_env,
+        mt5_files_dir=resolved_mt5_dir,
+        mt5_symbol_suffix=resolved_mt5_suffix,
+        mt5_timeout_seconds=resolved_mt5_timeout,
+        status_callback=_status,
         source_factory=_build_fetcher,
         warn_callback=_warn,
     )
@@ -954,7 +1009,7 @@ def run(
     show_default=True,
     help=(
         "Data provider. Binance, Bitunix, MEXC, and Gate.io serve crypto futures; "
-        "Twelve Data and OANDA serve spot FX/metals (XAUUSD)."
+        "Twelve Data, OANDA, and mt5 (local MetaTrader 5) serve FX/metals/broker symbols."
     ),
 )
 @click.option(
@@ -991,6 +1046,35 @@ def run(
     default=cfg.OANDA_ENV_PRACTICE,
     show_default=True,
     help="OANDA environment: practice (free demo) or live (funded account).",
+)
+@click.option(
+    "--mt5-files-dir",
+    "mt5_files_dir",
+    type=click.Path(file_okay=False),
+    default=None,
+    help=(
+        f"Path ke direktori MQL5/Files milik MT5 lokal. Mengambil nilai dari "
+        f"{MT5_FILES_DIR_ENV} atau auto-detect instalasi Wine default."
+    ),
+)
+@click.option(
+    "--mt5-symbol-suffix",
+    "mt5_symbol_suffix",
+    default=None,
+    help=(
+        f"Suffix simbol broker MT5 (case-sensitive, mis. 'm' untuk EURUSDm). "
+        f"Fallback ke {MT5_SYMBOL_SUFFIX_ENV}."
+    ),
+)
+@click.option(
+    "--mt5-timeout",
+    "mt5_timeout_seconds",
+    type=float,
+    default=None,
+    help=(
+        f"Batas tunggu (detik) respons bridge MT5 (default {cfg.DEFAULT_MT5_TIMEOUT_SECONDS:g}s). "
+        f"Fallback ke {MT5_TIMEOUT_ENV}."
+    ),
 )
 @click.option(
     "--htf-candles",
@@ -1381,6 +1465,9 @@ def main(
     oanda_token: str | None,
     oanda_account_id: str | None,
     oanda_env: str,
+    mt5_files_dir: str | None,
+    mt5_symbol_suffix: str | None,
+    mt5_timeout_seconds: float | None,
     candles_only: bool,
     review_interval: str,
     review_candles: int,
@@ -1477,6 +1564,9 @@ def main(
             oanda_token=oanda_token,
             oanda_account_id=oanda_account_id,
             oanda_env=oanda_env,
+            mt5_files_dir=mt5_files_dir,
+            mt5_symbol_suffix=mt5_symbol_suffix,
+            mt5_timeout_seconds=mt5_timeout_seconds,
             candles_only=candles_only,
             review_interval=review_interval,
             review_candles=review_candles,
