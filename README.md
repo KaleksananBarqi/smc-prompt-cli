@@ -1094,15 +1094,16 @@ CLI dan Interactive Wizard dilengkapi evaluasi **Quarterly Theory DST-aware** (t
 
 Repo ini menyertakan skrip Pine Script v6 resmi siap pakai di [`integrations/pinescript/QuarterlyTheory.pine`](integrations/pinescript/QuarterlyTheory.pine) yang dirancang kompatibel ganda untuk **TradingView** maupun runtime **PineTS (`@luxalgo/vela-pinets` di Trawangan)**:
 
-- **Pane Bawah (3 Baris Strip Warna Adaptif, 100% Lokal Tanpa `request.security`):**
-  - `Q1` = Abu-abu lembut | `Q2` = Merah muda | `Q3` = Hijau mint | `Q4` = Biru/Ungu | Non-kuartal (Jumat / minggu parsial awal bulan) = Netral tipis.
-  - **Otomatis menyesuaikan timeframe chart:**
-    - `>= 1H`: Bawah **Monthly** | Tengah **Weekly** | Atas **Daily (6-Jam)**.
-    - `5m – 30m` (mis. `M15`): Bawah **Weekly** | Tengah **Daily (6-Jam)** | Atas **90-Minute**.
-    - `<= 3m` (`1m`/`3m`): Bawah **Daily (6-Jam)** | Tengah **90-Minute** | Atas **Micro (22,5-Menit)**.
-  - Menyertakan arsiran tipis opsional untuk **Macro Windows NY** (`09:45–10:15` & `10:45–11:15 NY`).
+- **Pane Bawah (Skala `0–100`, 5 Baris Strip Warna Adaptif + Nama Baris + Kode Fraktal, 100% Lokal Tanpa `request.security`):**
+  - `Q1` = Abu-abu lembut | `Q2` = Merah muda | `Q3` = Hijau mint | `Q4` = Biru/Ungu | Non-kuartal (Jumat / Akhir Pekan) = Netral tipis.
+  - **Otomatis menyesuaikan timeframe chart (dari baris bawah `0` ke baris atas `100`):**
+    - `>= 1H` (`1H`, `4H`, `1D`): **Yearly** → **Quarterly** → **Monthly** → **Weekly** → **Daily**.
+    - `5m – 30m` (`5m`, `15m`, `30m`): **Quarterly** → **Monthly** → **Weekly** → **Daily** → **90m**.
+    - `<= 3m` (`1m`, `3m`): **Monthly** → **Weekly** → **Daily** → **90m** → **Micro (22,5m)**.
+  - **Nama Baris & Kode Angka Fraktal 3-Digit:** Di setiap blok warna tampil kode fraktal hierarkis (seperti `434` pada Monthly = Tahun `Q4` · Bulan ke-`3` · Minggu ke-`4`, dan `341`/`342`/`343`/`344`/`Fri` pada Weekly) atau mode sederhana `Q1–Q4`, lengkap dengan label nama baris sejajar di sisi kanan.
+  - Menyertakan arsiran tipis opsional untuk **Macro Windows NY** (`09:45–10:15`, `10:45–11:15`, `11:45–12:15 NY`).
 - **Overlay Opsional di Chart Harga Utama (`force_overlay = true`, bisa di-toggle):**
-  - Garis vertikal putus-putus pembatas sesi/hari (`18:00` / `00:00` / `06:00` / `12:00 NY`).
+  - Garis vertikal putus-putus pembatas sesi/hari (`18:00` / `00:00` / `06:00` / `12:00 NY`) beserta label hari (`Q1`, `Q2`, `Q3`, `Q4`, `Friday`).
   - Garis horizontal **True Opens**: **TDO (`00:00 NY`)**, **True London (`01:30 NY`)**, dan **True NY (`07:30 NY`)** sebagai filter cepat *Discount/Premium* berbasis waktu.
   - Proyeksi **Asia Q1 High / Low (`18:00–00:00 NY`)** hingga akhir hari trading sebagai target sapuan likuiditas sesi London/NY.
 - **Cara Pakai di PineTS / Trawangan:**
@@ -1338,7 +1339,7 @@ integrations/
 ├── mt5/
 │   └── SmcPromptBridge.mq5    # MQL5 Service bridge file-based untuk MT5 Lokal
 └── pinescript/
-    └── QuarterlyTheory.pine   # Indikator Pine Script v6 pane bawah 3-strip + True Opens (TradingView & PineTS)
+    └── QuarterlyTheory.pine   # Indikator Pine Script v6 pane bawah 5-strip + kode fraktal + True Opens (TradingView & PineTS)
 
 docs/
 ├── DESIGN_SPEC.md         # spesifikasi desain beku
