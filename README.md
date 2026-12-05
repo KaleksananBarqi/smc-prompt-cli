@@ -270,6 +270,8 @@ dan [`smc_prompt/config.py`](smc_prompt/config.py).
 | `--env-file` | `path` (file) | `.env` | **Kredensial (Phase 6).** Berkas `.env` tempat kredensial provider dibaca. Tidak pernah menimpa variabel yang sudah ada di shell (prioritas: flag > environment > `.env`). Lihat "Kredensial via `.env`". |
 | `--no-dotenv` | flag | off | **Kredensial (Phase 6).** Lewati pemuatan `.env` sepenuhnya. Berguna untuk CI dan debugging agar berkas lokal tidak diam-diam mengubah hasil run. |
 | `--tz` | `str` (zona waktu IANA) | `Asia/Jakarta` (WIB) / env `SMC_LOCAL_TZ` | **Zona Waktu Lokal Quarterly Theory.** Mengatur zona waktu lokal (mis. `Asia/Jakarta`, `Asia/Makassar`, `UTC`) untuk pesan soft warning non-blocking di CLI/Wizard. Acuan pasar New York tetap otomatis menyesuaikan Winter (`EST`, UTC-5) dan Summer (`EDT`, UTC-4). |
+| `--smt-pair` | `str` (simbol pasangan) | otomatis per aset | **Pasangan Korelasi SSMT (Multi-Asset).** Memilih simbol pembanding korelasi positif untuk deteksi *Normal & Hidden SSMT* (default otomatis: `XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, `BTCUSDT→ETHUSDT`, `Altcoin→BTCUSDT`, `US100↔US500`). Otomatis untuk Crypto/MT5/OANDA; opt-in untuk Twelve Data. |
+| `--no-smt` | flag | off | Nonaktifkan penarikan simbol pasangan kedua untuk kalkulasi Sequential SMT (SSMT) agar eksekusi lebih cepat atau hemat kuota API. |
 | `--debug` | flag | off | Cetak stack trace saat error. |
 | `--version` | flag | — | Tampilkan versi program lalu keluar. |
 | `-h`, `--help` | flag | — | Tampilkan bantuan lalu keluar. |
@@ -1085,7 +1087,7 @@ Karena `smc-prompt` hanya memproses **closed candles** (render tail 40 candle LT
 
 CLI mengintegrasikan fakta **Quarterly Theory** pada dua lapisan:
 - **Di Dalam Payload Prompt `.md` (`QT_CONTEXT_BLOCK`, IFVG, Turtle Soup & Auto-SSMT):**
-  - Python mengekstrak secara deterministik dari jendela *fetch* penuh: fase siklus aktif (`Daily`, `90m`, `Weekly`, `Macro Window`), **True Opens NY** (`TWO` Senin `18:00`, `TDO 00:00`, `TLO 01:30`, `TNYO 07:30 NY`) beserta relasi `DI ATAS`/`DI BAWAH` & catatan *cross/reclaim* TDO, **Asia Q1 Range (`18:00–00:00 NY`)** + barometer terhadap `ATR_1d` + status sweep, sinyal **Clean Turtle Soup** & **Inverse FVG (`inverted_bull`/`inverted_bear`)**, serta **Auto Normal & Hidden SSMT** (pada benchmark `BTCUSDT` untuk altcoin).
+  - Python mengekstrak secara deterministik dari jendela *fetch* penuh: fase siklus aktif (`Daily`, `90m`, `Weekly`, `Macro Window`), **True Opens NY** (`TWO` Senin `18:00`, `TDO 00:00`, `TLO 01:30`, `TNYO 07:30 NY`) beserta relasi `DI ATAS`/`DI BAWAH` & catatan *cross/reclaim* TDO, **Asia Q1 Range (`18:00–00:00 NY`)** + barometer terhadap `ATR_1d` + status sweep, sinyal **Clean Turtle Soup** & **Inverse FVG (`inverted_bull`/`inverted_bear`)**, serta **Auto Normal & Hidden SSMT** (siklus `90m`/`Daily`/`Weekly`) untuk altcoin vs `BTCUSDT` maupun pair non-altcoin (`XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, `BTCUSDT↔ETHUSDT`, `US100↔US500`) dengan dukungan `--smt-pair` & `--no-smt` (otomatis di Crypto/MT5/OANDA, opt-in di Twelve Data).
   - Template prompt membedakan tegas **Manipulation (*Judas Swing* berlawanan HTF Bias → Reversal)** vs **Expansion (tembus TDO searah HTF DOL dengan displacement → ikuti tren)**.
 - **Soft Warning CLI & Wizard (`stderr`):**
   - **Wizard Interaktif:** Menampilkan status waktu lokal, waktu NY (`EST` Winter vs `EDT` Summer), fase Daily/90m/Weekly Quarter, serta penilaian non-blocking (`IDEAL`, `INFO`, atau `SOFT WARNING`) lengkap dengan jam jendela ideal berikutnya.

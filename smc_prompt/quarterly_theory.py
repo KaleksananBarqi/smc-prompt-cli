@@ -1076,18 +1076,19 @@ def format_qt_context_block(
 
 def _quarter_bucket_key(
     open_time_utc: datetime,
-    cycle: Literal["Daily", "Weekly"],
+    cycle: Literal["90m", "Daily", "Weekly"],
     ny_tz: ZoneInfo,
 ) -> tuple[date, int]:
-    """Petakan timestamp candle ke kunci kuartal (Daily 6-jam atau Weekly Senin–Jumat)."""
+    """Petakan timestamp candle ke kunci kuartal (90m, Daily 6-jam, atau Weekly Senin–Jumat)."""
 
     ny_dt = _to_ny(open_time_utc, ny_tz)
     shifted_dt = ny_dt + timedelta(hours=6)
-    if cycle == "Daily":
+    if cycle in ("90m", "Daily"):
         total_min = ny_dt.hour * 60 + ny_dt.minute
         qt_day_min = (total_min - 18 * 60) % 1440
-        daily_idx = qt_day_min // 360
-        return shifted_dt.date(), daily_idx
+        if cycle == "90m":
+            return shifted_dt.date(), qt_day_min // 90
+        return shifted_dt.date(), qt_day_min // 360
 
     # Weekly: ikutkan Senin..Jumat (0..4) agar Kamis-Jumat & Jumat-Senin valid
     shifted_wd = shifted_dt.weekday()
@@ -1108,7 +1109,8 @@ def detect_sequential_smt(
     benchmark_candles: Sequence[Candle],
     *,
     timeframe: str,
-    cycle: Literal["Daily", "Weekly"],
+    cycle: Literal["90m", "Daily", "Weekly"],
+    benchmark_label: str = "BTC",
 ) -> list[SSMTResult]:
     """Deteksi Normal SSMT dan Hidden SSMT antar dua kuartal berurutan terbaru."""
 
@@ -1161,7 +1163,7 @@ def detect_sequential_smt(
     b_close_hi = b_cmc > b_pmc
 
     if a_swept_hi != b_swept_hi:
-        who = "Aset sweep" if a_swept_hi else "BTC sweep"
+        who = "Aset sweep" if a_swept_hi else f"{benchmark_label} sweep"
         results.append(
             SSMTResult(
                 cycle=cycle,
@@ -1172,7 +1174,7 @@ def detect_sequential_smt(
             )
         )
     elif a_swept_hi and b_swept_hi and (a_close_hi != b_close_hi):
-        who = "Aset close tembus" if a_close_hi else "BTC close tembus"
+        who = "Aset close tembus" if a_close_hi else f"{benchmark_label} close tembus"
         results.append(
             SSMTResult(
                 cycle=cycle,
@@ -1189,7 +1191,7 @@ def detect_sequential_smt(
     b_close_lo = b_cmnc < b_pmnc
 
     if a_swept_lo != b_swept_lo:
-        who = "Aset sweep" if a_swept_lo else "BTC sweep"
+        who = "Aset sweep" if a_swept_lo else f"{benchmark_label} sweep"
         results.append(
             SSMTResult(
                 cycle=cycle,
@@ -1200,7 +1202,7 @@ def detect_sequential_smt(
             )
         )
     elif a_swept_lo and b_swept_lo and (a_close_lo != b_close_lo):
-        who = "Aset close tembus" if a_close_lo else "BTC close tembus"
+        who = "Aset close tembus" if a_close_lo else f"{benchmark_label} close tembus"
         results.append(
             SSMTResult(
                 cycle=cycle,

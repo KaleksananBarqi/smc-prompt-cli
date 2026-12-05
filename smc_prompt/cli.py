@@ -522,6 +522,8 @@ def run(
     no_structure: bool = False,
     local_tz: str | None = None,
     emit_qt_warning: bool = True,
+    smt_pair: str | None = None,
+    no_smt: bool = False,
 ) -> RunResult:
     """Chain fetch -> analyze -> render -> output. Raises on any failure."""
 
@@ -721,6 +723,8 @@ def run(
         status_callback=_status,
         source_factory=_build_fetcher,
         warn_callback=_warn,
+        smt_pair=smt_pair,
+        no_smt=no_smt,
     )
     config = snapshot.active_config
     generated_at = snapshot.generated_at
@@ -994,6 +998,7 @@ def run(
         provider_name=config.provider_label,
         derivatives_context_line=snapshot.derivatives_context_line,
         btc_benchmark_line=snapshot.btc_benchmark_line,
+        smt_context_line=snapshot.smt_context_line,
         qt_context_block=qt_context_block,
     )
     prompt_text = rendered.text
@@ -1491,6 +1496,23 @@ def run(
         "panduan & warning Quarterly Theory. Default membaca env SMC_LOCAL_TZ atau Asia/Jakarta (WIB)."
     ),
 )
+@click.option(
+    "--smt-pair",
+    "smt_pair",
+    type=str,
+    default=None,
+    help=(
+        "Simbol pasangan korelasi positif untuk deteksi Sequential SMT (mis. XAGUSD, GBPUSD, ETHUSDT). "
+        "Otomatis untuk Crypto/MT5/OANDA; opt-in untuk Twelve Data."
+    ),
+)
+@click.option(
+    "--no-smt",
+    "no_smt",
+    is_flag=True,
+    default=False,
+    help="Nonaktifkan penarikan simbol pasangan kedua untuk kalkulasi Sequential SMT (SSMT).",
+)
 @click.option("--debug", is_flag=True, default=False, help="Print stack traces.")
 @click.version_option(version=__version__, prog_name=PROG)
 def main(
@@ -1549,6 +1571,8 @@ def main(
     partial: bool = False,
     no_structure: bool = False,
     local_tz: str | None = None,
+    smt_pair: str | None = None,
+    no_smt: bool = False,
 ) -> None:
     """CLI entrypoint. Parses args, then delegates to :func:`run` or :func:`run_interactive_wizard`."""
 
@@ -1646,6 +1670,8 @@ def main(
             partial=partial,
             no_structure=no_structure,
             local_tz=local_tz,
+            smt_pair=smt_pair,
+            no_smt=no_smt,
         )
     except SmcPromptError as exc:
         _error(str(exc))

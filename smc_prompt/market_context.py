@@ -9,9 +9,10 @@ tidak dapat dihubungi atau tidak mencantumkan simbol tersebut.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from decimal import Decimal, InvalidOperation
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 
 import requests
 
@@ -21,11 +22,51 @@ from .data_fetcher import DataFetcher
 from .gate_source import GateSource
 from .mexc_source import MexcSource
 from .models import Candle, SwingType
+from .mt5_source import Mt5Source
+from .oanda_source import OandaSource
 from .quarterly_theory import SSMTResult, detect_sequential_smt
 from .structure_analyzer import analyze
+from .twelvedata_source import TwelveDataSource
 
 _BTC_SYMBOLS: frozenset[str] = frozenset({"BTCUSDT", "BTCUSDC", "BTCUSD", "BTCBUSD"})
 _STANDARD_CRYPTO_ADAPTERS = (DataFetcher, BitunixSource, MexcSource, GateSource)
+_CRYPTO_SOURCE_CLASSES: dict[str, type[Any]] = {
+    cfg.PROVIDER_BINANCE: DataFetcher,
+    cfg.PROVIDER_BITUNIX: BitunixSource,
+    cfg.PROVIDER_MEXC: MexcSource,
+    cfg.PROVIDER_GATE: GateSource,
+}
+
+_DEFAULT_SMT_PAIRS: dict[str, str] = {
+    "XAUUSD": "XAGUSD",
+    "XAGUSD": "XAUUSD",
+    "EURUSD": "GBPUSD",
+    "GBPUSD": "EURUSD",
+    "BTCUSDT": "ETHUSDT",
+    "ETHUSDT": "BTCUSDT",
+    "BTCUSD": "ETHUSD",
+    "ETHUSD": "BTCUSD",
+    "BTCUSDC": "ETHUSDC",
+    "ETHUSDC": "BTCUSDC",
+    "BTCBUSD": "ETHBUSD",
+    "ETHBUSD": "BTCBUSD",
+    "US100": "US500",
+    "NAS100": "US500",
+    "USTEC": "US500",
+    "US500": "US100",
+    "SPX500": "US100",
+}
+
+_MT5_BASE_SUFFIX_RE = re.compile(
+    r"^(BTCUSDT|ETHUSDT|BTCUSDC|ETHUSDC|BTCBUSD|ETHBUSD|US100|NAS100|USTEC|US500|SPX500|[A-Za-z]{6})"
+    r"([a-z._+#-][A-Za-z0-9._+#-]*)?$"
+)
+
+
+def _normalize_symbol_key(symbol: str) -> str:
+    """Normalisasi simbol untuk pembandingan lintas-provider tanpa delimiter."""
+
+    return re.sub(r"[/_\-\s]", "", (symbol or "").strip().upper())
 
 
 def _to_decimal(value: Decimal | float | int | str | None) -> Decimal | None:
@@ -267,8 +308,66 @@ def fetch_derivatives_context(
 def _is_btc_symbol(symbol: str) -> bool:
     """Kembalikan True jika simbol ternormalisasi sudah merupakan pasangan BTC."""
 
-    normalized = symbol.upper().replace("_", "").replace("/", "").replace("-", "")
-    return normalized in _BTC_SYMBOLS
+    return _normalize_symbol_key(symbol) in _BTC_SYMBOLS
+
+
+def resolve_default_smt_pair(
+    symbol: str,
+    *,
+    provider: str,
+    mt5_symbol_suffix: str = "",
+) -> str | None:
+    """Petakan simbol utama ke pasangan korelasi positif default sesuai konvensi provider."""
+
+    raw = (symbol or "").strip()
+    if not raw:
+        return None
+
+    suffix = ""
+    core = raw
+    if provider == cfg.PROVIDER_MT5:
+        clean_cfg_suffix = (mt5_symbol_suffix or "").strip()
+        if clean_cfg_suffix and raw.endswith(clean_cfg_suffix) and len(raw) > len(clean_cfg_suffix):
+            core = raw[: -len(clean_cfg_suffix)]
+            suffix = clean_cfg_suffix
+        else:
+            m = _MT5_BASE_SUFFIX_RE.match(raw)
+            if m:
+                core = m.group(1)
+                suffix = m.group(2) or clean_cfg_suffix
+            elif clean_cfg_suffix:
+                suffix = clean_cfg_suffix
+
+    base = _normalize_symbol_key(core)
+    target = _DEFAULT_SMT_PAIRS.get(base)
+    if target is None:
+        return None
+
+    if provider == cfg.PROVIDER_MT5:
+        return f"{target}{suffix}"
+    return cfg.provider_symbol(provider, target)
+
+
+def _ssmt_cycle_for_interval(interval: str) -> Literal["90m", "Daily", "Weekly"] | None:
+    if interval == "5m":
+        return "90m"
+    if interval == "15m":
+        return "Daily"
+    if interval in ("1h", "4h"):
+        return "Weekly"
+    return None
+
+
+def _summarize_ssmt_results(results: Sequence[SSMTResult], *, checked: bool) -> str:
+    if not results:
+        return "None" if checked else ""
+
+    cycle_rank = {"90m": 0, "Daily": 1, "Weekly": 2}
+    prioritized = sorted(
+        results,
+        key=lambda r: (0 if "Hidden" in r.kind else 1, cycle_rank.get(r.cycle, 3)),
+    )
+    return "; ".join(r.detail for r in prioritized[:2])
 
 
 def _compute_ssmt_summary(
@@ -288,56 +387,43 @@ def _compute_ssmt_summary(
     checked = False
 
     if asset_mtf_raw is not None:
-        try:
-            if btc_config.mtf_interval in ("1h", "4h"):
+        mtf_cycle = _ssmt_cycle_for_interval(btc_config.mtf_interval)
+        if mtf_cycle is not None:
+            try:
                 checked = True
                 results.extend(
                     detect_sequential_smt(
                         asset_mtf_raw,
                         btc_mtf_raw,
                         timeframe=btc_config.mtf_interval,
-                        cycle="Weekly",
+                        cycle=mtf_cycle,
+                        benchmark_label="BTC",
                     )
                 )
-            elif btc_config.mtf_interval == "15m":
+            except (Exception, AssertionError):
+                pass
+
+    if asset_ltf_raw is not None:
+        ltf_cycle = _ssmt_cycle_for_interval(btc_config.ltf_interval)
+        if ltf_cycle is not None:
+            try:
+                btc_ltf_raw = btc_fetcher.fetch_klines(
+                    btc_config.ltf_interval, btc_config.ltf_fetch_limit
+                )
                 checked = True
                 results.extend(
                     detect_sequential_smt(
-                        asset_mtf_raw,
-                        btc_mtf_raw,
-                        timeframe=btc_config.mtf_interval,
-                        cycle="Daily",
+                        asset_ltf_raw,
+                        btc_ltf_raw,
+                        timeframe=btc_config.ltf_interval,
+                        cycle=ltf_cycle,
+                        benchmark_label="BTC",
                     )
                 )
-        except (Exception, AssertionError):
-            pass
+            except (Exception, AssertionError):
+                pass
 
-    if asset_ltf_raw is not None and btc_config.ltf_interval in ("15m", "1h"):
-        try:
-            btc_ltf_raw = btc_fetcher.fetch_klines(
-                btc_config.ltf_interval, btc_config.ltf_fetch_limit
-            )
-            checked = True
-            cycle_ltf = "Daily" if btc_config.ltf_interval == "15m" else "Weekly"
-            results.extend(
-                detect_sequential_smt(
-                    asset_ltf_raw,
-                    btc_ltf_raw,
-                    timeframe=btc_config.ltf_interval,
-                    cycle=cycle_ltf,  # type: ignore[arg-type]
-                )
-            )
-        except (Exception, AssertionError):
-            pass
-
-    if not results:
-        return "None" if checked else ""
-
-    prioritized = sorted(
-        results,
-        key=lambda r: (0 if "Hidden" in r.kind else 1, 0 if r.cycle == "Daily" else 1),
-    )
-    return "; ".join(r.detail for r in prioritized[:2])
+    return _summarize_ssmt_results(results, checked=checked)
 
 
 def _build_btc_benchmark_from_fetcher(
@@ -493,29 +579,15 @@ def fetch_btc_benchmark_context(
             pass
 
         # 2. Fallback ke penyedia kripto aktif apabila bukan Binance
-        if config.provider == cfg.PROVIDER_BITUNIX:
-            fallback_fetcher: Any = BitunixSource(
-                btc_config,
-                session=http_session,
-                sleep=lambda _: None,
-                now=now_fn,
-            )
-        elif config.provider == cfg.PROVIDER_MEXC:
-            fallback_fetcher = MexcSource(
-                btc_config,
-                session=http_session,
-                sleep=lambda _: None,
-                now=now_fn,
-            )
-        elif config.provider == cfg.PROVIDER_GATE:
-            fallback_fetcher = GateSource(
-                btc_config,
-                session=http_session,
-                sleep=lambda _: None,
-                now=now_fn,
-            )
-        else:
+        fallback_cls = _CRYPTO_SOURCE_CLASSES.get(config.provider)
+        if fallback_cls is None or fallback_cls is DataFetcher:
             return ""
+        fallback_fetcher = fallback_cls(
+            btc_config,
+            session=http_session,
+            sleep=lambda _: None,
+            now=now_fn,
+        )
 
         return _build_btc_benchmark_from_fetcher(
             btc_config,
@@ -524,5 +596,181 @@ def fetch_btc_benchmark_context(
             asset_mtf_raw=asset_mtf_raw,
             asset_ltf_raw=asset_ltf_raw,
         )
+    except (Exception, AssertionError):
+        return ""
+
+
+def _build_pair_fetcher(
+    pair_config: cfg.Config,
+    *,
+    active_fetcher: Any,
+    session: requests.Session | None,
+    mt5_symbol_suffix: str,
+) -> Any:
+    """Bangun adapter sumber data untuk simbol pasangan korelasi dari provider aktif."""
+
+    http_session = _resolve_http_session(session, active_fetcher)
+    now_fn = (
+        getattr(active_fetcher, "_now", None)
+        if active_fetcher is not None and callable(getattr(active_fetcher, "_now", None))
+        else None
+    )
+    provider = pair_config.provider
+
+    if provider == cfg.PROVIDER_MT5 or isinstance(active_fetcher, Mt5Source):
+        files_dir = (
+            str(getattr(active_fetcher, "_files_dir"))
+            if active_fetcher is not None and getattr(active_fetcher, "_files_dir", None)
+            else None
+        )
+        suffix = (
+            getattr(active_fetcher, "_symbol_suffix", "")
+            if active_fetcher is not None
+            else ""
+        ) or mt5_symbol_suffix
+        return Mt5Source(
+            pair_config,
+            files_dir=files_dir,
+            symbol_suffix=str(suffix or ""),
+            timeout_seconds=getattr(active_fetcher, "_timeout_seconds", None),
+            now=now_fn,
+            poll_interval=getattr(active_fetcher, "_poll_interval", 0.05),
+            sleep=getattr(active_fetcher, "_sleep", None),
+        )
+
+    if provider == cfg.PROVIDER_OANDA or isinstance(active_fetcher, OandaSource):
+        token = str(getattr(active_fetcher, "_token", "") or "")
+        if not token:
+            return None
+        return OandaSource(
+            pair_config,
+            token=token,
+            environment=str(
+                getattr(active_fetcher, "_environment", cfg.OANDA_ENV_PRACTICE)
+            ),
+            account_id=getattr(active_fetcher, "_account_id", None),
+            base_urls=getattr(active_fetcher, "_hosts", None),
+            session=http_session,
+            now=now_fn,
+        )
+
+    if provider == cfg.PROVIDER_TWELVEDATA or isinstance(active_fetcher, TwelveDataSource):
+        api_key = str(getattr(active_fetcher, "_api_key", "") or "")
+        if not api_key:
+            return None
+        return TwelveDataSource(
+            pair_config,
+            api_key=api_key,
+            base_urls=getattr(
+                active_fetcher, "_hosts", (cfg.TWELVEDATA_HOST,)
+            ),
+            session=http_session,
+            now=now_fn,
+        )
+
+    crypto_cls = _CRYPTO_SOURCE_CLASSES.get(provider)
+    if crypto_cls is not None:
+        return crypto_cls(
+            pair_config, session=http_session, sleep=lambda _: None, now=now_fn
+        )
+    return None
+
+
+def fetch_smt_correlation_context(
+    config: cfg.Config,
+    *,
+    active_fetcher: Any = None,
+    asset_mtf_raw: Sequence[Candle] | None = None,
+    asset_ltf_raw: Sequence[Candle] | None = None,
+    smt_pair: str | None = None,
+    no_smt: bool = False,
+    offline_mode: bool = False,
+    mt5_symbol_suffix: str = "",
+    session: requests.Session | None = None,
+) -> str:
+    """Ambil ringkasan korelasi SSMT mode SSMT-Focused untuk pair non-altcoin (fail-open)."""
+
+    if offline_mode or no_smt:
+        return ""
+
+    explicit_pair = smt_pair.strip() if smt_pair and smt_pair.strip() else None
+
+    # Twelve Data free tier terbatas (8 req/menit) -> hanya opt-in via --smt-pair
+    if config.provider == cfg.PROVIDER_TWELVEDATA and not explicit_pair:
+        return ""
+
+    # Altcoin tanpa override atau override ke BTCUSDT sudah ditangani fetch_btc_benchmark_context
+    if config.provider in cfg.CRYPTO_FAILOVER_CHAIN and not _is_btc_symbol(config.symbol):
+        if not explicit_pair or _is_btc_symbol(explicit_pair):
+            return ""
+
+    pair_symbol = explicit_pair or resolve_default_smt_pair(
+        config.symbol,
+        provider=config.provider,
+        mt5_symbol_suffix=mt5_symbol_suffix,
+    )
+    if not pair_symbol:
+        return ""
+
+    if _normalize_symbol_key(pair_symbol) == _normalize_symbol_key(config.symbol):
+        return ""
+
+    # Pilih maksimal 2 timeframe sync (MTF / LTF) yang cocok dengan siklus QT
+    sync_tasks: list[tuple[str, Literal["90m", "Daily", "Weekly"], Sequence[Candle], int]] = []
+    seen_intervals: set[str] = set()
+    for interval, raw_series, fetch_limit in (
+        (config.ltf_interval, asset_ltf_raw, config.ltf_fetch_limit),
+        (config.mtf_interval, asset_mtf_raw, config.mtf_fetch_limit),
+    ):
+        if raw_series is None or interval in seen_intervals:
+            continue
+        cycle = _ssmt_cycle_for_interval(interval)
+        if cycle is not None:
+            sync_tasks.append((interval, cycle, raw_series, fetch_limit))
+            seen_intervals.add(interval)
+
+    if not sync_tasks:
+        return ""
+
+    try:
+        pair_config = replace(config, symbol=pair_symbol, retry_max=1)
+        pair_fetcher = _build_pair_fetcher(
+            pair_config,
+            active_fetcher=active_fetcher,
+            session=session,
+            mt5_symbol_suffix=mt5_symbol_suffix,
+        )
+        if pair_fetcher is None:
+            return ""
+
+        pair_display = pair_symbol
+        if config.provider == cfg.PROVIDER_MT5 and hasattr(pair_fetcher, "validate_symbol"):
+            meta = pair_fetcher.validate_symbol()
+            if getattr(meta, "symbol", ""):
+                pair_display = str(meta.symbol)
+
+        results: list[SSMTResult] = []
+        checked = False
+        for interval, cycle, asset_raw, fetch_limit in sync_tasks:
+            try:
+                pair_raw = pair_fetcher.fetch_klines(interval, fetch_limit)
+                checked = True
+                results.extend(
+                    detect_sequential_smt(
+                        asset_raw,
+                        pair_raw,
+                        timeframe=interval,
+                        cycle=cycle,
+                        benchmark_label=pair_display,
+                    )
+                )
+            except (Exception, AssertionError):
+                continue
+
+        if not checked:
+            return ""
+
+        summary = _summarize_ssmt_results(results, checked=True)
+        return f"- **Korelasi SSMT (vs {pair_display} · {config.provider_label}):** {summary}"
     except (Exception, AssertionError):
         return ""

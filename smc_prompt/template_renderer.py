@@ -70,6 +70,9 @@ DERIVATIVES_CONTEXT_VAR = "DERIVATIVES_CONTEXT_LINE"
 #: Nama variabel render opsional untuk baris acuan struktur BTCUSDT (deteksi SMT Divergence).
 BTC_BENCHMARK_VAR = "BTC_BENCHMARK_LINE"
 
+#: Nama variabel render opsional untuk baris korelasi SSMT-Focused non-altcoin.
+SMT_CONTEXT_VAR = "SMT_CONTEXT_LINE"
+
 #: Nama variabel render opsional untuk blok konteks waktu & level Quarterly Theory.
 QT_CONTEXT_VAR = "QT_CONTEXT_BLOCK"
 
@@ -882,6 +885,7 @@ def render(
     provider_name: str = "Binance",
     derivatives_context_line: str = "",
     btc_benchmark_line: str = "",
+    smt_context_line: str = "",
     qt_context_block: str = "",
 ) -> RenderedPrompt:
     """Render the template with strict undefined handling.
@@ -910,6 +914,7 @@ def render(
                 PROVIDER_NAME_VAR: html.escape(provider_name, quote=False),
                 DERIVATIVES_CONTEXT_VAR: derivatives_context_line,
                 BTC_BENCHMARK_VAR: btc_benchmark_line,
+                SMT_CONTEXT_VAR: smt_context_line,
                 QT_CONTEXT_VAR: qt_context_block,
             }
         )

@@ -147,7 +147,7 @@ Sinyal sapuan likuiditas segar (`wick_sweep` atau `reclaim_sweep` dalam `<= 3` c
 _Avoid_: Any Wick Rejection, Blind Fade.
 
 ### Sequential SMT (SSMT)
-Divergensi *Smart Money Technique* antara dua aset berkorelasi (mis. altcoin terhadap `BTCUSDT`) yang diukur secara eksplisit antar dua kuartal *Quarterly Theory* berurutan (`Daily` 6-jam atau `Weekly` Senin–Jumat), terdiri atas **Normal SSMT** (satu aset menyapu *high/low* kuartal sebelumnya, pasangan gagal) dan **Hidden SSMT** (keduanya menyapu *wick*, tetapi hanya satu yang menutup *body candle* melampaui *highest/lowest close* kuartal sebelumnya).
+Divergensi *Smart Money Technique* antara dua aset berkorelasi positif (baik altcoin terhadap `BTCUSDT` maupun pasangan non-altcoin seperti `XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, `BTCUSDT↔ETHUSDT`, dan indeks mayor) yang diukur secara eksplisit antar dua kuartal *Quarterly Theory* berurutan (`90m` pada `5m`, `Daily` 6-jam pada `15m`, atau `Weekly` Senin–Jumat pada `1h`/`4h`), terdiri atas **Normal SSMT** (satu aset menyapu *high/low* kuartal sebelumnya, pasangan gagal) dan **Hidden SSMT** (keduanya menyapu *wick*, tetapi hanya satu yang menutup *body candle* melampaui *highest/lowest close* kuartal sebelumnya).
 _Avoid_: Random Divergence, Non-Time-Aligned SMT.
 
 

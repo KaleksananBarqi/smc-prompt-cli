@@ -26,7 +26,12 @@ from .csv_source import LocalCsvSource
 from .data_fetcher import DataFetcher
 from .errors import ConfigError, NetworkError, SymbolStatusWarning
 from .gate_source import GateSource
-from .market_context import fetch_btc_benchmark_context, fetch_derivatives_context
+from .market_context import (
+    _is_btc_symbol,
+    fetch_btc_benchmark_context,
+    fetch_derivatives_context,
+    fetch_smt_correlation_context,
+)
 from .mexc_source import MexcSource
 from .models import Candle
 from .mt5_source import Mt5Source
@@ -92,9 +97,10 @@ class MarketSnapshot:
     reference_candle: Candle | None = None
     current_price: Decimal | None = None
 
-    # Konteks pasar tambahan (Binance-First) untuk 'prompt' & 'validate_setup'
+    # Konteks pasar tambahan (Binance-First & Korelasi Multi-Asset)
     derivatives_context_line: str = ""
     btc_benchmark_line: str = ""
+    smt_context_line: str = ""
 
 
 def resolve_mode_intervals(
@@ -242,6 +248,8 @@ def _enrich_crypto_context(
     offline_mode: bool,
     asset_mtf_raw: Sequence[Candle] | None = None,
     asset_ltf_raw: Sequence[Candle] | None = None,
+    smt_pair: str | None = None,
+    no_smt: bool = False,
 ) -> tuple[str, str]:
     """Mengambil baris konteks derivatif dan benchmark BTCUSDT secara fail-open."""
 
@@ -259,16 +267,20 @@ def _enrich_crypto_context(
     except (Exception, AssertionError):
         deriv_line = ""
 
-    try:
-        btc_line = fetch_btc_benchmark_context(
-            config,
-            active_fetcher=fetcher,
-            offline_mode=offline_mode,
-            asset_mtf_raw=asset_mtf_raw,
-            asset_ltf_raw=asset_ltf_raw,
-        )
-    except (Exception, AssertionError):
-        btc_line = ""
+    if not no_smt:
+        clean_override = smt_pair.strip() if smt_pair and smt_pair.strip() else None
+        # Jika altcoin memakai --smt-pair non-BTC (mis. ETHUSDT), hindari hitung SSMT ganda di baris BTC
+        pass_asset_candles = clean_override is None or _is_btc_symbol(clean_override)
+        try:
+            btc_line = fetch_btc_benchmark_context(
+                config,
+                active_fetcher=fetcher,
+                offline_mode=offline_mode,
+                asset_mtf_raw=asset_mtf_raw if pass_asset_candles else None,
+                asset_ltf_raw=asset_ltf_raw if pass_asset_candles else None,
+            )
+        except (Exception, AssertionError):
+            btc_line = ""
 
     return deriv_line, btc_line
 
@@ -325,6 +337,8 @@ def acquire_market_snapshot(
     status_callback: Callable[[str], None] | None = None,
     source_factory: SourceFactory | None = None,
     warn_callback: Callable[[str], None] | None = None,
+    smt_pair: str | None = None,
+    no_smt: bool = False,
 ) -> MarketSnapshot:
     """Menjalankan akuisisi data pasar lengkap beserta failover, pemotongan candle, dan pengayaan."""
 
@@ -589,7 +603,24 @@ def acquire_market_snapshot(
         offline_mode=offline_mode,
         asset_mtf_raw=mtf_raw,
         asset_ltf_raw=ltf_raw,
+        smt_pair=smt_pair,
+        no_smt=no_smt,
     )
+
+    smt_line = ""
+    try:
+        smt_line = fetch_smt_correlation_context(
+            resolved_config,
+            active_fetcher=selected_fetcher,
+            asset_mtf_raw=mtf_raw,
+            asset_ltf_raw=ltf_raw,
+            smt_pair=smt_pair,
+            no_smt=no_smt,
+            offline_mode=offline_mode,
+            mt5_symbol_suffix=(mt5_symbol_suffix or "").strip(),
+        )
+    except (Exception, AssertionError):
+        smt_line = ""
 
     return MarketSnapshot(
         mode="prompt",
@@ -606,4 +637,5 @@ def acquire_market_snapshot(
         current_price=current_price,
         derivatives_context_line=deriv_line,
         btc_benchmark_line=btc_line,
+        smt_context_line=smt_line,
     )

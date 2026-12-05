@@ -501,3 +501,56 @@ def test_qt_fallback_swing_sniper_and_weekly_friday_ssmt() -> None:
     ]
     res_wk = detect_sequential_smt(a_wk, b_wk, timeframe="1h", cycle="Weekly")
     assert any(r.cycle == "Weekly" and r.direction == "Bearish" and r.kind == "Normal SSMT" for r in res_wk)
+
+
+def test_detect_sequential_smt_90m_cycle_and_custom_benchmark_label() -> None:
+    from datetime import timedelta
+    from smc_prompt.quarterly_theory import detect_sequential_smt
+
+    # 90m Q2 NY AM (07:30-09:00 EST = 12:30-14:00 UTC) -> 90m Q3 NY AM (09:00-10:30 EST = 14:00-15:30 UTC)
+    q90_2 = datetime(2026, 12, 8, 12, 30, tzinfo=timezone.utc)
+    q90_3 = datetime(2026, 12, 8, 14, 0, tzinfo=timezone.utc)
+
+    # Normal Bullish 90m SSMT: XAU sweep low Q2, XAG gagal sweep low Q2
+    xau_5m = [
+        make_candle(0, "2650", "2640", open_="2648", close="2642", base=q90_2, step=timedelta(minutes=5)),
+        make_candle(1, "2646", "2641", open_="2642", close="2645", base=q90_2, step=timedelta(minutes=5)),
+        make_candle(0, "2647", "2638", open_="2645", close="2646", base=q90_3, step=timedelta(minutes=5)),
+    ]
+    xag_5m = [
+        make_candle(0, "31.50", "31.10", open_="31.40", close="31.20", base=q90_2, step=timedelta(minutes=5)),
+        make_candle(1, "31.35", "31.15", open_="31.20", close="31.30", base=q90_2, step=timedelta(minutes=5)),
+        make_candle(0, "31.40", "31.12", open_="31.30", close="31.38", base=q90_3, step=timedelta(minutes=5)),
+    ]
+    res_norm = detect_sequential_smt(
+        xau_5m, xag_5m, timeframe="5m", cycle="90m", benchmark_label="XAGUSD"
+    )
+    assert any(
+        r.cycle == "90m"
+        and r.direction == "Bullish"
+        and r.kind == "Normal SSMT"
+        and "Aset sweep prev Q-Low" in r.detail
+        for r in res_norm
+    )
+
+    # Hidden Bearish 90m SSMT: keduanya sweep wick high Q2, tapi hanya XAGUSD close menembus max close Q2
+    xau_h = [
+        make_candle(0, "2650", "2640", open_="2642", close="2648", base=q90_2, step=timedelta(minutes=5)),
+        make_candle(1, "2649", "2641", open_="2648", close="2645", base=q90_2, step=timedelta(minutes=5)),
+        make_candle(0, "2652", "2644", open_="2645", close="2647", base=q90_3, step=timedelta(minutes=5)),
+    ]
+    xag_h = [
+        make_candle(0, "31.50", "31.10", open_="31.20", close="31.40", base=q90_2, step=timedelta(minutes=5)),
+        make_candle(1, "31.45", "31.15", open_="31.40", close="31.35", base=q90_2, step=timedelta(minutes=5)),
+        make_candle(0, "31.55", "31.30", open_="31.35", close="31.52", base=q90_3, step=timedelta(minutes=5)),
+    ]
+    res_hid = detect_sequential_smt(
+        xau_h, xag_h, timeframe="5m", cycle="90m", benchmark_label="XAGUSD"
+    )
+    assert any(
+        r.cycle == "90m"
+        and r.direction == "Bearish"
+        and r.kind == "Hidden SSMT"
+        and "XAGUSD close tembus" in r.detail
+        for r in res_hid
+    )

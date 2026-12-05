@@ -1059,6 +1059,208 @@ def test_build_btc_benchmark_detects_ssmt_and_fails_open_on_ltf_error() -> None:
 
 
 
+def test_resolve_default_smt_pair_across_providers_and_suffix() -> None:
+    from smc_prompt.market_context import resolve_default_smt_pair
+
+    assert resolve_default_smt_pair("XAUUSD", provider=cfg.PROVIDER_MT5) == "XAGUSD"
+    assert (
+        resolve_default_smt_pair("XAUUSDm", provider=cfg.PROVIDER_MT5) == "XAGUSDm"
+    )
+    assert (
+        resolve_default_smt_pair(
+            "XAUUSD", provider=cfg.PROVIDER_MT5, mt5_symbol_suffix=".c"
+        )
+        == "XAGUSD.c"
+    )
+    assert (
+        resolve_default_smt_pair("EUR_USD", provider=cfg.PROVIDER_OANDA) == "GBP_USD"
+    )
+    assert (
+        resolve_default_smt_pair("XAU/USD", provider=cfg.PROVIDER_TWELVEDATA)
+        == "XAG/USD"
+    )
+    assert (
+        resolve_default_smt_pair("BTCUSDT", provider=cfg.PROVIDER_BINANCE)
+        == "ETHUSDT"
+    )
+    assert (
+        resolve_default_smt_pair("ETHUSDm", provider=cfg.PROVIDER_MT5) == "BTCUSDm"
+    )
+    assert resolve_default_smt_pair("ETH_USD", provider=cfg.PROVIDER_OANDA) == "BTC_USD"
+    assert (
+        resolve_default_smt_pair("BTCUSDTm", provider=cfg.PROVIDER_MT5)
+        == "ETHUSDTm"
+    )
+    assert (
+        resolve_default_smt_pair("XAUUSD+", provider=cfg.PROVIDER_MT5) == "XAGUSD+"
+    )
+    assert resolve_default_smt_pair("US100", provider=cfg.PROVIDER_MT5) == "US500"
+    assert resolve_default_smt_pair("USDJPY", provider=cfg.PROVIDER_OANDA) is None
+
+
+def test_fetch_smt_correlation_context_mt5_oanda_twelvedata_and_guards(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime, timedelta, timezone
+    from smc_prompt.errors import SymbolNotFoundError
+    from smc_prompt.market_context import fetch_smt_correlation_context
+    from smc_prompt.mt5_source import Mt5Source
+    from tests.conftest import make_candle
+
+    q90_2 = datetime(2026, 12, 8, 12, 30, tzinfo=timezone.utc)
+    q90_3 = datetime(2026, 12, 8, 14, 0, tzinfo=timezone.utc)
+    xau_5m = [
+        make_candle(0, "2650", "2640", open_="2648", close="2642", base=q90_2, step=timedelta(minutes=5)),
+        make_candle(1, "2646", "2641", open_="2642", close="2645", base=q90_2, step=timedelta(minutes=5)),
+        make_candle(0, "2647", "2638", open_="2645", close="2646", base=q90_3, step=timedelta(minutes=5)),
+    ]
+    xag_5m = [
+        make_candle(0, "31.50", "31.10", open_="31.40", close="31.20", base=q90_2, step=timedelta(minutes=5)),
+        make_candle(1, "31.35", "31.15", open_="31.20", close="31.30", base=q90_2, step=timedelta(minutes=5)),
+        make_candle(0, "31.40", "31.12", open_="31.30", close="31.38", base=q90_3, step=timedelta(minutes=5)),
+    ]
+    thu_start = datetime(2026, 12, 2, 23, 0, tzinfo=timezone.utc)
+    fri_start = datetime(2026, 12, 3, 23, 0, tzinfo=timezone.utc)
+    xau_1h = [
+        make_candle(0, "2650", "2630", open_="2635", close="2645", base=thu_start, step=timedelta(hours=1)),
+        make_candle(1, "2648", "2632", open_="2645", close="2640", base=thu_start, step=timedelta(hours=1)),
+        make_candle(0, "2649", "2635", open_="2640", close="2646", base=fri_start, step=timedelta(hours=1)),
+    ]
+    xag_1h = list(xau_1h)
+
+    class _FakePairFetcher:
+        calls: list[tuple[str, str]] = []
+
+        def __init__(self, pair_cfg, **kwargs):
+            self._cfg = pair_cfg
+
+        def validate_symbol(self):
+            from smc_prompt.provider_base import SymbolMetadata
+
+            if "MISSING" in self._cfg.symbol:
+                raise SymbolNotFoundError("not found")
+            return SymbolMetadata(symbol=self._cfg.symbol, status="TRADING", tick_size="0.01")
+
+        def fetch_klines(self, interval: str, limit: int):
+            self.calls.append((self._cfg.symbol, interval))
+            if interval == "5m":
+                return xag_5m
+            if interval == "1h":
+                return xag_1h
+            raise AssertionError(f"unexpected interval {interval}")
+
+    monkeypatch.setattr("smc_prompt.market_context._build_pair_fetcher", lambda cfg_, **kw: _FakePairFetcher(cfg_))
+
+    mt5_cfg = cfg.build_config("XAUUSDm", preset="sniper", provider=cfg.PROVIDER_MT5)
+    mt5_active = Mt5Source(mt5_cfg, files_dir=str(tmp_path), symbol_suffix="m")
+
+    line_mt5 = fetch_smt_correlation_context(
+        mt5_cfg,
+        active_fetcher=mt5_active,
+        asset_mtf_raw=xau_1h,
+        asset_ltf_raw=xau_5m,
+    )
+    assert line_mt5.startswith("- **Korelasi SSMT (vs XAGUSDm · MetaTrader 5 (Local)):** ")
+    assert "Bullish Normal 90m SSMT (5m: Aset sweep prev Q-Low)" in line_mt5
+
+    # Twelve Data default (tanpa smt_pair) harus skip (0 panggilan)
+    _FakePairFetcher.calls.clear()
+    td_cfg = cfg.build_config("XAUUSD", preset="sniper", provider=cfg.PROVIDER_TWELVEDATA)
+    assert (
+        fetch_smt_correlation_context(
+            td_cfg, asset_mtf_raw=xau_1h, asset_ltf_raw=xau_5m
+        )
+        == ""
+    )
+    assert _FakePairFetcher.calls == []
+
+    # Twelve Data dengan --smt-pair opt-in aktif
+    line_td = fetch_smt_correlation_context(
+        td_cfg,
+        asset_mtf_raw=xau_1h,
+        asset_ltf_raw=xau_5m,
+        smt_pair="XAG/USD",
+    )
+    assert line_td.startswith("- **Korelasi SSMT (vs XAG/USD · Twelve Data):** ")
+
+    # --no-smt & offline_mode harus skip
+    assert (
+        fetch_smt_correlation_context(
+            mt5_cfg,
+            active_fetcher=mt5_active,
+            asset_mtf_raw=xau_1h,
+            asset_ltf_raw=xau_5m,
+            no_smt=True,
+        )
+        == ""
+    )
+    assert (
+        fetch_smt_correlation_context(
+            mt5_cfg,
+            active_fetcher=mt5_active,
+            asset_mtf_raw=xau_1h,
+            asset_ltf_raw=xau_5m,
+            offline_mode=True,
+        )
+        == ""
+    )
+
+    # Simbol tidak ada di broker -> fail-open ""
+    assert (
+        fetch_smt_correlation_context(
+            mt5_cfg,
+            active_fetcher=mt5_active,
+            asset_mtf_raw=xau_1h,
+            asset_ltf_raw=xau_5m,
+            smt_pair="MISSING",
+        )
+        == ""
+    )
+
+    # Altcoin dengan --smt-pair BTCUSDT tidak boleh memicu output ganda di SMT_CONTEXT_LINE
+    alt_cfg = cfg.build_config("SOLUSDT", preset="sniper", provider=cfg.PROVIDER_BINANCE)
+    assert (
+        fetch_smt_correlation_context(
+            alt_cfg,
+            asset_mtf_raw=xau_1h,
+            asset_ltf_raw=xau_5m,
+            smt_pair="BTCUSDT",
+        )
+        == ""
+    )
+
+
+def test_enrich_crypto_context_no_smt_skips_btc_network_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from smc_prompt.data_fetcher import DataFetcher
+    from smc_prompt.market_acquisition import _enrich_crypto_context
+
+    sol_cfg = cfg.build_config("SOLUSDT", preset="sniper", provider=cfg.PROVIDER_BINANCE)
+    fetcher = DataFetcher(sol_cfg)
+
+    called_btc = False
+
+    def _fail_if_called(*args, **kwargs):
+        nonlocal called_btc
+        called_btc = True
+        return "SHOULD NOT BE CALLED"
+
+    monkeypatch.setattr("smc_prompt.market_acquisition.fetch_derivatives_context", lambda *a, **kw: "")
+    monkeypatch.setattr("smc_prompt.market_acquisition.fetch_btc_benchmark_context", _fail_if_called)
+
+    deriv_line, btc_line = _enrich_crypto_context(
+        sol_cfg,
+        fetcher,
+        offline_mode=False,
+        no_smt=True,
+    )
+    assert called_btc is False
+    assert deriv_line == ""
+    assert btc_line == ""
+
+
+
 
 
 
