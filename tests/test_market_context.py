@@ -977,6 +977,88 @@ def test_crypto_adapters_encapsulate_fetch_derivatives_info() -> None:
     assert gate_info["open_interest"] == 452100
 
 
+def test_btc_benchmark_line_includes_ssmt_summary_when_present() -> None:
+    from smc_prompt.market_context import format_btc_benchmark_line
+
+    line = format_btc_benchmark_line(
+        source_label="Binance",
+        btc_price="96000.00",
+        htf_label="4H",
+        htf_structure="Bullish",
+        htf_recent_high="97500.00",
+        htf_high_status="untested",
+        htf_recent_low="94000.00",
+        htf_low_status="wick_sweep(2c)",
+        mtf_label="1H",
+        mtf_structure="Bullish",
+        ssmt_summary="Bullish Hidden Daily SSMT (15m: wick sama sweep, Aset close tembus)",
+    )
+    assert "| SSMT: Bullish Hidden Daily SSMT" in line
+
+
+def test_build_btc_benchmark_detects_ssmt_and_fails_open_on_ltf_error() -> None:
+    from datetime import datetime, timedelta, timezone
+    from smc_prompt.market_context import _build_btc_benchmark_from_fetcher
+    from tests.conftest import HTF_CSV, MTF_CSV, make_candle
+    from smc_prompt.csv_source import load_csv_series
+
+    htf_btc = load_csv_series(str(HTF_CSV), interval="1d").candles
+    mtf_btc = load_csv_series(str(MTF_CSV), interval="4h").candles
+
+    q1 = datetime(2026, 12, 7, 23, 0, tzinfo=timezone.utc)
+    q2 = datetime(2026, 12, 8, 5, 0, tzinfo=timezone.utc)
+    asset_ltf = [
+        make_candle(0, "100", "90", open_="98", close="92", base=q1, step=timedelta(minutes=15)),
+        make_candle(1, "96", "91", open_="92", close="95", base=q1, step=timedelta(minutes=15)),
+        make_candle(0, "95", "88", open_="95", close="94", base=q2, step=timedelta(minutes=15)),
+    ]
+    btc_ltf = [
+        make_candle(0, "500", "480", open_="495", close="485", base=q1, step=timedelta(minutes=15)),
+        make_candle(1, "495", "483", open_="485", close="490", base=q1, step=timedelta(minutes=15)),
+        make_candle(0, "496", "482", open_="490", close="495", base=q2, step=timedelta(minutes=15)),
+    ]
+
+    class _MockBtcFetcher:
+        def __init__(self, fail_ltf: bool = False) -> None:
+            self.fail_ltf = fail_ltf
+
+        def fetch_klines(self, interval: str, limit: int):
+            if interval == "4h":
+                return list(htf_btc)
+            if interval == "1h":
+                return list(mtf_btc)
+            if interval == "15m":
+                if self.fail_ltf:
+                    raise RuntimeError("LTF BTC endpoint timeout")
+                return btc_ltf
+            raise AssertionError(f"unexpected interval {interval}")
+
+        def fetch_current_price(self):
+            return Decimal("62800.00")
+
+    cfg_bal = cfg.build_config("ETHUSDT", preset="balanced", provider=cfg.PROVIDER_BINANCE)
+
+    line_ok = _build_btc_benchmark_from_fetcher(
+        cfg_bal,
+        _MockBtcFetcher(fail_ltf=False),
+        source_label="Binance",
+        asset_mtf_raw=mtf_btc,
+        asset_ltf_raw=asset_ltf,
+    )
+    assert "SSMT: Bullish Normal Daily SSMT (15m" in line_ok
+
+    line_fail_open = _build_btc_benchmark_from_fetcher(
+        cfg_bal,
+        _MockBtcFetcher(fail_ltf=True),
+        source_label="Binance",
+        asset_mtf_raw=mtf_btc,
+        asset_ltf_raw=asset_ltf,
+    )
+    assert line_fail_open.startswith("- **Benchmark BTCUSDT (Binance):** 62800.00")
+    assert "| SSMT: None" in line_fail_open
+
+
+
 
 
 

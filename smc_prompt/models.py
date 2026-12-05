@@ -177,6 +177,8 @@ class FVG:
     index: int = 0
     mitigated_index: int | None = None
     ce: Decimal | None = None
+    inverted: bool = False
+    inverted_index: int | None = None
 
     def __post_init__(self) -> None:
         """Hitung Consequent Encroachment (50% midpoint) otomatis bila belum diisi."""
@@ -277,6 +279,8 @@ class TimeframeAnalysis:
     range_box: RangeBox | None = None
     #: Rasio kompresi volatilitas ATR(14) terkini vs baseline (ADR-0006).
     volatility: VolatilityMetrics | None = None
+    #: Sinyal Clean Turtle Soup segar bila terdeteksi pada candle tertutup terakhir.
+    turtle_soup_signal: str | None = None
 
 
 @dataclass(frozen=True)

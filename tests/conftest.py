@@ -34,9 +34,10 @@ LTF_CSV = FIXTURE_DIR / "ltf_hourly.csv"
 #:       print(hashlib.sha256(t.encode('utf-8')).hexdigest(), len(t.encode('utf-8')))"
 #:
 #: Diregenerasi dari 3-fixture offline render (HTF + MTF + LTF) pasca penambahan
-#: ringkasan Trade Thesis dan klarifikasi aturan integritas di prompt_template.j2.
-GOLDEN_SHA256 = "f3fa7cb1511598b9622150292b34b19c81806c04e3642f86cdc21033a8441850"
-GOLDEN_BYTES = 25771
+#: blok konteks Quarterly Theory (Tier 1 + Tier 2) dan aturan IFVG/Turtle Soup
+#: di prompt_template.j2.
+GOLDEN_SHA256 = "d748c883ea7c182cd108c11d90343b3c4d4e307d985567233a29b1d34609cb2e"
+GOLDEN_BYTES = 27973
 
 BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 

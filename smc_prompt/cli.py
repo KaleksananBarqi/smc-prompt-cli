@@ -45,7 +45,12 @@ from .mt5_source import Mt5Source
 from .oanda_source import OandaSource
 from .output import deliver
 from .provider_base import price_sanity_warning
-from .quarterly_theory import evaluate_qt_timing, format_qt_cli_warning
+from .quarterly_theory import (
+    evaluate_qt_timing,
+    extract_qt_price_context,
+    format_qt_cli_warning,
+    format_qt_context_block,
+)
 from .review_renderer import TradeJournalSpec, render_review_markdown
 from .setup_validator import (
     SetupSpec,
@@ -946,6 +951,28 @@ def run(
     for message in warnings:
         _warn(message)
 
+    htf_closed_full = [c for c in htf_raw if c.is_closed]
+    mtf_closed_full = [c for c in mtf_raw if c.is_closed]
+    ltf_closed_full = [c for c in ltf_raw if c.is_closed]
+    qt_price_ctx = extract_qt_price_context(
+        generated_at,
+        current_price=current_price,
+        htf_candles=htf_closed_full,
+        mtf_candles=mtf_closed_full,
+        ltf_candles=ltf_closed_full,
+        htf_interval=config.htf_interval,
+        mtf_interval=config.mtf_interval,
+        ltf_interval=config.ltf_interval,
+        htf_atr=htf_result.atr,
+        mtf_turtle_soup=mtf_result.turtle_soup_signal,
+        ltf_turtle_soup=ltf_result.turtle_soup_signal,
+        local_tz=local_tz,
+    )
+    qt_context_block = format_qt_context_block(
+        qt_price_ctx,
+        price_format=config.price_format,
+    )
+
     payload = build_payload(
         symbol=config.symbol,
         generated_at=generated_at,
@@ -967,6 +994,7 @@ def run(
         provider_name=config.provider_label,
         derivatives_context_line=snapshot.derivatives_context_line,
         btc_benchmark_line=snapshot.btc_benchmark_line,
+        qt_context_block=qt_context_block,
     )
     prompt_text = rendered.text
 

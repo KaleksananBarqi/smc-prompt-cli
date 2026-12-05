@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Sequence
 
 import requests
 
@@ -20,7 +20,8 @@ from .bitunix_source import BitunixSource
 from .data_fetcher import DataFetcher
 from .gate_source import GateSource
 from .mexc_source import MexcSource
-from .models import SwingType
+from .models import Candle, SwingType
+from .quarterly_theory import SSMTResult, detect_sequential_smt
 from .structure_analyzer import analyze
 
 _BTC_SYMBOLS: frozenset[str] = frozenset({"BTCUSDT", "BTCUSDC", "BTCUSD", "BTCBUSD"})
@@ -119,6 +120,7 @@ def format_btc_benchmark_line(
     mtf_label: str,
     mtf_structure: str,
     price_format: cfg.PriceFormat | None = None,
+    ssmt_summary: str = "",
 ) -> str:
     """Rakit baris tunggal ringkasan benchmark struktur BTCUSDT untuk evaluasi SMT Divergence."""
 
@@ -132,11 +134,12 @@ def format_btc_benchmark_line(
     fmt_btc_price = pf.fmt(price_dec)
     fmt_high = pf.fmt(high_dec)
     fmt_low = pf.fmt(low_dec)
+    ssmt_suffix = f" | SSMT: {ssmt_summary.strip()}" if ssmt_summary and ssmt_summary.strip() else ""
     return (
         f"- **Benchmark BTCUSDT ({source_label}):** {fmt_btc_price} "
         f"| HTF ({htf_label}): {htf_structure} "
         f"(Ref HIGH: {fmt_high} {htf_high_status}, Ref LOW: {fmt_low} {htf_low_status}) "
-        f"| MTF ({mtf_label}): {mtf_structure}"
+        f"| MTF ({mtf_label}): {mtf_structure}{ssmt_suffix}"
     )
 
 
@@ -268,11 +271,82 @@ def _is_btc_symbol(symbol: str) -> bool:
     return normalized in _BTC_SYMBOLS
 
 
+def _compute_ssmt_summary(
+    btc_config: cfg.Config,
+    btc_fetcher: Any,
+    *,
+    btc_mtf_raw: Sequence[Candle],
+    asset_mtf_raw: Sequence[Candle] | None,
+    asset_ltf_raw: Sequence[Candle] | None,
+) -> str:
+    """Hitung ringkasan Normal/Hidden SSMT antara aset utama dan BTCUSDT secara fail-open."""
+
+    if asset_mtf_raw is None and asset_ltf_raw is None:
+        return ""
+
+    results: list[SSMTResult] = []
+    checked = False
+
+    if asset_mtf_raw is not None:
+        try:
+            if btc_config.mtf_interval in ("1h", "4h"):
+                checked = True
+                results.extend(
+                    detect_sequential_smt(
+                        asset_mtf_raw,
+                        btc_mtf_raw,
+                        timeframe=btc_config.mtf_interval,
+                        cycle="Weekly",
+                    )
+                )
+            elif btc_config.mtf_interval == "15m":
+                checked = True
+                results.extend(
+                    detect_sequential_smt(
+                        asset_mtf_raw,
+                        btc_mtf_raw,
+                        timeframe=btc_config.mtf_interval,
+                        cycle="Daily",
+                    )
+                )
+        except (Exception, AssertionError):
+            pass
+
+    if asset_ltf_raw is not None and btc_config.ltf_interval in ("15m", "1h"):
+        try:
+            btc_ltf_raw = btc_fetcher.fetch_klines(
+                btc_config.ltf_interval, btc_config.ltf_fetch_limit
+            )
+            checked = True
+            cycle_ltf = "Daily" if btc_config.ltf_interval == "15m" else "Weekly"
+            results.extend(
+                detect_sequential_smt(
+                    asset_ltf_raw,
+                    btc_ltf_raw,
+                    timeframe=btc_config.ltf_interval,
+                    cycle=cycle_ltf,  # type: ignore[arg-type]
+                )
+            )
+        except (Exception, AssertionError):
+            pass
+
+    if not results:
+        return "None" if checked else ""
+
+    prioritized = sorted(
+        results,
+        key=lambda r: (0 if "Hidden" in r.kind else 1, 0 if r.cycle == "Daily" else 1),
+    )
+    return "; ".join(r.detail for r in prioritized[:2])
+
+
 def _build_btc_benchmark_from_fetcher(
     btc_config: cfg.Config,
     btc_fetcher: Any,
     *,
     source_label: str,
+    asset_mtf_raw: Sequence[Candle] | None = None,
+    asset_ltf_raw: Sequence[Candle] | None = None,
 ) -> str:
     """Ambil candle HTF & MTF serta harga terkini BTCUSDT dari ``btc_fetcher`` dan rakit baris benchmark."""
 
@@ -306,6 +380,14 @@ def _build_btc_benchmark_from_fetcher(
     high_status = recent_high.status if highs else htf_analysis.swing_high_status
     low_status = recent_low.status if lows else htf_analysis.swing_low_status
 
+    ssmt_summary = _compute_ssmt_summary(
+        btc_config,
+        btc_fetcher,
+        btc_mtf_raw=mtf_raw,
+        asset_mtf_raw=asset_mtf_raw,
+        asset_ltf_raw=asset_ltf_raw,
+    )
+
     return format_btc_benchmark_line(
         source_label=source_label,
         btc_price=btc_price,
@@ -318,6 +400,7 @@ def _build_btc_benchmark_from_fetcher(
         mtf_label=btc_config.mtf_interval_label,
         mtf_structure=mtf_analysis.structure_class.value,
         price_format=btc_config.price_format,
+        ssmt_summary=ssmt_summary,
     )
 
 
@@ -327,6 +410,8 @@ def fetch_btc_benchmark_context(
     active_fetcher: Any = None,
     session: requests.Session | None = None,
     offline_mode: bool = False,
+    asset_mtf_raw: Sequence[Candle] | None = None,
+    asset_ltf_raw: Sequence[Candle] | None = None,
 ) -> str:
     """Ambil baris acuan struktur BTCUSDT untuk deteksi SMT Divergence pada altcoin."""
 
@@ -399,6 +484,8 @@ def fetch_btc_benchmark_context(
                 binance_cfg,
                 binance_fetcher,
                 source_label=cfg.provider_label(cfg.PROVIDER_BINANCE),
+                asset_mtf_raw=asset_mtf_raw,
+                asset_ltf_raw=asset_ltf_raw,
             )
             if line:
                 return line
@@ -434,6 +521,8 @@ def fetch_btc_benchmark_context(
             btc_config,
             fallback_fetcher,
             source_label=cfg.provider_label(config.provider),
+            asset_mtf_raw=asset_mtf_raw,
+            asset_ltf_raw=asset_ltf_raw,
         )
     except (Exception, AssertionError):
         return ""

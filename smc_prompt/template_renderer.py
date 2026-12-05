@@ -70,6 +70,9 @@ DERIVATIVES_CONTEXT_VAR = "DERIVATIVES_CONTEXT_LINE"
 #: Nama variabel render opsional untuk baris acuan struktur BTCUSDT (deteksi SMT Divergence).
 BTC_BENCHMARK_VAR = "BTC_BENCHMARK_LINE"
 
+#: Nama variabel render opsional untuk blok konteks waktu & level Quarterly Theory.
+QT_CONTEXT_VAR = "QT_CONTEXT_BLOCK"
+
 #: Matches a Jinja substitution tag naming a single placeholder, e.g. ``{{PAIR}}``
 #: or ``{{ PAIR }}``. Used by :func:`check_unresolved_placeholders` instead of a
 #: naive ``"{{" in text`` substring scan, which would false-positive on any
@@ -292,7 +295,17 @@ def _is_within_poi_distance(
     return dist <= (max_atr_mult * atr)
 
 
-def _is_relevant_fvg(fvg: FVG, total_candles: int | None) -> bool:
+def _is_relevant_fvg(
+    fvg: FVG,
+    total_candles: int | None,
+    *,
+    htf: bool = False,
+) -> bool:
+    if fvg.inverted:
+        if total_candles is None or fvg.inverted_index is None:
+            return True
+        max_age = 5 if htf else 8
+        return (total_candles - 1 - fvg.inverted_index) <= max_age
     if not fvg.filled:
         return True
     if total_candles is not None and fvg.mitigated_index is not None:
@@ -324,7 +337,7 @@ def _render_fvg_table(
     relevant = [
         fvg
         for fvg in fvgs
-        if _is_relevant_fvg(fvg, total_candles)
+        if _is_relevant_fvg(fvg, total_candles, htf=htf)
         and _is_within_poi_distance(
             fvg.lower, fvg.upper, current_price, atr, max_atr_mult
         )
@@ -346,7 +359,18 @@ def _render_fvg_table(
             if fvg.direction is FVGDirection.BULLISH
             else "BEAR"
         )
-        status = "filled" if fvg.filled else "unfilled"
+        if fvg.inverted:
+            if total_candles is not None and fvg.inverted_index is not None:
+                age = max(0, total_candles - 1 - fvg.inverted_index)
+                age_suffix = f"({age}c)"
+            else:
+                age_suffix = ""
+            if fvg.direction is FVGDirection.BULLISH:
+                status = f"inverted_bear{age_suffix}"
+            else:
+                status = f"inverted_bull{age_suffix}"
+        else:
+            status = "filled" if fvg.filled else "unfilled"
         ce_val = (
             fvg.ce
             if fvg.ce is not None
@@ -858,6 +882,7 @@ def render(
     provider_name: str = "Binance",
     derivatives_context_line: str = "",
     btc_benchmark_line: str = "",
+    qt_context_block: str = "",
 ) -> RenderedPrompt:
     """Render the template with strict undefined handling.
 
@@ -885,6 +910,7 @@ def render(
                 PROVIDER_NAME_VAR: html.escape(provider_name, quote=False),
                 DERIVATIVES_CONTEXT_VAR: derivatives_context_line,
                 BTC_BENCHMARK_VAR: btc_benchmark_line,
+                QT_CONTEXT_VAR: qt_context_block,
             }
         )
     except TemplateError as exc:

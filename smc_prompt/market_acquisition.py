@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, Callable, Literal, Protocol
+from typing import Any, Callable, Literal, Protocol, Sequence
 
 from . import config as cfg
 from .bitunix_source import BitunixSource
@@ -240,6 +240,8 @@ def _enrich_crypto_context(
     fetcher: Any,
     *,
     offline_mode: bool,
+    asset_mtf_raw: Sequence[Candle] | None = None,
+    asset_ltf_raw: Sequence[Candle] | None = None,
 ) -> tuple[str, str]:
     """Mengambil baris konteks derivatif dan benchmark BTCUSDT secara fail-open."""
 
@@ -262,6 +264,8 @@ def _enrich_crypto_context(
             config,
             active_fetcher=fetcher,
             offline_mode=offline_mode,
+            asset_mtf_raw=asset_mtf_raw,
+            asset_ltf_raw=asset_ltf_raw,
         )
     except (Exception, AssertionError):
         btc_line = ""
@@ -583,6 +587,8 @@ def acquire_market_snapshot(
         resolved_config,
         selected_fetcher,
         offline_mode=offline_mode,
+        asset_mtf_raw=mtf_raw,
+        asset_ltf_raw=ltf_raw,
     )
 
     return MarketSnapshot(

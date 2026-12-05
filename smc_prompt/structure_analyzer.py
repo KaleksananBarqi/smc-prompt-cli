@@ -577,6 +577,26 @@ def _fvg_filled(
     return _fvg_mitigation(candles, index, direction, lower, upper)[0]
 
 
+def _fvg_inversion(
+    candles: Sequence[Candle],
+    index: int,
+    direction: FVGDirection,
+    lower: Decimal,
+    upper: Decimal,
+) -> tuple[bool, int | None]:
+    """Deteksi apakah FVG telah terinversi oleh penutupan body candle berlawanan (IFVG)."""
+
+    for j in range(index + 1, len(candles)):
+        candle = candles[j]
+        if direction is FVGDirection.BULLISH:
+            if candle.close < lower:
+                return True, j
+        else:
+            if candle.close > upper:
+                return True, j
+    return False, None
+
+
 def detect_fvg(
     candles: Sequence[Candle],
     min_gap_atr_mult: Decimal,
@@ -623,6 +643,9 @@ def detect_fvg(
         filled, mitigated_idx = _fvg_mitigation(
             candles, i, direction, lower, upper
         )
+        inverted, inverted_idx = _fvg_inversion(
+            candles, i, direction, lower, upper
+        )
         ce = (lower + upper) / Decimal("2")
         fvgs.append(
             FVG(
@@ -634,6 +657,8 @@ def detect_fvg(
                 index=i,
                 mitigated_index=mitigated_idx,
                 ce=ce,
+                inverted=inverted,
+                inverted_index=inverted_idx,
             )
         )
 
@@ -818,6 +843,58 @@ def compute_level_status(
     """
 
     return compute_level_status_with_age(candles, level, swing_type)[0]
+
+
+def detect_clean_turtle_soup(
+    candles: Sequence[Candle],
+    swings: Sequence[SwingPoint],
+    *,
+    price_format: cfg.PriceFormat | None = None,
+    max_age: int = 3,
+) -> str | None:
+    """Deteksi Clean Turtle Soup segar (sweep likuiditas + body close penolakan kuat).
+
+    Mengembalikan ringkasan sinyal terbaru dalam rentang ``max_age`` candle tertutup
+    terakhir, atau ``None`` bila tidak ada penolakan sweep yang valid.
+    """
+
+    if not candles or not swings:
+        return None
+
+    fmt = (price_format or cfg.PriceFormat()).fmt
+    best_candidate: tuple[int, str] | None = None
+
+    for s in reversed(swings):
+        status, age = compute_level_status_with_age(candles, s, s.type)
+        if status not in ("wick_sweep", "reclaim_sweep") or age is None:
+            continue
+        if age < 0 or age > max_age:
+            continue
+        candle_idx = len(candles) - 1 - age
+        if candle_idx < 0 or candle_idx >= len(candles):
+            continue
+        c = candles[candle_idx]
+        if s.type is SwingType.HIGH:
+            strong_reject = (
+                c.close < c.open
+                and c.close < s.price
+                and (c.high - c.close) >= (c.close - c.low)
+            )
+            label = "Bearish"
+        else:
+            strong_reject = (
+                c.close > c.open
+                and c.close > s.price
+                and (c.close - c.low) >= (c.high - c.close)
+            )
+            label = "Bullish"
+
+        if strong_reject:
+            summary = f"{label} Turtle Soup @ {fmt(s.price)} ({age}c lalu)"
+            if best_candidate is None or age < best_candidate[0]:
+                best_candidate = (age, summary)
+
+    return best_candidate[1] if best_candidate is not None else None
 
 
 # --------------------------------------------------------------------------
@@ -1746,6 +1823,12 @@ def analyze(
         atr=atr,
     )
 
+    turtle_soup_signal = detect_clean_turtle_soup(
+        closed,
+        swings_with_status,
+        price_format=config.price_format,
+    )
+
     analysis = TimeframeAnalysis(
         timeframe=timeframe,
         structure_class=structure,
@@ -1778,5 +1861,6 @@ def analyze(
         market_regime=market_regime,
         range_box=range_box,
         volatility=volatility,
+        turtle_soup_signal=turtle_soup_signal,
     )
     return analysis, emitted_table(closed, stats.emitted_count), stats

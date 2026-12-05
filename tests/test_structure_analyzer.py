@@ -566,3 +566,76 @@ def test_detect_equal_levels_ignores_broken_swings_and_wrong_side_pools() -> Non
     assert highs_ws == ()
     assert lows_ws == ()
 
+
+def test_detect_fvg_inversion_and_render_table() -> None:
+    from smc_prompt.structure_analyzer import detect_fvg
+    from smc_prompt.template_renderer import _render_fvg_table
+
+    # Bearish FVG di [95..98] (candle 0 low=98, candle 2 high=95) lalu ditembus body close > 98
+    candles = [
+        make_candle(0, "102", "98", open_="101", close="99"),
+        make_candle(1, "99", "93", open_="99", close="94"),
+        make_candle(2, "95", "91", open_="94", close="92"),
+        # Wick menyentuh 98 tapi close di bawah 98 -> filled tapi BELUM inverted
+        make_candle(3, "98.5", "92", open_="92", close="97"),
+        # Body close > 98 -> inverted menjadi Bullish IFVG (low=95 agar tidak memicu FVG ke-2)
+        make_candle(4, "101", "95", open_="97", close="100"),
+    ]
+    fvgs = detect_fvg(candles, Decimal("0"))
+    assert len(fvgs) == 1
+    fvg = fvgs[0]
+    assert fvg.direction is FVGDirection.BEARISH
+    assert fvg.filled is True
+    assert fvg.inverted is True
+    assert fvg.inverted_index == 4
+
+    table = _render_fvg_table(
+        fvgs,
+        htf=False,
+        limit=5,
+        total_candles=len(candles),
+        price_format=cfg.PriceFormat(tick_decimals=1),
+    )
+    assert "BEAR,95.0,98.0,96.5,inverted_bull(0c)" in table
+
+
+def test_detect_fvg_bullish_wick_fill_not_inverted() -> None:
+    from smc_prompt.structure_analyzer import detect_fvg
+
+    # Bullish FVG di [102..105] (candle 0 high=102, candle 2 low=105)
+    candles = [
+        make_candle(0, "102", "98", open_="99", close="101"),
+        make_candle(1, "107", "101", open_="101", close="106"),
+        make_candle(2, "109", "105", open_="106", close="108"),
+        # Wick turun ke 101 (<= lower 102) tapi body close 104 (>= 102) -> filled, NOT inverted
+        make_candle(3, "108", "101", open_="107", close="104"),
+    ]
+    fvgs = detect_fvg(candles, Decimal("0"))
+    assert len(fvgs) == 1
+    assert fvgs[0].filled is True
+    assert fvgs[0].inverted is False
+    assert fvgs[0].inverted_index is None
+
+
+def test_detect_clean_turtle_soup_bullish_vs_weak_rejection() -> None:
+    from smc_prompt.structure_analyzer import detect_clean_turtle_soup
+
+    swing_lo = make_swing(1, "100", SwingType.LOW)
+    # Candle 3 wick turun ke 97, close bullish kuat di 103 (body hijau, close > 100, lower wick >= upper wick)
+    candles_strong = [
+        make_candle(0, "104", "101", open_="103", close="102"),
+        make_candle(1, "103", "100", open_="102", close="101"),
+        make_candle(2, "104", "101", open_="101", close="103"),
+        make_candle(3, "103.5", "97", open_="101", close="103"),
+    ]
+    sig = detect_clean_turtle_soup(
+        candles_strong, [swing_lo], price_format=cfg.PriceFormat(tick_decimals=1)
+    )
+    assert sig == "Bullish Turtle Soup @ 100.0 (0c lalu)"
+
+    # Candle 3 wick turun ke 97 tapi close merah (bearish candle) -> bukan clean turtle soup
+    candles_weak = candles_strong[:-1] + [
+        make_candle(3, "104", "97", open_="103", close="101"),
+    ]
+    assert detect_clean_turtle_soup(candles_weak, [swing_lo]) is None
+

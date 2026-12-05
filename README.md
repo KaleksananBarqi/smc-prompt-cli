@@ -1081,11 +1081,15 @@ Karena `smc-prompt` hanya memproses **closed candles** (render tail 40 candle LT
 - Tepat 15 menit menjelang rilis *red-folder news* (`08:30 NY` / `14:00 NY` FOMC); tunggu candle news tutup terlebih dahulu.
 - Setelah **PDH/PDL atau DOL utama harian** sudah tersapu bersih dan harga masuk Q4 Late NY.
 
-### 4. Soft Warning Otomatis & Pengaturan Zona Waktu Lokal (`--tz` / `SMC_LOCAL_TZ`)
+### 4. Konteks QT di Payload Prompt, Soft Warning CLI & Pengaturan Zona Waktu (`--tz` / `SMC_LOCAL_TZ`)
 
-CLI dan Interactive Wizard dilengkapi evaluasi **Quarterly Theory DST-aware** (tanpa mengubah 1 byte pun isi berkas prompt `.md`):
-- **Wizard Interaktif:** Menampilkan status waktu lokal, waktu NY (`EST` Winter vs `EDT` Summer), fase Daily/90m/Weekly Quarter, serta penilaian non-blocking (`IDEAL`, `INFO`, atau `SOFT WARNING`) lengkap dengan jam jendela ideal berikutnya.
-- **One-Liner CLI:** Memunculkan pesan `WARN:` non-blocking di `stderr` apabila kamu men-generate prompt di jam kurang ideal untuk preset yang dipilih (mis. `--preset sniper` saat Q1 Asia atau Q4 NY PM).
+CLI mengintegrasikan fakta **Quarterly Theory** pada dua lapisan:
+- **Di Dalam Payload Prompt `.md` (`QT_CONTEXT_BLOCK`, IFVG, Turtle Soup & Auto-SSMT):**
+  - Python mengekstrak secara deterministik dari jendela *fetch* penuh: fase siklus aktif (`Daily`, `90m`, `Weekly`, `Macro Window`), **True Opens NY** (`TWO` Senin `18:00`, `TDO 00:00`, `TLO 01:30`, `TNYO 07:30 NY`) beserta relasi `DI ATAS`/`DI BAWAH` & catatan *cross/reclaim* TDO, **Asia Q1 Range (`18:00–00:00 NY`)** + barometer terhadap `ATR_1d` + status sweep, sinyal **Clean Turtle Soup** & **Inverse FVG (`inverted_bull`/`inverted_bear`)**, serta **Auto Normal & Hidden SSMT** (pada benchmark `BTCUSDT` untuk altcoin).
+  - Template prompt membedakan tegas **Manipulation (*Judas Swing* berlawanan HTF Bias → Reversal)** vs **Expansion (tembus TDO searah HTF DOL dengan displacement → ikuti tren)**.
+- **Soft Warning CLI & Wizard (`stderr`):**
+  - **Wizard Interaktif:** Menampilkan status waktu lokal, waktu NY (`EST` Winter vs `EDT` Summer), fase Daily/90m/Weekly Quarter, serta penilaian non-blocking (`IDEAL`, `INFO`, atau `SOFT WARNING`) lengkap dengan jam jendela ideal berikutnya.
+  - **One-Liner CLI:** Memunculkan pesan `WARN:` non-blocking di `stderr` apabila kamu men-generate prompt di jam kurang ideal untuk preset yang dipilih (mis. `--preset sniper` saat Q1 Asia atau Q4 NY PM). Status `emit_qt_warning` hanya mengontrol `stderr`, sehingga isi berkas `.md` tetap identik.
 - **Mengubah Zona Waktu Lokal:** Default adalah **`Asia/Jakarta` (WIB)**. Kamu bisa menggantinya lewat:
   - `.env` atau shell: `SMC_LOCAL_TZ=Asia/Makassar` (WITA) / `Asia/Jayapura` (WIT) / `UTC`
   - Flag CLI per perintah: `smc-prompt XAUUSD --provider mt5 --preset sniper --tz Asia/Makassar`

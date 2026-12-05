@@ -130,3 +130,24 @@ _Avoid_: Volatility Squeeze Score, ATR Momentum.
 Kondisi kejenuhan batas *Range Box* akibat pengujian berulang kali (`>= 4` *touch*, ditandai `[Exhaustion Risk]`) tanpa pantulan kuat menuju `EQ`, yang meningkatkan probabilitas tembusnya batas tersebut oleh *breakout*.
 _Avoid_: Weak Support, Over-Tested Line.
 
+### True Day Open (TDO)
+Harga pembukaan pukul `00:00` waktu New York (`America/New_York`, DST-aware) yang menandai awal Q2 siklus Daily dalam *Quarterly Theory* dan berfungsi sebagai garis acuan *Discount/Premium* waktu (bersama `TWO` Senin `18:00`, `TLO 01:30`, dan `TNYO 07:30 NY`).
+_Avoid_: Midnight UTC Open, Broker Midnight.
+
+### Asia Q1 Range
+Rentang harga tinggi–rendah selama Q1 siklus Daily (`18:00–00:00 NY`) yang bertindak sebagai barometer awal (`Tight`, `Normal`, `Overextended` terhadap `ATR(14)` harian) sekaligus kolam likuiditas sasaran *Judas Swing* pada sesi London (`Q2`) dan New York (`Q3`).
+_Avoid_: Tokyo Box Statis, Asian Drift.
+
+### Inverse FVG (IFVG)
+Fair Value Gap (`FVG`) mekanis yang ditembus penuh oleh penutupan *body candle* ke arah berlawanan (`close < lower` untuk Bullish FVG menjadi `inverted_bear`, atau `close > upper` untuk Bearish FVG menjadi `inverted_bull`) sehingga berbalik fungsi menjadi zona konfirmasi pembalikan atau lanjutan.
+_Avoid_: Broken Gap, Invalidated Wick FVG.
+
+### Clean Turtle Soup
+Sinyal sapuan likuiditas segar (`wick_sweep` atau `reclaim_sweep` dalam `<= 3` candle) pada swing high/low yang ditutup dengan penolakan *body candle* kuat ke arah berlawanan.
+_Avoid_: Any Wick Rejection, Blind Fade.
+
+### Sequential SMT (SSMT)
+Divergensi *Smart Money Technique* antara dua aset berkorelasi (mis. altcoin terhadap `BTCUSDT`) yang diukur secara eksplisit antar dua kuartal *Quarterly Theory* berurutan (`Daily` 6-jam atau `Weekly` Senin–Jumat), terdiri atas **Normal SSMT** (satu aset menyapu *high/low* kuartal sebelumnya, pasangan gagal) dan **Hidden SSMT** (keduanya menyapu *wick*, tetapi hanya satu yang menutup *body candle* melampaui *highest/lowest close* kuartal sebelumnya).
+_Avoid_: Random Divergence, Non-Time-Aligned SMT.
+
+
