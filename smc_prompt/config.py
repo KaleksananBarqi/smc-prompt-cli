@@ -23,6 +23,13 @@ HTF_INTERVAL: str = "1d"
 MTF_INTERVAL: str = "1h"
 LTF_INTERVAL: str = "15m"
 
+#: Zona waktu lokal default untuk panduan waktu & warning Quarterly Theory.
+DEFAULT_LOCAL_TZ: str = "Asia/Jakarta"
+#: Variabel environment opsional untuk mengganti zona waktu lokal CLI/Wizard.
+ENV_LOCAL_TZ: str = "SMC_LOCAL_TZ"
+#: Zona waktu acuan pasar New York (otomatis EST/EDT DST).
+NY_TZ_NAME: str = "America/New_York"
+
 #: Trading style preset names.
 PRESET_INTRADAY: str = "intraday"
 PRESET_SNIPER: str = "sniper"

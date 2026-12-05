@@ -45,6 +45,7 @@ from .mt5_source import Mt5Source
 from .oanda_source import OandaSource
 from .output import deliver
 from .provider_base import price_sanity_warning
+from .quarterly_theory import evaluate_qt_timing, format_qt_cli_warning
 from .review_renderer import TradeJournalSpec, render_review_markdown
 from .setup_validator import (
     SetupSpec,
@@ -514,6 +515,8 @@ def run(
     tp2: float | None = None,
     partial: bool = False,
     no_structure: bool = False,
+    local_tz: str | None = None,
+    emit_qt_warning: bool = True,
 ) -> RunResult:
     """Chain fetch -> analyze -> render -> output. Raises on any failure."""
 
@@ -924,6 +927,21 @@ def run(
     warnings.extend(reference_sanity_warnings(htf_result, config))
     warnings.extend(reference_sanity_warnings(mtf_result, config))
     warnings.extend(reference_sanity_warnings(ltf_result, config))
+
+    if emit_qt_warning and not offline_mode:
+        qt_assessment, tz_warn = evaluate_qt_timing(
+            generated_at,
+            preset=preset,
+            provider=config.provider,
+            local_tz=local_tz,
+        )
+        if tz_warn:
+            warnings.append(tz_warn)
+        if qt_assessment.level == "WARN":
+            warnings.append(format_qt_cli_warning(qt_assessment))
+        elif qt_assessment.extra_notes:
+            for extra in qt_assessment.extra_notes:
+                warnings.append(f"[Quarterly Theory] {extra}")
 
     for message in warnings:
         _warn(message)
@@ -1435,6 +1453,16 @@ def run(
     default=False,
     help="Nonaktifkan pengalihan otomatis antar-exchange (Strict Provider Mode).",
 )
+@click.option(
+    "--tz",
+    "local_tz",
+    type=str,
+    default=None,
+    help=(
+        "Zona waktu lokal (IANA, mis. Asia/Jakarta, Asia/Makassar, UTC) untuk "
+        "panduan & warning Quarterly Theory. Default membaca env SMC_LOCAL_TZ atau Asia/Jakarta (WIB)."
+    ),
+)
 @click.option("--debug", is_flag=True, default=False, help="Print stack traces.")
 @click.version_option(version=__version__, prog_name=PROG)
 def main(
@@ -1492,6 +1520,7 @@ def main(
     tp2: float | None = None,
     partial: bool = False,
     no_structure: bool = False,
+    local_tz: str | None = None,
 ) -> None:
     """CLI entrypoint. Parses args, then delegates to :func:`run` or :func:`run_interactive_wizard`."""
 
@@ -1507,7 +1536,7 @@ def main(
     if interactive or (symbol is None and not dry_run):
         from .interactive import run_interactive_wizard
         try:
-            run_interactive_wizard()
+            run_interactive_wizard(local_tz=local_tz)
         except SmcPromptError as exc:
             _error(str(exc))
             if debug:
@@ -1588,6 +1617,7 @@ def main(
             tp2=tp2,
             partial=partial,
             no_structure=no_structure,
+            local_tz=local_tz,
         )
     except SmcPromptError as exc:
         _error(str(exc))

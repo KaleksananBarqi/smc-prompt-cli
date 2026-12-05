@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from datetime import datetime, timezone
 
 import click
 
@@ -20,6 +21,11 @@ from .mt5_source import (
     BRIDGE_SUBDIR,
     HEARTBEAT_FILENAME,
     HEARTBEAT_MAX_AGE_SECONDS,
+)
+from .quarterly_theory import (
+    describe_qt_moment,
+    evaluate_qt_timing,
+    format_qt_status_line,
 )
 
 
@@ -119,6 +125,7 @@ def format_cli_command(
     validate_interval: str = cfg.DEFAULT_VALIDATE_INTERVAL,
     validate_candles: int = cfg.DEFAULT_VALIDATE_CANDLES,
     print_stdout: bool = False,
+    local_tz: str | None = None,
 ) -> str:
     """Rakit perintah CLI satu baris (one-liner) smc-prompt murni dari kumpulan konfigurasi."""
     formatted_symbol = symbol.strip() if provider == cfg.PROVIDER_MT5 else symbol.upper()
@@ -210,15 +217,41 @@ def format_cli_command(
 
     if print_stdout:
         cli_parts.append("--stdout")
+    if local_tz:
+        cli_parts.append(f"--tz {local_tz}")
 
     return " ".join(cli_parts)
 
 
-def run_interactive_wizard() -> None:
+_QT_LEVEL_STYLES: dict[str, tuple[str, str]] = {
+    "IDEAL": ("IDEAL", "bright_green"),
+    "INFO": ("INFO", "bright_cyan"),
+    "WARN": ("SOFT WARNING", "bright_yellow"),
+}
+
+
+def _print_qt_assessment_box(assessment) -> None:
+    """Cetak evaluasi timing Quarterly Theory non-blocking di Wizard."""
+
+    badge, color = _QT_LEVEL_STYLES.get(assessment.level, ("INFO", "cyan"))
+    click.secho(f"  [{badge} QT] {assessment.headline}", fg=color, bold=True)
+    click.echo(f"    {assessment.detail}")
+    click.secho(f"    -> {assessment.next_ideal_hint}", fg="cyan")
+    for note in assessment.extra_notes:
+        click.secho(f"    * {note}", fg="yellow")
+
+
+def run_interactive_wizard(*, local_tz: str | None = None) -> None:
     """Run the guided interactive CLI wizard and execute the analysis."""
     _ensure_clean_exit = True
     try:
         _banner()
+        wizard_now = datetime.now(timezone.utc)
+        qt_snap, qt_tz_warn = describe_qt_moment(wizard_now, local_tz=local_tz)
+        if qt_tz_warn:
+            click.secho(f"  [!] {qt_tz_warn}", fg="yellow")
+        click.secho(f"  [Waktu & QT] {format_qt_status_line(qt_snap)}", fg="bright_cyan")
+        click.echo("")
 
         # Step 1: Pilih Sumber Data (Data Provider)
         provider_options = [
@@ -390,9 +423,11 @@ def run_interactive_wizard() -> None:
         validate_candles = cfg.DEFAULT_VALIDATE_CANDLES
 
         selected_preset: str | None = cfg.DEFAULT_PRESET
+        qt_assessment = None
 
         if action == "prompt":
             click.secho("[Langkah 4/5] Pengaturan Timeframe & Template Gaya Trading:", fg="yellow", bold=True)
+            click.secho(f"  Konteks QT saat ini: {format_qt_status_line(qt_snap)}", fg="cyan")
             preset_options = [
                 ("intraday", "Intraday Konservatif (1d / 1h / 15m) - Target PDH/PDL, filter noise"),
                 ("sniper", "Intraday Sniper / Killzone (4h / 1h / 5m) - Cepat tanggap 4H, entry presisi 5m tight SL"),
@@ -412,6 +447,15 @@ def run_interactive_wizard() -> None:
                 mtf_interval = click.prompt("MTF interval (e.g. 4h, 2h)", default=mtf_interval)
                 ltf_interval = click.prompt("LTF interval (e.g. 1h, 15m)", default=ltf_interval)
                 swing_lookback = int(click.prompt("Swing lookback N (ganjil >= 3)", type=int, default=swing_lookback))
+
+            if provider != "csv":
+                qt_assessment, _ = evaluate_qt_timing(
+                    datetime.now(timezone.utc),
+                    preset=selected_preset,
+                    provider=provider,
+                    local_tz=local_tz,
+                )
+                _print_qt_assessment_box(qt_assessment)
 
         elif action == "review":
             candles_only = True
@@ -644,6 +688,7 @@ def run_interactive_wizard() -> None:
             validate_interval=validate_interval,
             validate_candles=validate_candles,
             print_stdout=print_stdout,
+            local_tz=local_tz,
         )
 
         # Summary box
@@ -668,6 +713,9 @@ def run_interactive_wizard() -> None:
         if action == "prompt":
             preset_badge = f" [{selected_preset.upper()}]" if selected_preset else " [CUSTOM]"
             click.echo(f"  * Timeframes     : HTF={htf_interval} ({htf_candles}c) | MTF={mtf_interval} ({mtf_candles}c) | LTF={ltf_interval} ({ltf_candles}c){preset_badge}")
+            if qt_assessment is not None:
+                _, qt_color = _QT_LEVEL_STYLES.get(qt_assessment.level, ("INFO", "bright_cyan"))
+                click.echo(f"  * Timing QT      : {click.style(f'[{qt_assessment.level}] {qt_assessment.headline}', fg=qt_color, bold=True)}")
         elif action == "review":
             click.echo(f"  * Interval/Count : {review_interval} ({review_candles} candles)")
             if review_direction or review_entry is not None or review_outcome or review_exit is not None:
@@ -763,6 +811,8 @@ def run_interactive_wizard() -> None:
             validate_candles=validate_candles,
             entry2=resolved_entry2,
             tp2=resolved_tp2,
+            local_tz=local_tz,
+            emit_qt_warning=False,
         )
         click.secho("\n[+] Selesai! Prompt siap dipaste (Ctrl+V) ke AI kesayangan Anda.", fg="bright_green", bold=True)
 

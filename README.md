@@ -269,6 +269,7 @@ dan [`smc_prompt/config.py`](smc_prompt/config.py).
 | `--validate-candles` | `int` (5–500) | `50` | Jumlah candle closed yang dianalisis pada mode validasi setup. |
 | `--env-file` | `path` (file) | `.env` | **Kredensial (Phase 6).** Berkas `.env` tempat kredensial provider dibaca. Tidak pernah menimpa variabel yang sudah ada di shell (prioritas: flag > environment > `.env`). Lihat "Kredensial via `.env`". |
 | `--no-dotenv` | flag | off | **Kredensial (Phase 6).** Lewati pemuatan `.env` sepenuhnya. Berguna untuk CI dan debugging agar berkas lokal tidak diam-diam mengubah hasil run. |
+| `--tz` | `str` (zona waktu IANA) | `Asia/Jakarta` (WIB) / env `SMC_LOCAL_TZ` | **Zona Waktu Lokal Quarterly Theory.** Mengatur zona waktu lokal (mis. `Asia/Jakarta`, `Asia/Makassar`, `UTC`) untuk pesan soft warning non-blocking di CLI/Wizard. Acuan pasar New York tetap otomatis menyesuaikan Winter (`EST`, UTC-5) dan Summer (`EDT`, UTC-4). |
 | `--debug` | flag | off | Cetak stack trace saat error. |
 | `--version` | flag | — | Tampilkan versi program lalu keluar. |
 | `-h`, `--help` | flag | — | Tampilkan bantuan lalu keluar. |
@@ -1018,6 +1019,99 @@ smc-prompt -i
 
 ---
 
+## Panduan Waktu & Quarterly Theory (Kapan Nge-Prompt + Indikator PineTS)
+
+Dalam pendekatan ICT/SMC, **harga (*Price*) dan waktu (*Time*) tidak terpisahkan**. Pola FVG, Order Block, atau Swing yang secara mekanis identik bisa berbuah ekspansi bersih di satu jam, lalu tersapu SL (*whipsaw*) di jam lain. Bagian ini merangkum cara menyelaraskan eksekusi `smc-prompt-cli` dengan **Quarterly Theory (QT)** berdasarkan riset di [`docs/research/2026-12-05-quarterly-theory-prompt-timing-and-pinets.md`](docs/research/2026-12-05-quarterly-theory-prompt-timing-and-pinets.md).
+
+### 1. Prinsip Dasar Quarterly Theory & Perbedaan Musim (DST)
+
+Quarterly Theory membagi setiap siklus pasar ke dalam **4 kuartal (Q1–Q4)** berbasis waktu **New York (`America/New_York`)**:
+
+1. **Siklus Fraktal:**
+   - **Monthly:** Minggu penuh ke-1 (`Q1`), ke-2 (`Q2`), ke-3 (`Q3`), ke-4 (`Q4`) (*minggu parsial awal bulan dianggap distortion*).
+   - **Weekly:** Senin (`Q1`), Selasa (`Q2`), Rabu (`Q3`), Kamis (`Q4`). Hari trading QT dimulai pukul **`18:00 NY`** malam sebelumnya, sehingga **True Week Open** jatuh pada **Senin `18:00 NY`** (awal Weekly `Q2`). Hari Jumat memiliki fungsi terpisah (non-Q).
+   - **Daily (6-Jam per Kuartal):**
+     - **Q1 — Asia (`18:00–00:00 NY`):** Fase akumulasi / pembentukan range awal (*barometer* harian).
+     - **Q2 — London (`00:00–06:00 NY`):** Fase manipulasi (*Judas Swing* / menyapu Asia High–Low) atau awal ekspansi.
+     - **Q3 — New York AM (`06:00–12:00 NY`):** Fase distribusi / ekspansi likuiditas utama harian.
+     - **Q4 — New York PM (`12:00–18:00 NY`):** Lanjutan tren, konsolidasi, atau pembalikan akhir hari (kecuali jadwal FOMC `14:00 NY`).
+   - **90-Minute Cycles:** Setiap sesi 6 jam dibagi lagi menjadi 4 blok × 90 menit (`Q1–Q4`). Siklus terbaik sesi New York berada pada **`09:00–10:30 NY`**.
+   - **Micro Cycles:** Setiap blok 90 menit dibagi menjadi 4 blok × **22,5 menit**.
+2. **True Opens (Filter Discount / Premium Berbasis Waktu):**
+   - *True Open* adalah harga pembukaan **Q2** pada setiap siklus: **True Day Open (`00:00 NY`)**, **True London Open (`01:30 NY`)**, **True NY Open (`07:30 NY`)**, dan **True Afternoon Open (`13:30 NY`)**.
+   - **Aturan filter:** Untuk bias **Bullish (Long)**, prioritaskan entry **di bawah** *True Open*; untuk bias **Bearish (Short)**, prioritaskan entry **di atas** *True Open*.
+3. **Macro Windows NY (30-Menit Sekitar Pergantian Candle 1H):**
+   - **`09:45–10:15 NY`** dan **`10:45–11:15 NY`** (serta `11:45–12:15 NY`) merupakan jendela algoritma tersering untuk ekspansi menuju *Draw on Liquidity*.
+4. **Perbedaan Musim Biasa (Summer / EDT) vs Winter (EST):**
+   - **Winter / Standard Time (`EST = UTC-5`, awal November – awal Maret):** `UTC = NY + 5 jam`, **`WIB = NY + 12 jam`**.
+   - **Summer / Daylight Saving Time (`EDT = UTC-4`, awal Maret – awal November):** `UTC = NY + 4 jam`, **`WIB = NY + 11 jam`** (seluruh jadwal WIB bergeser **1 jam lebih awal**).
+
+### 2. Tabel Konversi Waktu Lengkap (NY ↔ UTC ↔ WIB)
+
+| Event / Siklus QT | Waktu NY | UTC Winter (`EST`) | **WIB Winter (`EST`)** | UTC Summer (`EDT`) | **WIB Summer (`EDT`)** | Peran Operasional |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Daily Q1 (Asia)** | `18:00–00:00` | `23:00–05:00` | `06:00–12:00` | `22:00–04:00` | `05:00–11:00` | Pembentukan Asia Range (`Q1`) |
+| *True Asia Open* | `19:30` | `00:30` | `07:30` | `23:30` | `06:30` | Awal Q2 sesi Asia |
+| **Daily Q2 (London)** | `00:00–06:00` | `05:00–11:00` | `12:00–18:00` | `04:00–10:00` | `11:00–17:00` | *Judas Swing* / sapuan Asia High–Low |
+| **True Day Open** | `00:00` | `05:00` | `12:00` | `04:00` | `11:00` | Acuan Discount/Premium harian |
+| **True London Open** | `01:30` | `06:30` | `13:30` | `05:30` | `12:30` | Filter *Judas Swing* London |
+| *London 90m Q3* | `03:00–04:30` | `08:00–09:30` | `15:00–16:30` | `07:00–08:30` | `14:00–15:30` | Ekspansi utama sesi London |
+| **Daily Q3 (NY AM)** | `06:00–12:00` | `11:00–17:00` | `18:00–00:00` | `10:00–16:00` | `17:00–23:00` | Sesi likuiditas & distribusi utama |
+| **True NY Session Open** | `07:30` | `12:30` | `19:30` | `11:30` | `18:30` | Filter Discount/Premium sesi NY AM |
+| *US Red-Folder News* | `08:30` | `13:30` | `20:30` | `12:30` | `19:30` | NFP/CPI/PPI/Claims (katalis sweep/ekspansi) |
+| **Best NY 90m Cycle** | `09:00–10:30` | `14:00–15:30` | `21:00–22:30` | `13:00–14:30` | `20:00–21:30` | Siklus 90m terbaik NY + *Equities Open* `09:30` |
+| **Macro Window 1** | `09:45–10:15` | `14:45–15:15` | `21:45–22:15` | `13:45–14:15` | `20:45–21:15` | Jendela eksekusi algoritmik #1 |
+| **Macro Window 2** | `10:45–11:15` | `15:45–16:15` | `22:45–23:15` | `14:45–15:15` | `21:45–22:15` | Jendela eksekusi algoritmik #2 |
+| **Daily Q4 (NY PM)** | `12:00–18:00` | `17:00–23:00` | `00:00–06:00` | `16:00–22:00` | `23:00–05:00` | Akhir hari / profit-taking (FOMC `14:00 NY`) |
+
+### 3. Kapan Nge-Prompt yang Pas per Preset `smc-prompt-cli`
+
+Karena `smc-prompt` hanya memproses **closed candles** (render tail 40 candle LTF), jalankan perintah **1–3 menit setelah candle MTF/LTF tertutup** tepat di batas pergantian kuartal (mis. `XX:01`, `XX:16`, `XX:31`):
+
+| Preset (`--preset`) | Trio Timeframe & Cakupan 40 Candle LTF | Jam Generate Terbaik (**WIB Winter / EST**) | Jam Generate Terbaik (**WIB Summer / EDT**) | Tujuan & Catatan Eksekusi |
+| :--- | :--- | :--- | :--- | :--- |
+| **`scalp`** | `1h / 15m / 5m` *(~3j 20m)* | `15:01–15:16`, `19:31`, `20:35`, **`21:01–21:35`** | `14:01–14:16`, `18:31`, `19:35`, **`20:01–20:35`** | Menangkap sweep 90m Q1/Q2 & konfirmasi `5m` di London Q3 atau NY `09:00–10:30 NY` / Macro. *Catatan: kripto di 5m lebih bising.* |
+| **`sniper`** | `4h / 1h / 5m` *(~3j 20m)* | `13:31`, `19:31`, **`21:01`** | `12:31`, `18:31`, **`20:01`** | Pasca *True London Open* (`01:30 NY`), *True NY Open* (`07:30 NY`), & gerbang `09:00–10:30 NY` dengan SL ketat. |
+| **`balanced`** | `4h / 1h / 15m` *(~10 jam, **Daily Sync 15m**)* | `14:01`, **`18:01`**, `20:01` | `13:01`, **`17:01`**, `19:01` | Paling sinkron dengan *Daily Sync (15m)*: 40 candle `15m` pada `18:01 WIB` (`17:01` Summer) memuat penuh sesi Asia & London. |
+| **`intraday`** *(default)* | `1d / 1h / 15m` *(~10 jam, PDH/PDL)* | `12:01–13:31` *(PENDING)*, **`18:01–19:31`** *(Eksekusi)* | `11:01–12:31` *(PENDING)*, **`17:01–18:31`** *(Eksekusi)* | 1–2× prompt/hari cukup: pemetaan `PENDING` di awal London, eksekusi setelah sweep menuju DOL NY. |
+| **`swing`** | `1d / 4h / 1h` *(~40 jam)* | **Selasa `12:01`** *(Weekly Q2)* & **Rabu `12:01`** *(Weekly Q3)* | **Selasa `11:01`** & **Rabu `11:01`** | Fokus ekspansi mingguan pasca *True Week Open* (`Senin 18:00 NY`); hindari open posisi swing baru pada Kamis sore / Jumat. |
+
+**Kapan sebaiknya TIDAK nge-prompt agresif / skip entry:**
+- Di tengah **Q1 Asia** (`06:00–12:00 WIB` Winter) untuk preset `scalp`/`sniper` (rawan *chop* dan sapuan saat London buka).
+- Tepat 15 menit menjelang rilis *red-folder news* (`08:30 NY` / `14:00 NY` FOMC); tunggu candle news tutup terlebih dahulu.
+- Setelah **PDH/PDL atau DOL utama harian** sudah tersapu bersih dan harga masuk Q4 Late NY.
+
+### 4. Soft Warning Otomatis & Pengaturan Zona Waktu Lokal (`--tz` / `SMC_LOCAL_TZ`)
+
+CLI dan Interactive Wizard dilengkapi evaluasi **Quarterly Theory DST-aware** (tanpa mengubah 1 byte pun isi berkas prompt `.md`):
+- **Wizard Interaktif:** Menampilkan status waktu lokal, waktu NY (`EST` Winter vs `EDT` Summer), fase Daily/90m/Weekly Quarter, serta penilaian non-blocking (`IDEAL`, `INFO`, atau `SOFT WARNING`) lengkap dengan jam jendela ideal berikutnya.
+- **One-Liner CLI:** Memunculkan pesan `WARN:` non-blocking di `stderr` apabila kamu men-generate prompt di jam kurang ideal untuk preset yang dipilih (mis. `--preset sniper` saat Q1 Asia atau Q4 NY PM).
+- **Mengubah Zona Waktu Lokal:** Default adalah **`Asia/Jakarta` (WIB)**. Kamu bisa menggantinya lewat:
+  - `.env` atau shell: `SMC_LOCAL_TZ=Asia/Makassar` (WITA) / `Asia/Jayapura` (WIT) / `UTC`
+  - Flag CLI per perintah: `smc-prompt XAUUSD --provider mt5 --preset sniper --tz Asia/Makassar`
+
+### 5. Indikator Quarterly Theory untuk PineTS (Trawangan) & TradingView
+
+Repo ini menyertakan skrip Pine Script v6 resmi siap pakai di [`integrations/pinescript/QuarterlyTheory.pine`](integrations/pinescript/QuarterlyTheory.pine) yang dirancang kompatibel ganda untuk **TradingView** maupun runtime **PineTS (`@luxalgo/vela-pinets` di Trawangan)**:
+
+- **Pane Bawah (3 Baris Strip Warna Adaptif, 100% Lokal Tanpa `request.security`):**
+  - `Q1` = Abu-abu lembut | `Q2` = Merah muda | `Q3` = Hijau mint | `Q4` = Biru/Ungu | Non-kuartal (Jumat / minggu parsial awal bulan) = Netral tipis.
+  - **Otomatis menyesuaikan timeframe chart:**
+    - `>= 1H`: Bawah **Monthly** | Tengah **Weekly** | Atas **Daily (6-Jam)**.
+    - `5m – 30m` (mis. `M15`): Bawah **Weekly** | Tengah **Daily (6-Jam)** | Atas **90-Minute**.
+    - `<= 3m` (`1m`/`3m`): Bawah **Daily (6-Jam)** | Tengah **90-Minute** | Atas **Micro (22,5-Menit)**.
+  - Menyertakan arsiran tipis opsional untuk **Macro Windows NY** (`09:45–10:15` & `10:45–11:15 NY`).
+- **Overlay Opsional di Chart Harga Utama (`force_overlay = true`, bisa di-toggle):**
+  - Garis vertikal putus-putus pembatas sesi/hari (`18:00` / `00:00` / `06:00` / `12:00 NY`).
+  - Garis horizontal **True Opens**: **TDO (`00:00 NY`)**, **True London (`01:30 NY`)**, dan **True NY (`07:30 NY`)** sebagai filter cepat *Discount/Premium* berbasis waktu.
+  - Proyeksi **Asia Q1 High / Low (`18:00–00:00 NY`)** hingga akhir hari trading sebagai target sapuan likuiditas sesi London/NY.
+- **Cara Pakai di PineTS / Trawangan:**
+  1. Salin seluruh isi [`integrations/pinescript/QuarterlyTheory.pine`](integrations/pinescript/QuarterlyTheory.pine) ke Pine Editor di Trawangan (atau TradingView) dan tambahkan ke chart (`overlay = false` otomatis terbuka sebagai pane bawah, sementara True Opens & garis vertikal otomatis menempel ke chart atas lewat `force_overlay = true`).
+  2. Biarkan `Mode Timezone New York` pada **`Auto NY (EST/EDT)`** (jika runtime membutuhkan offset manual, pilih `Manual Winter (UTC-5)` atau `Manual Summer (UTC-4)`).
+  3. **Alur entry 5 detik:** Cek di chart apakah sudah melewati *True Open* dan apakah Asia High/Low sudah tersapu (`Q2`→`Q3`), lalu jalankan `smc-prompt` pada jam pas sesuai tabel preset di atas.
+
+---
+
 ## Mode Offline (Data Lokal CSV)
 
 Mulai Phase 4, `smc-prompt` dapat dijalankan **tanpa akses jaringan sama
@@ -1114,6 +1208,8 @@ copy .env.example .env          # Windows cmd
 TWELVEDATA_API_KEY=key-anda-di-sini
 # atau untuk MetaTrader 5 Lokal (opsional jika path Wine default & tanpa suffix):
 MT5_SYMBOL_SUFFIX=m
+# Zona waktu lokal opsional untuk panduan & soft warning Quarterly Theory (default: Asia/Jakarta / WIB):
+SMC_LOCAL_TZ=Asia/Jakarta
 
 # 3. Jalankan seperti biasa
 smc-prompt XAUUSD --provider twelvedata
@@ -1159,6 +1255,8 @@ Konstanta penting (`smc_prompt/config.py`):
 | `LTF_INTERVAL` | `15m` | Default `--ltf-interval` (interval kline Binance untuk LTF). |
 | `DEFAULT_PRESET` | `intraday` | Default preset gaya trading (`1d / 1h / 15m`). |
 | `TIMEFRAME_PRESETS` | `dict` | Pemetaan preset gaya trading resmi (`intraday`, `sniper`, `balanced`, `swing`, `scalp`). |
+| `DEFAULT_LOCAL_TZ` | `Asia/Jakarta` | Zona waktu lokal default (WIB) untuk panduan & soft warning Quarterly Theory. |
+| `ENV_LOCAL_TZ` | `SMC_LOCAL_TZ` | Variabel environment untuk mengubah zona waktu lokal tanpa flag `--tz`. |
 | `TIME_PATH` | `/fapi/v1/time` | Endpoint waktu server Binance Futures untuk keputusan candle closed dan `GENERATED_AT_UTC`. |
 | `EXCHANGE_INFO_PATH` | `/fapi/v1/exchangeInfo` | Sumber `PRICE_FILTER.tickSize` (presisi harga) dan `status` simbol. |
 | `MAX_PRICE_DECIMALS` | `8` | Batas atas desimal harga dari tickSize. |
@@ -1226,6 +1324,7 @@ smc_prompt/
 ├── oanda_source.py        # data source OANDA v20 (XAU_USD, H4 native, flag `complete`)
 ├── output.py              # tulis berkas .md + salin clipboard (best-effort)
 ├── provider_base.py       # scaffolding provider bersama: ProviderHttp, SymbolMetadata, MarketDataSource
+├── quarterly_theory.py    # evaluator waktu & siklus Quarterly Theory (DST-aware EST/EDT <-> WIB/lokal)
 ├── review_renderer.py     # perender laporan review pasca-trade & ekskursi MFE/MAE
 ├── setup_validator.py     # analisis validasi setup & deteksi front-run (--validate-setup)
 ├── structure_analyzer.py  # deteksi swing, dealing range, order block, sweep/BOS, klasifikasi, jarak, ATR
@@ -1236,12 +1335,15 @@ smc_prompt/
     └── prompt_template.j2 # template prompt SMC/ICT v2 (byte-frozen)
 
 integrations/
-└── mt5/
-    └── SmcPromptBridge.mq5 # MQL5 Service bridge file-based untuk MT5 Lokal
+├── mt5/
+│   └── SmcPromptBridge.mq5    # MQL5 Service bridge file-based untuk MT5 Lokal
+└── pinescript/
+    └── QuarterlyTheory.pine   # Indikator Pine Script v6 pane bawah 3-strip + True Opens (TradingView & PineTS)
 
 docs/
 ├── DESIGN_SPEC.md         # spesifikasi desain beku
 ├── agents/                # panduan domain, issue tracker, dan label triase untuk agen AI
+├── research/              # catatan riset mendalam berbasis sumber primer
 └── adr/
     ├── 0001-crypto-provider-failover-chain.md            # ADR failover chain & multi-exchange
     └── 0002-binance-first-enrichment-and-optional-context.md # ADR pengayaan derivatif & BTC benchmark

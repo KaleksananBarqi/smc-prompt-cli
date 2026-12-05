@@ -1,0 +1,276 @@
+//@version=6
+// Indikator Quarterly Theory untuk smc-prompt-cli (TradingView & PineTS / Trawangan)
+// - Pane bawah: 3 baris strip warna adaptif otomatis (Monthly/Weekly/Daily -> Weekly/Daily/90m -> Daily/90m/Micro 22.5m)
+// - Chart utama (opsional via force_overlay=true): pembatas hari/sesi, True Opens (00:00, 01:30, 07:30 NY), Asia Q1 Range, & Macro Windows
+// - 100% kalkulasi lokal (tanpa request.security), ringan 60 FPS di Web Worker PineTS.
+indicator("Quarterly Theory (SMC Prompt)", shorttitle="QT Cycles", overlay=false, max_lines_count=500, max_labels_count=500)
+
+// =============================================================================
+// 1. Pengaturan Pengguna (Inputs)
+// =============================================================================
+grpTz = "Zona Waktu & Musim (DST)"
+tzMode = input.string("Auto NY (EST/EDT)", "Mode Timezone New York", options=["Auto NY (EST/EDT)", "Manual Winter (UTC-5)", "Manual Summer (UTC-4)"], group=grpTz)
+
+grpPane = "Pane Bawah (3 Baris Strip Kuartal)"
+showPaneDividers = input.bool(true, "Garis Pemisah Vertikal di Pane Bawah", group=grpPane)
+showPaneLabels   = input.bool(true, "Label Teks Q1-Q4 di Pane Bawah", group=grpPane)
+paneLabelColor   = input.color(color.new(#ffffff, 10), "Warna Teks Label Q1-Q4", group=grpPane)
+showMacrosPane   = input.bool(true, "Arsiran Tipis Macro Windows NY (09:45, 10:45, 11:45)", group=grpPane)
+
+grpOverlay = "Overlay Chart Utama (force_overlay)"
+showMainVLines    = input.bool(true, "Garis Vertikal Pembatas Sesi / Hari di Chart Utama", group=grpOverlay)
+vLineScope        = input.string("Pergantian Sesi (6-Jam)", "Frekuensi Garis Vertikal Chart Utama", options=["Hari Trading (18:00 NY)", "True Day Open (00:00 NY)", "Pergantian Sesi (6-Jam)"], group=grpOverlay)
+showTrueOpens     = input.bool(true, "Tampilkan True Opens (00:00, 01:30, 07:30 NY)", group=grpOverlay)
+showTrueLabels    = input.bool(true, "Label Teks True Opens & Asia Range", group=grpOverlay)
+showAsiaRange     = input.bool(true, "Proyeksi Asia Q1 High/Low (18:00-00:00 NY)", group=grpOverlay)
+
+grpColor = "Palet Warna Kuartal (Q1 - Q4)"
+colQ1 = input.color(color.new(#9ca3af, 55), "Q1 (Akumulasi / Abu-abu)", group=grpColor)
+colQ2 = input.color(color.new(#fca5a5, 50), "Q2 (Manipulasi / Merah Muda)", group=grpColor)
+colQ3 = input.color(color.new(#86efac, 50), "Q3 (Distribusi / Hijau Mint)", group=grpColor)
+colQ4 = input.color(color.new(#c4b5fd, 50), "Q4 (Lanjutan/Pembalikan / Biru-Ungu)", group=grpColor)
+colNonQ = input.color(color.new(#e5e7eb, 82), "Non-Kuartal (Jumat / Minggu Parsial)", group=grpColor)
+
+// =============================================================================
+// 2. Resolusi Waktu New York (Otomatis DST atau Manual Fallback)
+// =============================================================================
+tzStr = tzMode == "Auto NY (EST/EDT)" ? "America/New_York" : (tzMode == "Manual Winter (UTC-5)" ? "UTC-5" : "UTC-4")
+
+nyHour = hour(time, tzStr)
+nyMin  = minute(time, tzStr)
+nySec  = second(time, tzStr)
+nySecOfDay = nyHour * 3600 + nyMin * 60 + nySec
+
+// Hari trading QT dimulai pukul 18:00 NY malam sebelumnya
+tShifted = time + 6 * 3600 * 1000
+sDom = dayofmonth(tShifted, tzStr)
+sDow = dayofweek(tShifted, tzStr) // 1=Sun, 2=Mon, ..., 7=Sat
+monIdx = (sDow + 5) % 7           // 0=Mon, 1=Tue, ..., 6=Sun
+
+// =============================================================================
+// 3. Perhitungan 5 Lapisan Siklus Quarterly Theory (1..4, 0=Non-Q)
+// =============================================================================
+// Monthly: mulai minggu penuh pertama (Senin ke-1..4)
+monDom = sDom - monIdx
+qMonth = monDom <= 0 ? 0 : math.min(int(math.floor((monDom - 1) / 7)) + 1, 4)
+
+// Weekly: Senin=Q1, Selasa=Q2, Rabu=Q3, Kamis=Q4, Jumat/Weekend=0
+qWeek = monIdx <= 3 ? (monIdx + 1) : 0
+
+// Daily (6-jam dari 18:00 NY): Q1 Asia, Q2 London, Q3 NY AM, Q4 NY PM
+qtSecOfDay   = (nySecOfDay - 18 * 3600 + 86400) % 86400
+qDay         = int(math.floor(qtSecOfDay / 21600)) + 1
+secInSession = qtSecOfDay % 21600
+
+// 90-Minute (4 x 5400 detik per sesi)
+q90m         = int(math.floor(secInSession / 5400)) + 1
+secIn90m     = secInSession % 5400
+
+// Micro (4 x 1350 detik = 22.5 menit per siklus 90m)
+qMicro       = int(math.floor(secIn90m / 1350)) + 1
+
+// =============================================================================
+// 4. Pemilihan 3 Baris Adaptif per Timeframe Chart
+// =============================================================================
+tfSec = timeframe.in_seconds()
+// >= 1H: Bawah=Monthly, Tengah=Weekly, Atas=Daily
+// 5m-30m: Bawah=Weekly, Tengah=Daily, Atas=90m
+// <= 3m: Bawah=Daily, Tengah=90m, Atas=Micro (22.5m)
+rowBotQ = tfSec >= 3600 ? qMonth : (tfSec >= 300 ? qWeek : qDay)
+rowMidQ = tfSec >= 3600 ? qWeek  : (tfSec >= 300 ? qDay  : q90m)
+rowTopQ = tfSec >= 3600 ? qDay   : (tfSec >= 300 ? q90m  : qMicro)
+
+qColor(int q) =>
+    q == 1 ? colQ1 : (q == 2 ? colQ2 : (q == 3 ? colQ3 : (q == 4 ? colQ4 : colNonQ)))
+
+qLabel(int q) =>
+    q == 1 ? "Q1" : (q == 2 ? "Q2" : (q == 3 ? "Q3" : (q == 4 ? "Q4" : "")))
+
+cBot = qColor(rowBotQ)
+cMid = qColor(rowMidQ)
+cTop = qColor(rowTopQ)
+
+// Baseline horizontal 0..3 untuk 3 baris strip warna di pane bawah
+p0 = plot(0.0, "Row 0", color=color.new(color.gray, 80), linewidth=1, display=display.pane)
+p1 = plot(1.0, "Row 1", color=color.new(color.gray, 80), linewidth=1, display=display.pane)
+p2 = plot(2.0, "Row 2", color=color.new(color.gray, 80), linewidth=1, display=display.pane)
+p3 = plot(3.0, "Row 3", color=color.new(color.gray, 80), linewidth=1, display=display.pane)
+
+fill(p0, p1, color=cBot, title="Strip Bawah (HTF Cycle)")
+fill(p1, p2, color=cMid, title="Strip Tengah (MTF Cycle)")
+fill(p2, p3, color=cTop, title="Strip Atas (LTF Cycle)")
+
+// Macro Windows NY (09:45-10:15, 10:45-11:15, 11:45-12:15 NY)
+nyMinOfDay = nyHour * 60 + nyMin
+inMacro = (nyMinOfDay >= 585 and nyMinOfDay < 615) or (nyMinOfDay >= 645 and nyMinOfDay < 675) or (nyMinOfDay >= 705 and nyMinOfDay < 735)
+bgcolor(showMacrosPane and inMacro ? color.new(#f59e0b, 85) : na, title="Macro Window Highlight")
+
+// Garis pemisah vertikal transisi kuartal di pane bawah
+if showPaneDividers and bar_index > 0
+    if rowBotQ != rowBotQ[1]
+        line.new(bar_index, 0.0, bar_index, 1.0, color=color.new(color.gray, 45), width=1)
+    if rowMidQ != rowMidQ[1]
+        line.new(bar_index, 1.0, bar_index, 2.0, color=color.new(color.gray, 55), width=1)
+    if rowTopQ != rowTopQ[1]
+        line.new(bar_index, 2.0, bar_index, 3.0, color=color.new(color.gray, 65), width=1)
+
+// Label teks Q1-Q4 di tengah setiap blok warna pane bawah
+var int   botStartIdx = 0
+var int   midStartIdx = 0
+var int   topStartIdx = 0
+var label botLbl      = na
+var label midLbl      = na
+var label topLbl      = na
+
+if bar_index == 0 or rowBotQ != rowBotQ[1]
+    botStartIdx := bar_index
+    txtBot = qLabel(rowBotQ)
+    if showPaneLabels and txtBot != ""
+        botLbl := label.new(bar_index, 0.5, txtBot, style=label.style_none, textcolor=paneLabelColor, size=size.small)
+    else
+        botLbl := na
+else if not na(botLbl)
+    label.set_x(botLbl, int(math.round((botStartIdx + bar_index) / 2.0)))
+
+if bar_index == 0 or rowMidQ != rowMidQ[1]
+    midStartIdx := bar_index
+    txtMid = qLabel(rowMidQ)
+    if showPaneLabels and txtMid != ""
+        midLbl := label.new(bar_index, 1.5, txtMid, style=label.style_none, textcolor=paneLabelColor, size=size.small)
+    else
+        midLbl := na
+else if not na(midLbl)
+    label.set_x(midLbl, int(math.round((midStartIdx + bar_index) / 2.0)))
+
+if bar_index == 0 or rowTopQ != rowTopQ[1]
+    topStartIdx := bar_index
+    txtTop = qLabel(rowTopQ)
+    if showPaneLabels and txtTop != ""
+        topLbl := label.new(bar_index, 2.5, txtTop, style=label.style_none, textcolor=paneLabelColor, size=size.small)
+    else
+        topLbl := na
+else if not na(topLbl)
+    label.set_x(topLbl, int(math.round((topStartIdx + bar_index) / 2.0)))
+
+// =============================================================================
+// 5. Overlay Chart Utama (force_overlay = true)
+// =============================================================================
+isNewQtDay   = qtSecOfDay < qtSecOfDay[1]
+isTrueDayBar = nySecOfDay >= 0 and (bar_index == 0 or nySecOfDay[1] > nySecOfDay or (nyHour == 0 and nyMin == 0 and (nyHour[1] != 0 or nyMin[1] != 0)))
+isNewSession = qDay != qDay[1]
+
+// Garis vertikal pembatas di chart harga atas
+drawMainVLine = false
+if showMainVLines and bar_index > 0
+    if vLineScope == "Hari Trading (18:00 NY)"
+        drawMainVLine := isNewQtDay
+    else if vLineScope == "True Day Open (00:00 NY)"
+        drawMainVLine := isTrueDayBar
+    else
+        drawMainVLine := isNewSession
+
+if drawMainVLine
+    isMajor = isNewQtDay or isTrueDayBar
+    tickStep = na(syminfo.mintick) or syminfo.mintick <= 0 ? math.max(math.abs(close) * 0.0001, 0.0001) : syminfo.mintick
+    vTop = high > low ? high : high + tickStep
+    line.new(bar_index, low, bar_index, vTop, extend=extend.both, color=isMajor ? color.new(color.gray, 35) : color.new(color.gray, 68), style=line.style_dashed, width=1, force_overlay=true)
+
+// Pelacakan True Opens (00:00 NY, 01:30 NY, 07:30 NY)
+var line  tdoLine = na
+var label tdoLbl  = na
+var line  tloLine = na
+var label tloLbl  = na
+var line  tnoLine = na
+var label tnoLbl  = na
+
+var float tdoPrice = na
+var float tloPrice = na
+var float tnoPrice = na
+
+// True Day Open: 00:00 NY (aktif sampai 18:00 NY / pergantian hari QT)
+inTrueDayWindow = nyMinOfDay >= 0 and nyMinOfDay < 1080
+startTrueDay    = inTrueDayWindow and (bar_index == 0 or not inTrueDayWindow[1] or isNewQtDay)
+
+if showTrueOpens
+    if startTrueDay
+        tdoPrice := open
+        tdoLine := line.new(bar_index, tdoPrice, bar_index + 1, tdoPrice, color=color.new(#2563eb, 15), style=line.style_dotted, width=2, force_overlay=true)
+        if showTrueLabels
+            tdoLbl := label.new(bar_index + 1, tdoPrice, "TDO (00:00)", style=label.style_label_left, color=color.new(#2563eb, 85), textcolor=#2563eb, size=size.small, force_overlay=true)
+    else if inTrueDayWindow and not na(tdoLine)
+        line.set_x2(tdoLine, bar_index)
+        if not na(tdoLbl)
+            label.set_x(tdoLbl, bar_index + 1)
+
+// True London Open: 01:30 NY (aktif 01:30 - 06:00 NY)
+inTrueLonWindow = nyMinOfDay >= 90 and nyMinOfDay < 360
+startTrueLon    = inTrueLonWindow and (bar_index == 0 or not inTrueLonWindow[1])
+
+if showTrueOpens
+    if startTrueLon
+        tloPrice := open
+        tloLine := line.new(bar_index, tloPrice, bar_index + 1, tloPrice, color=color.new(#dc2626, 20), style=line.style_dotted, width=1, force_overlay=true)
+        if showTrueLabels
+            tloLbl := label.new(bar_index + 1, tloPrice, "True London (01:30)", style=label.style_label_left, color=color.new(#dc2626, 85), textcolor=#dc2626, size=size.small, force_overlay=true)
+    else if inTrueLonWindow and not na(tloLine)
+        line.set_x2(tloLine, bar_index)
+        if not na(tloLbl)
+            label.set_x(tloLbl, bar_index + 1)
+
+// True NY Session Open: 07:30 NY (aktif 07:30 - 12:00 NY)
+inTrueNyWindow = nyMinOfDay >= 450 and nyMinOfDay < 720
+startTrueNy    = inTrueNyWindow and (bar_index == 0 or not inTrueNyWindow[1])
+
+if showTrueOpens
+    if startTrueNy
+        tnoPrice := open
+        tnoLine := line.new(bar_index, tnoPrice, bar_index + 1, tnoPrice, color=color.new(#16a34a, 15), style=line.style_dotted, width=2, force_overlay=true)
+        if showTrueLabels
+            tnoLbl := label.new(bar_index + 1, tnoPrice, "True NY (07:30)", style=label.style_label_left, color=color.new(#16a34a, 85), textcolor=#16a34a, size=size.small, force_overlay=true)
+    else if inTrueNyWindow and not na(tnoLine)
+        line.set_x2(tnoLine, bar_index)
+        if not na(tnoLbl)
+            label.set_x(tnoLbl, bar_index + 1)
+
+// Pelacakan & Proyeksi Asia Q1 High/Low (18:00-00:00 NY -> diproyeksikan selama 00:00-18:00 NY)
+var float asiaHigh     = na
+var float asiaLow      = na
+var line  asiaHiLine   = na
+var line  asiaLoLine   = na
+var label asiaHiLbl    = na
+var label asiaLoLbl    = na
+
+inAsiaQ1 = qDay == 1
+startAsia = inAsiaQ1 and (bar_index == 0 or not inAsiaQ1[1] or isNewQtDay)
+
+if showAsiaRange
+    if startAsia
+        asiaHigh := high
+        asiaLow := low
+        asiaHiLine := line.new(bar_index, asiaHigh, bar_index + 1, asiaHigh, color=color.new(#6b7280, 35), style=line.style_dashed, width=1, force_overlay=true)
+        asiaLoLine := line.new(bar_index, asiaLow, bar_index + 1, asiaLow, color=color.new(#6b7280, 35), style=line.style_dashed, width=1, force_overlay=true)
+        if showTrueLabels
+            asiaHiLbl := label.new(bar_index + 1, asiaHigh, "Asia H", style=label.style_label_left, color=color.new(#6b7280, 88), textcolor=#4b5563, size=size.small, force_overlay=true)
+            asiaLoLbl := label.new(bar_index + 1, asiaLow, "Asia L", style=label.style_label_left, color=color.new(#6b7280, 88), textcolor=#4b5563, size=size.small, force_overlay=true)
+    else if inAsiaQ1 and not na(asiaHigh)
+        asiaHigh := math.max(asiaHigh, high)
+        asiaLow := math.min(asiaLow, low)
+        if not na(asiaHiLine)
+            line.set_y1(asiaHiLine, asiaHigh)
+            line.set_y2(asiaHiLine, asiaHigh)
+            line.set_x2(asiaHiLine, bar_index)
+        if not na(asiaLoLine)
+            line.set_y1(asiaLoLine, asiaLow)
+            line.set_y2(asiaLoLine, asiaLow)
+            line.set_x2(asiaLoLine, bar_index)
+        if not na(asiaHiLbl)
+            label.set_xy(asiaHiLbl, bar_index + 1, asiaHigh)
+        if not na(asiaLoLbl)
+            label.set_xy(asiaLoLbl, bar_index + 1, asiaLow)
+    else if not inAsiaQ1 and not na(asiaHiLine)
+        line.set_x2(asiaHiLine, bar_index)
+        line.set_x2(asiaLoLine, bar_index)
+        if not na(asiaHiLbl)
+            label.set_x(asiaHiLbl, bar_index + 1)
+        if not na(asiaLoLbl)
+            label.set_x(asiaLoLbl, bar_index + 1)
