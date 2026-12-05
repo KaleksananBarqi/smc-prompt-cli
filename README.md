@@ -270,8 +270,8 @@ dan [`smc_prompt/config.py`](smc_prompt/config.py).
 | `--env-file` | `path` (file) | `.env` | **Kredensial (Phase 6).** Berkas `.env` tempat kredensial provider dibaca. Tidak pernah menimpa variabel yang sudah ada di shell (prioritas: flag > environment > `.env`). Lihat "Kredensial via `.env`". |
 | `--no-dotenv` | flag | off | **Kredensial (Phase 6).** Lewati pemuatan `.env` sepenuhnya. Berguna untuk CI dan debugging agar berkas lokal tidak diam-diam mengubah hasil run. |
 | `--tz` | `str` (zona waktu IANA) | `Asia/Jakarta` (WIB) / env `SMC_LOCAL_TZ` | **Zona Waktu Lokal Quarterly Theory.** Mengatur zona waktu lokal (mis. `Asia/Jakarta`, `Asia/Makassar`, `UTC`) untuk pesan soft warning non-blocking di CLI/Wizard. Acuan pasar New York tetap otomatis menyesuaikan Winter (`EST`, UTC-5) dan Summer (`EDT`, UTC-4). |
-| `--smt-pair` | `str` (simbol pasangan) | otomatis per aset | **Pasangan Korelasi SSMT (Multi-Asset).** Memilih simbol pembanding korelasi positif untuk deteksi *Normal & Hidden SSMT* (default otomatis: `XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, `BTCUSDT→ETHUSDT`, `Altcoin→BTCUSDT`, `US100↔US500`). Otomatis untuk Crypto/MT5/OANDA; opt-in untuk Twelve Data. |
-| `--no-smt` | flag | off | Nonaktifkan penarikan simbol pasangan kedua untuk kalkulasi Sequential SMT (SSMT) agar eksekusi lebih cepat atau hemat kuota API. |
+| `--smt-pair` | `str` (simbol pasangan) | otomatis per aset | **Pasangan Korelasi SSMT (Multi-Asset).** Memilih simbol pembanding korelasi positif untuk deteksi *Normal & Hidden SSMT* (default otomatis dua arah: `XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, `BTC*↔ETH*` termasuk `ETHUSDm↔BTCUSDm` / `ETH_USD↔BTC_USD`, `Altcoin→BTCUSDT`, dan `US100/NAS100/USTEC↔US500/SPX500`). Otomatis ikut suffix MT5 (`m`, `.c`, `+`, atau `MT5_SYMBOL_SUFFIX`). Aktif otomatis untuk Crypto/MT5/OANDA; opt-in untuk Twelve Data. |
+| `--no-smt` | flag | off | Nonaktifkan penarikan simbol pasangan kedua untuk kalkulasi Sequential SMT (termasuk benchmark BTC pada altcoin — menjamin 0 panggilan jaringan ekstra) agar eksekusi lebih cepat atau hemat kuota API. |
 | `--debug` | flag | off | Cetak stack trace saat error. |
 | `--version` | flag | — | Tampilkan versi program lalu keluar. |
 | `-h`, `--help` | flag | — | Tampilkan bantuan lalu keluar. |
@@ -1086,8 +1086,16 @@ Karena `smc-prompt` hanya memproses **closed candles** (render tail 40 candle LT
 ### 4. Konteks QT di Payload Prompt, Soft Warning CLI & Pengaturan Zona Waktu (`--tz` / `SMC_LOCAL_TZ`)
 
 CLI mengintegrasikan fakta **Quarterly Theory** pada dua lapisan:
-- **Di Dalam Payload Prompt `.md` (`QT_CONTEXT_BLOCK`, IFVG, Turtle Soup & Auto-SSMT):**
-  - Python mengekstrak secara deterministik dari jendela *fetch* penuh: fase siklus aktif (`Daily`, `90m`, `Weekly`, `Macro Window`), **True Opens NY** (`TWO` Senin `18:00`, `TDO 00:00`, `TLO 01:30`, `TNYO 07:30 NY`) beserta relasi `DI ATAS`/`DI BAWAH` & catatan *cross/reclaim* TDO, **Asia Q1 Range (`18:00–00:00 NY`)** + barometer terhadap `ATR_1d` + status sweep, sinyal **Clean Turtle Soup** & **Inverse FVG (`inverted_bull`/`inverted_bear`)**, serta **Auto Normal & Hidden SSMT** (siklus `90m`/`Daily`/`Weekly`) untuk altcoin vs `BTCUSDT` maupun pair non-altcoin (`XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, `BTCUSDT↔ETHUSDT`, `US100↔US500`) dengan dukungan `--smt-pair` & `--no-smt` (otomatis di Crypto/MT5/OANDA, opt-in di Twelve Data).
+- **Di Dalam Payload Prompt `.md` (`QT_CONTEXT_BLOCK`, IFVG, Turtle Soup & Multi-Asset Auto-SSMT):**
+  - Python mengekstrak secara deterministik dari jendela *fetch* penuh: fase siklus aktif (`Daily`, `90m`, `Weekly`, `Macro Window`), **True Opens NY** (`TWO` Senin `18:00`, `TDO 00:00`, `TLO 01:30`, `TNYO 07:30 NY`) beserta relasi `DI ATAS`/`DI BAWAH` & catatan *cross/reclaim* TDO, **Asia Q1 Range (`18:00–00:00 NY`)** + barometer terhadap `ATR_1d` + status sweep, sinyal **Clean Turtle Soup** & **Inverse FVG (`inverted_bull`/`inverted_bear`)**.
+  - **Multi-Asset Auto Normal & Hidden SSMT:** mendeteksi divergensi kuartalan pada siklus `90m` (`5m`), `Daily` (`15m`), dan `Weekly` (`1h`/`4h`, termasuk Senin–Jumat):
+    - **Altcoin → `BTCUSDT`:** terintegrasi pada baris `BTC_BENCHMARK_LINE` bersama struktur HTF/MTF BTC.
+    - **Pair Non-Altcoin (`SSMT-Focused` via `SMT_CONTEXT_LINE`):** memakai peta pasangan positif dua arah (`XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, `BTC*↔ETH*` termasuk `ETHUSDm↔BTCUSDm` / `ETH_USD↔BTC_USD`, dan `US100/NAS100/USTEC↔US500/SPX500`), hanya menarik maks. 2 timeframe sinkron yang aktif agar cepat dan bebas *noise*.
+    - **Kebijakan Provider & Fail-Open:** otomatis aktif untuk **Crypto**, **MT5** (otomatis ikut `MT5_SYMBOL_SUFFIX` dan suffix broker seperti `m`, `.c`, `+`), dan **OANDA**; **opt-in** untuk **Twelve Data** (hanya aktif jika `--smt-pair` diisi agar hemat kuota 8 req/menit); **0 panggilan jaringan** pada `--input-csv` atau `--no-smt`, serta 100% *fail-open* bila simbol pasangan tidak tersedia di broker.
+    - Contoh cepat:
+      - `smc-prompt XAUUSD --provider mt5 --preset sniper` *(otomatis cek 90m/Weekly SSMT vs `XAGUSD`)*
+      - `smc-prompt XAUUSD --provider twelvedata --smt-pair XAG/USD` *(opt-in SSMT pada Twelve Data)*
+      - `smc-prompt XAUUSD --provider mt5 --no-smt` *(matikan tarikan simbol pasangan kedua)*
   - Template prompt membedakan tegas **Manipulation (*Judas Swing* berlawanan HTF Bias → Reversal)** vs **Expansion (tembus TDO searah HTF DOL dengan displacement → ikuti tren)**.
 - **Soft Warning CLI & Wizard (`stderr`):**
   - **Wizard Interaktif:** Menampilkan status waktu lokal, waktu NY (`EST` Winter vs `EDT` Summer), fase Daily/90m/Weekly Quarter, serta penilaian non-blocking (`IDEAL`, `INFO`, atau `SOFT WARNING`) lengkap dengan jam jendela ideal berikutnya.
@@ -1324,17 +1332,17 @@ smc_prompt/
 ├── interactive.py         # Terminal Interactive Wizard (-i / tanpa argumen) & format_cli_command
 ├── local_source.py        # pembaca CSV OHLCV offline deterministik (--input-csv)
 ├── market_acquisition.py  # snapshot pasar multi-timeframe terisolasi & failover chain
-├── market_context.py      # pengayaan konteks derivatif (Funding/OI) & BTC benchmark (Binance-First)
+├── market_context.py      # pengayaan derivatif (Funding/OI), BTC benchmark, & korelasi Multi-Asset SSMT
 ├── mexc_source.py         # data source MEXC USDT-M Futures publik (api.mexc.com)
 ├── models.py              # dataclass / kontrak payload bertipe
 ├── mt5_source.py          # data source MetaTrader 5 Lokal berbasis file bridge
 ├── oanda_source.py        # data source OANDA v20 (XAU_USD, H4 native, flag `complete`)
 ├── output.py              # tulis berkas .md + salin clipboard (best-effort)
 ├── provider_base.py       # scaffolding provider bersama: ProviderHttp, SymbolMetadata, MarketDataSource
-├── quarterly_theory.py    # evaluator waktu & siklus Quarterly Theory (DST-aware EST/EDT <-> WIB/lokal)
+├── quarterly_theory.py    # evaluator waktu & siklus QT (DST-aware), True Opens, Asia Q1, & detektor SSMT
 ├── review_renderer.py     # perender laporan review pasca-trade & ekskursi MFE/MAE
 ├── setup_validator.py     # analisis validasi setup & deteksi front-run (--validate-setup)
-├── structure_analyzer.py  # deteksi swing, dealing range, order block, sweep/BOS, klasifikasi, jarak, ATR
+├── structure_analyzer.py  # deteksi swing, dealing range, OB, FVG/IFVG, Turtle Soup, sweep/BOS, regime, ATR
 ├── template_renderer.py   # pembangun placeholder + render Jinja2 byte-frozen
 ├── trade_plan.py          # domain model TradePlan & kalkulasi metrik ekskursi MFE/MAE
 ├── twelvedata_source.py   # data source Twelve Data (XAU/USD, 4h native)
@@ -1353,7 +1361,8 @@ docs/
 ├── research/              # catatan riset mendalam berbasis sumber primer
 └── adr/
     ├── 0001-crypto-provider-failover-chain.md            # ADR failover chain & multi-exchange
-    └── 0002-binance-first-enrichment-and-optional-context.md # ADR pengayaan derivatif & BTC benchmark
+    ├── 0002-binance-first-enrichment-and-optional-context.md # ADR pengayaan derivatif & BTC benchmark
+    └── 0008-quarterly-theory-prompt-context-ifvg-and-ssmt.md # ADR QT prompt context, IFVG, Turtle Soup & Multi-Asset SSMT
 
 GLOSSARY.md                # kamus bahasa ubikuitas domain (Dealing Range, IDM, DOL, MSS, Killzone, SMT)
 AGENTS.md                  # indeks aturan & skill agen repositori
