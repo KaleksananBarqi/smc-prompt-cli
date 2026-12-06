@@ -1436,6 +1436,43 @@ def test_local_oi_snapshot_cache_delta_for_fallback_exchanges(
     assert fetch_derivatives_context(eth_cfg, offline_mode=True) == ""
 
 
+def test_fetch_smt_correlation_context_runs_4h_monthly_ssmt_on_balanced_preset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Memastikan preset balanced (htf=4h) ikut mengeksekusi Monthly SSMT 4H."""
+    from smc_prompt.market_context import fetch_smt_correlation_context
+    from tests.conftest import make_candle
+
+    requested_intervals: list[str] = []
+
+    class _RecordingPeerFetcher:
+        def fetch_klines(self, interval: str, limit: int):
+            requested_intervals.append(interval)
+            return [make_candle(i, "105", "95", open_="100", close="102") for i in range(10)]
+
+    monkeypatch.setattr(
+        "smc_prompt.market_context._build_pair_fetcher",
+        lambda *a, **kw: _RecordingPeerFetcher(),
+    )
+
+    balanced_cfg = cfg.build_config(
+        "BTCUSDT",
+        provider=cfg.PROVIDER_BINANCE,
+        preset="balanced",  # htf=4h, mtf=1h, ltf=15m
+    )
+    sample = [make_candle(i, "105", "95", open_="100", close="102") for i in range(10)]
+    line = fetch_smt_correlation_context(
+        balanced_cfg,
+        asset_htf_raw=sample,
+        asset_mtf_raw=sample,
+        asset_ltf_raw=sample,
+    )
+    assert "Korelasi SSMT" in line
+    assert "4h" in requested_intervals
+    assert "1h" in requested_intervals
+    assert "15m" in requested_intervals
+
+
 
 
 

@@ -677,17 +677,44 @@ def _compute_ssmt_summary(
     btc_config: cfg.Config,
     btc_fetcher: Any,
     *,
+    btc_htf_raw: Sequence[Candle] | None = None,
     btc_mtf_raw: Sequence[Candle],
+    asset_htf_raw: Sequence[Candle] | None = None,
     asset_mtf_raw: Sequence[Candle] | None,
     asset_ltf_raw: Sequence[Candle] | None,
 ) -> str:
     """Hitung ringkasan Normal/Hidden SSMT antara aset utama dan BTCUSDT secara fail-open."""
 
-    if asset_mtf_raw is None and asset_ltf_raw is None:
+    if asset_htf_raw is None and asset_mtf_raw is None and asset_ltf_raw is None:
         return ""
 
     results: list[SSMTResult] = []
     checked = False
+
+    if asset_htf_raw is not None and btc_htf_raw is not None:
+        htf_cycle = _ssmt_cycle_for_interval(btc_config.htf_interval)
+        if htf_cycle is not None:
+            try:
+                checked = True
+                results.extend(
+                    detect_sequential_smt(
+                        asset_htf_raw,
+                        btc_htf_raw,
+                        timeframe=btc_config.htf_interval,
+                        cycle=htf_cycle,
+                        benchmark_label="BTC",
+                    )
+                )
+                results.extend(
+                    detect_advanced_smt_cracks(
+                        asset_htf_raw,
+                        btc_htf_raw,
+                        timeframe=btc_config.htf_interval,
+                        benchmark_label="BTC",
+                    )
+                )
+            except (Exception, AssertionError):
+                pass
 
     if asset_mtf_raw is not None:
         mtf_cycle = _ssmt_cycle_for_interval(btc_config.mtf_interval)
@@ -750,6 +777,7 @@ def _build_btc_benchmark_from_fetcher(
     btc_fetcher: Any,
     *,
     source_label: str,
+    asset_htf_raw: Sequence[Candle] | None = None,
     asset_mtf_raw: Sequence[Candle] | None = None,
     asset_ltf_raw: Sequence[Candle] | None = None,
 ) -> str:
@@ -788,7 +816,9 @@ def _build_btc_benchmark_from_fetcher(
     ssmt_summary = _compute_ssmt_summary(
         btc_config,
         btc_fetcher,
+        btc_htf_raw=htf_raw,
         btc_mtf_raw=mtf_raw,
+        asset_htf_raw=asset_htf_raw,
         asset_mtf_raw=asset_mtf_raw,
         asset_ltf_raw=asset_ltf_raw,
     )
@@ -815,6 +845,7 @@ def fetch_btc_benchmark_context(
     active_fetcher: Any = None,
     session: requests.Session | None = None,
     offline_mode: bool = False,
+    asset_htf_raw: Sequence[Candle] | None = None,
     asset_mtf_raw: Sequence[Candle] | None = None,
     asset_ltf_raw: Sequence[Candle] | None = None,
 ) -> str:
@@ -889,6 +920,7 @@ def fetch_btc_benchmark_context(
                 binance_cfg,
                 binance_fetcher,
                 source_label=cfg.provider_label(cfg.PROVIDER_BINANCE),
+                asset_htf_raw=asset_htf_raw,
                 asset_mtf_raw=asset_mtf_raw,
                 asset_ltf_raw=asset_ltf_raw,
             )
@@ -912,6 +944,7 @@ def fetch_btc_benchmark_context(
             btc_config,
             fallback_fetcher,
             source_label=cfg.provider_label(config.provider),
+            asset_htf_raw=asset_htf_raw,
             asset_mtf_raw=asset_mtf_raw,
             asset_ltf_raw=asset_ltf_raw,
         )
@@ -999,6 +1032,7 @@ def fetch_smt_correlation_context(
     config: cfg.Config,
     *,
     active_fetcher: Any = None,
+    asset_htf_raw: Sequence[Candle] | None = None,
     asset_mtf_raw: Sequence[Candle] | None = None,
     asset_ltf_raw: Sequence[Candle] | None = None,
     smt_pair: str | None = None,
@@ -1044,7 +1078,7 @@ def fetch_smt_correlation_context(
     if not peers:
         return ""
 
-    # Pilih maksimal 2 timeframe sync (MTF / LTF) yang cocok dengan siklus QT
+    # Pilih timeframe sync (LTF / MTF / HTF) yang cocok dengan siklus QT (termasuk 4H Monthly SSMT)
     sync_tasks: list[
         tuple[str, Literal["90m", "Daily", "Weekly", "Monthly"], Sequence[Candle], int]
     ] = []
@@ -1052,6 +1086,7 @@ def fetch_smt_correlation_context(
     for interval, raw_series, fetch_limit in (
         (config.ltf_interval, asset_ltf_raw, config.ltf_fetch_limit),
         (config.mtf_interval, asset_mtf_raw, config.mtf_fetch_limit),
+        (config.htf_interval, asset_htf_raw, config.htf_fetch_limit),
     ):
         if raw_series is None or interval in seen_intervals:
             continue

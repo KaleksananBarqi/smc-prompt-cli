@@ -769,6 +769,9 @@ def test_p1_sync_qt_ssmt_to_validate_review_and_offline_smt_csv(tmp_path: Path) 
         review_candles=50,
     )
     assert "**Konteks Waktu QT" in res_rev.prompt
+    assert "Yearly Q" in res_rev.prompt
+    assert "Quarterly Q" in res_rev.prompt
+    assert "Monthly Q" in res_rev.prompt
 
 
 def test_p2_advanced_smt_cracks_psp_pg_pc_smt_fill_and_smt_mss() -> None:

@@ -40,7 +40,7 @@ Perubahan arah struktur pasar awal (*Change of Character / CHoCH*) yang terkonfi
 _Avoid_: Trend Reversal, Early BOS.
 
 ### Killzone
-Jendela waktu sesi perdagangan institusional berbasis UTC tempat manipulasi likuiditas (*judas swing*) dan ekspansi harga paling sering terjadi, dipetakan secara deterministik menjadi: *Asia Session* (`00:00–06:59 UTC`), *London Open Killzone* (`07:00–09:59 UTC`), *London Session / Pre-NY* (`10:00–11:59 UTC`), *New York Open Killzone* (`12:00–14:59 UTC`), *London Close / NY Afternoon* (`15:00–19:59 UTC`), dan *Late NY / Off-Session* (`20:00–23:59 UTC`).
+Jendela waktu sesi perdagangan institusional berbasis waktu `America/New_York` (otomatis *DST-aware* `EST`/`EDT`) tempat manipulasi likuiditas (*judas swing*) dan ekspansi harga paling sering terjadi, dipetakan secara deterministik menjadi: *Asia Session* (`19:00–02:00 NY`), *London Open Killzone* (`02:00–05:00 NY`), *London Session / Pre-NY* (`05:00–07:00 NY`), *New York Open Killzone* (`07:00–10:00 NY`), *London Close Killzone* (`10:00–12:00 NY`), *NY Afternoon* (`12:00–16:00 NY`), dan *Off-Session / Rollover* (`16:00–19:00 NY`).
 _Avoid_: Trading Hours, Market Open, Timezone Window.
 
 ### SMT Divergence

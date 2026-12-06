@@ -256,6 +256,7 @@ def _enrich_crypto_context(
     fetcher: Any,
     *,
     offline_mode: bool,
+    asset_htf_raw: Sequence[Candle] | None = None,
     asset_mtf_raw: Sequence[Candle] | None = None,
     asset_ltf_raw: Sequence[Candle] | None = None,
     smt_pair: str | None = None,
@@ -286,6 +287,7 @@ def _enrich_crypto_context(
                 config,
                 active_fetcher=fetcher,
                 offline_mode=offline_mode,
+                asset_htf_raw=asset_htf_raw if pass_asset_candles else None,
                 asset_mtf_raw=asset_mtf_raw if pass_asset_candles else None,
                 asset_ltf_raw=asset_ltf_raw if pass_asset_candles else None,
             )
@@ -336,6 +338,7 @@ def _resolve_smt_context_line(
     smt_triad: bool,
     no_smt: bool,
     mt5_symbol_suffix: str | None,
+    asset_htf_raw: Sequence[Candle] | None = None,
     asset_mtf_raw: Sequence[Candle] | None = None,
     asset_ltf_raw: Sequence[Candle] | None = None,
     offline_sync_interval: str | None = None,
@@ -361,6 +364,7 @@ def _resolve_smt_context_line(
         return fetch_smt_correlation_context(
             resolved_config,
             active_fetcher=selected_fetcher,
+            asset_htf_raw=asset_htf_raw,
             asset_mtf_raw=asset_mtf_raw,
             asset_ltf_raw=asset_ltf_raw,
             smt_pair=smt_pair,
@@ -645,8 +649,10 @@ def acquire_market_snapshot(
                 qt_ctx = None
                 qt_block = ""
 
+        # Selaraskan ltf_interval dengan single_interval agar SSMT & Cracks membandingkan timeframe identik
+        single_tf_config = replace(resolved_config, ltf_interval=single_interval)
         deriv_line, btc_line = _enrich_crypto_context(
-            resolved_config,
+            single_tf_config,
             selected_fetcher,
             offline_mode=offline_mode,
             asset_ltf_raw=closed_candles,
@@ -654,7 +660,7 @@ def acquire_market_snapshot(
             no_smt=no_smt,
         )
         smt_line = _resolve_smt_context_line(
-            resolved_config,
+            single_tf_config,
             selected_fetcher=selected_fetcher,
             offline_mode=offline_mode,
             smt_csv=smt_csv,
@@ -706,18 +712,19 @@ def acquire_market_snapshot(
         resolved_config,
         selected_fetcher,
         offline_mode=offline_mode,
+        asset_htf_raw=htf_raw,
         asset_mtf_raw=mtf_raw,
         asset_ltf_raw=ltf_raw,
         smt_pair=smt_pair,
         no_smt=no_smt,
     )
 
-    sync_iv = (
-        resolved_config.ltf_interval
-        if _ssmt_cycle_for_interval(resolved_config.ltf_interval) is not None
-        else resolved_config.mtf_interval
-    )
-    sync_asset = ltf_raw if sync_iv == resolved_config.ltf_interval else mtf_raw
+    if _ssmt_cycle_for_interval(resolved_config.ltf_interval) is not None:
+        sync_iv, sync_asset = resolved_config.ltf_interval, ltf_raw
+    elif _ssmt_cycle_for_interval(resolved_config.mtf_interval) is not None:
+        sync_iv, sync_asset = resolved_config.mtf_interval, mtf_raw
+    else:
+        sync_iv, sync_asset = resolved_config.htf_interval, htf_raw
     smt_line = _resolve_smt_context_line(
         resolved_config,
         selected_fetcher=selected_fetcher,
@@ -728,6 +735,7 @@ def acquire_market_snapshot(
         smt_triad=smt_triad,
         no_smt=no_smt,
         mt5_symbol_suffix=mt5_symbol_suffix,
+        asset_htf_raw=htf_raw,
         asset_mtf_raw=mtf_raw,
         asset_ltf_raw=ltf_raw,
         offline_sync_interval=sync_iv,

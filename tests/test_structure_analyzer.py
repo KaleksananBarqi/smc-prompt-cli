@@ -792,4 +792,22 @@ def test_p1_bpr_ote_sd_cisd_mss_and_opening_gaps() -> None:
     assert len(vis) == 1 and vis[0].kind == "VI_BULL"
     assert vis[0].lower == Decimal("105.5") and vis[0].upper == Decimal("107")
 
+    # 5) NDOG hanya valid pada rollover 17:00->18:00 NY, bukan jeda maintenance jam lain
+    tue_17_ny = datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc)   # Selasa 17:00 EST
+    tue_18_ny = datetime(2026, 12, 8, 23, 0, tzinfo=timezone.utc)   # Selasa 18:00 EST
+    ndog_candles = [
+        Candle(tue_17_ny - timedelta(hours=1), Decimal("100"), Decimal("102"), Decimal("99"), Decimal("101"), Decimal("10"), tue_17_ny, True),
+        Candle(tue_18_ny, Decimal("103"), Decimal("105"), Decimal("102.5"), Decimal("104"), Decimal("10"), tue_18_ny + timedelta(hours=1), True),
+    ]
+    ndog_res = detect_opening_gaps(ndog_candles)
+    assert len(ndog_res) == 1 and ndog_res[0].kind == "NDOG"
+
+    halt_close = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # Selasa 10:00 EST
+    halt_open = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)   # Selasa 11:00 EST
+    halt_candles = [
+        Candle(halt_close - timedelta(hours=1), Decimal("100"), Decimal("102"), Decimal("99"), Decimal("101"), Decimal("10"), halt_close, True),
+        Candle(halt_open, Decimal("104"), Decimal("105"), Decimal("103"), Decimal("104.5"), Decimal("10"), halt_open + timedelta(hours=1), True),
+    ]
+    assert detect_opening_gaps(halt_candles) == []
+
 

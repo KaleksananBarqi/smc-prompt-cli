@@ -295,3 +295,40 @@ def test_acquire_market_snapshot_syncs_qt_and_smt_to_review_and_offline_smt_csv(
     )
     assert "**Konteks Waktu QT" in snap.qt_context_block
     assert "Korelasi SSMT (vs ETHUSDT · Offline CSV)" in snap.smt_context_line
+
+
+def test_acquire_market_snapshot_single_tf_aligns_ltf_interval_for_ssmt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Memastikan mode validate_setup menyelaraskan ltf_interval ke single_interval saat panggil SSMT."""
+    config = cfg.build_config(
+        "BTCUSDT",
+        provider=cfg.PROVIDER_BINANCE,
+        htf_interval="1d",
+        mtf_interval="1h",
+        ltf_interval="15m",
+    )
+    csv_closed = load_csv_series(str(LTF_CSV), interval="1h").candles[:30]
+    seen_ltf_intervals: list[str] = []
+
+    def _spy_smt(resolved_cfg: cfg.Config, **kwargs):
+        seen_ltf_intervals.append(resolved_cfg.ltf_interval)
+        return "- **Korelasi SSMT (vs ETHUSDT · Binance):** Selaras"
+
+    monkeypatch.setattr(
+        "smc_prompt.market_acquisition.fetch_smt_correlation_context",
+        _spy_smt,
+    )
+
+    snap = acquire_market_snapshot(
+        config,
+        mode="validate_setup",
+        single_interval="5m",
+        single_candles=30,
+        source_factory=lambda p, c, **kw: _FakeAdapterSource(
+            c, single_candles=list(csv_closed)
+        ),
+    )
+    assert seen_ltf_intervals == ["5m"]
+    assert snap.active_config.ltf_interval == "15m"
+    assert "Korelasi SSMT" in snap.smt_context_line

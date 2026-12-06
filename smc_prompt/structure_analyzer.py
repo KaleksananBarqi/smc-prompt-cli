@@ -889,7 +889,6 @@ def detect_opening_gaps(candles: Sequence[Candle]) -> list[OpeningGap]:
     if len(candles) < 2:
         return gaps
 
-    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
     for i in range(1, len(candles)):
         prev = candles[i - 1]
         curr = candles[i]
@@ -899,22 +898,19 @@ def detect_opening_gaps(candles: Sequence[Candle]) -> list[OpeningGap]:
         if gap_delta < timedelta(minutes=30):
             continue
 
-        prev_ny = (
-            prev.close_time.replace(tzinfo=timezone.utc)
-            if prev.close_time.tzinfo is None
-            else prev.close_time.astimezone(timezone.utc)
-        ).astimezone(ny_tz)
-        curr_ny = (
-            curr.open_time.replace(tzinfo=timezone.utc)
-            if curr.open_time.tzinfo is None
-            else curr.open_time.astimezone(timezone.utc)
-        ).astimezone(ny_tz)
+        prev_ny = cfg._to_ny_datetime(prev.close_time)
+        curr_ny = cfg._to_ny_datetime(curr.open_time)
 
         if gap_delta >= timedelta(hours=24) or (
             prev_ny.weekday() == 4 and curr_ny.weekday() in (6, 0)
         ):
-            kind = "NWOG"
+            kind: OpeningGapKind = "NWOG"
         else:
+            # NDOG sah hanya pada jeda rollover harian NY (close ~17:00 NY -> open ~18:00 NY)
+            prev_minutes = prev_ny.hour * 60 + prev_ny.minute
+            curr_minutes = curr_ny.hour * 60 + curr_ny.minute
+            if not (1005 <= prev_minutes <= 1035 and 1050 <= curr_minutes <= 1095):
+                continue
             kind = "NDOG"
 
         lo = min(prev.close, curr.open)

@@ -1370,8 +1370,9 @@ def format_qt_context_block(
     )
     line_time = (
         f"- **Konteks Waktu QT ({snap.ny_tz_abbr}):** "
-        f"Yearly {snap.yearly_quarter} | Monthly {snap.monthly_quarter} | "
-        f"Weekly {snap.weekly_quarter} | Daily {snap.daily_quarter} ({snap.daily_session}) | "
+        f"Yearly {snap.yearly_quarter} | Quarterly {snap.quarterly_quarter} | "
+        f"Monthly {snap.monthly_quarter} | Weekly {snap.weekly_quarter} | "
+        f"Daily {snap.daily_quarter} ({snap.daily_session}) | "
         f"90m {snap.cycle_90m_quarter} ({snap.cycle_90m_window_ny} NY) | "
         f"Micro {snap.micro_quarter}{macro_part}{sb_part}"
     )
