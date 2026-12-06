@@ -211,3 +211,30 @@ def test_bitunix_with_now(base_config: cfg.Config) -> None:
     new_source = source.with_now(now_point)
 
     assert new_source.fetch_server_time() == now_point
+
+
+def test_bitunix_fetch_derivatives_info_extracts_mark_and_optional_index(
+    base_config: cfg.Config,
+) -> None:
+    session = MagicMock(spec=requests.Session)
+    response = MagicMock(spec=requests.Response)
+    response.status_code = 200
+    response.json.return_value = {
+        "code": 0,
+        "data": [
+            {
+                "symbol": "BTCUSDT",
+                "fundingRate": "0.0002",
+                "openInterest": "310000",
+                "markPrice": "90018.0",
+                "lastPrice": "90010.0",
+            }
+        ],
+    }
+    session.get.return_value = response
+
+    info = BitunixSource(base_config, session=session).fetch_derivatives_info()
+    assert info["funding_rate"] == "0.0002"
+    assert info["open_interest"] == "310000"
+    assert info["mark_price"] == "90018.0"
+    assert info["index_price"] is None

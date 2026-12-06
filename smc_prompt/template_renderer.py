@@ -326,6 +326,7 @@ def _render_fvg_table(
     current_price: Decimal | None = None,
     atr: Decimal | None = None,
     max_atr_mult: Decimal | None = None,
+    timeframe: str | None = None,
 ) -> str:
     """Render the newest mechanical FVGs (oldest -> newest within the window).
 
@@ -374,6 +375,10 @@ def _render_fvg_table(
                 status = f"inverted_bull{age_suffix}"
         else:
             status = "filled" if fvg.filled else "unfilled"
+        if timeframe in ("1m", "3m", "5m", "15m", "30m"):
+            session_tags = cfg.format_fvg_session_tags(fvg.birth_time)
+            if session_tags:
+                status = f"{status}{session_tags}"
         ce_val = (
             fvg.ce
             if fvg.ce is not None
@@ -394,9 +399,19 @@ def _render_fvg_table(
     return "\n".join(rows)
 
 
-def _is_relevant_ob(ob: OrderBlock, total_candles: int | None = None) -> bool:
-    """Filter Order Block: hanya kembalikan OB yang masih aktif (unmitigated atau tapped)."""
-    return ob.status in ("unmitigated", "tapped")
+def _is_relevant_ob(
+    ob: OrderBlock, total_candles: int | None = None, *, htf: bool = False
+) -> bool:
+    """Filter Order Block: kembalikan OB aktif (unmitigated/tapped) atau Breaker/Mitigation Block segar."""
+
+    if ob.status in ("unmitigated", "tapped"):
+        return True
+    if (ob.is_breaker or ob.is_mitigation) and not ob.breaker_mitigated:
+        if total_candles is None or ob.invalidated_index is None:
+            return True
+        max_age = 5 if htf else 8
+        return (total_candles - 1 - ob.invalidated_index) <= max_age
+    return False
 
 
 def _render_ob_table(
@@ -410,12 +425,12 @@ def _render_ob_table(
     atr: Decimal | None = None,
     max_atr_mult: Decimal | None = None,
 ) -> str:
-    """Render active / recently-mitigated Order Blocks (oldest -> newest)."""
+    """Render active Order Blocks & fresh Breaker/Mitigation Blocks (oldest -> newest)."""
 
     relevant = [
         ob
         for ob in obs
-        if _is_relevant_ob(ob, total_candles)
+        if _is_relevant_ob(ob, total_candles, htf=htf)
         and _is_within_poi_distance(
             ob.lower, ob.upper, current_price, atr, max_atr_mult
         )
@@ -432,9 +447,21 @@ def _render_ob_table(
             if htf
             else cfg.fmt_ltf_datetime(ob.birth_time)
         )
-        type_token = (
-            "BULL_OB" if ob.direction is FVGDirection.BULLISH else "BEAR_OB"
-        )
+        if ob.is_breaker or ob.is_mitigation:
+            suffix = "BREAKER" if ob.is_breaker else "MITIGATION"
+            prefix = "BEAR" if ob.direction is FVGDirection.BULLISH else "BULL"
+            type_token = f"{prefix}_{suffix}"
+            tag_name = "breaker" if ob.is_breaker else "mitigation"
+            if total_candles is not None and ob.invalidated_index is not None:
+                age = max(0, total_candles - 1 - ob.invalidated_index)
+                status_token = f"{tag_name}({age}c)"
+            else:
+                status_token = tag_name
+        else:
+            type_token = (
+                "BULL_OB" if ob.direction is FVGDirection.BULLISH else "BEAR_OB"
+            )
+            status_token = ob.status
         rows.append(
             ",".join(
                 [
@@ -443,11 +470,52 @@ def _render_ob_table(
                     fmt(ob.lower),
                     fmt(ob.upper),
                     fmt(ob.mt),
-                    ob.status,
+                    status_token,
                 ]
             )
         )
     return "\n".join(rows)
+
+
+def _format_extra_structure_signals(
+    analysis: TimeframeAnalysis,
+    *,
+    price_format: cfg.PriceFormat | None = None,
+) -> str:
+    """Ringkas fakta MSS, CISD, BPR, Rejection Block, dan NDOG/NWOG/VI aktif dalam 1 baris."""
+
+    fmt = (price_format or cfg.PriceFormat()).fmt
+    parts: list[str] = []
+    if analysis.mss_signal:
+        parts.append(f"MSS: {analysis.mss_signal.summary}")
+    if analysis.cisd_signal:
+        parts.append(f"CISD: {analysis.cisd_signal.summary}")
+
+    active_bprs = [b for b in analysis.bprs if not b.filled]
+    if active_bprs:
+        latest_bpr = active_bprs[-1]
+        parts.append(
+            f"BPR: {fmt(latest_bpr.lower)}–{fmt(latest_bpr.upper)} (ce {fmt(latest_bpr.ce)})"
+        )
+
+    if analysis.rejection_blocks:
+        latest_rb = analysis.rejection_blocks[-1]
+        rb_lbl = "BULL_RB" if latest_rb.direction is FVGDirection.BULLISH else "BEAR_RB"
+        parts.append(f"Rejection: {rb_lbl} {fmt(latest_rb.lower)}–{fmt(latest_rb.upper)}")
+
+    active_gaps = [g for g in analysis.opening_gaps if not g.filled][-2:]
+    if active_gaps:
+        g_strs = [f"{g.kind} {fmt(g.lower)}–{fmt(g.upper)}" for g in active_gaps]
+        parts.append("Opening Gap: " + ", ".join(g_strs))
+
+    active_vis = [v for v in analysis.volume_imbalances if not v.filled][-2:]
+    if active_vis:
+        v_strs = [f"{v.kind} {fmt(v.lower)}–{fmt(v.upper)}" for v in active_vis]
+        parts.append("Vol Imbalance: " + ", ".join(v_strs))
+
+    if not parts:
+        return ""
+    return "- Sinyal Struktur & Imbalance: " + " | ".join(parts)
 
 
 def _atr_normalized_distance(
@@ -597,6 +665,7 @@ def _render_timeframe_tables(
         current_price=filter_price,
         atr=analysis.atr,
         max_atr_mult=filter_mult,
+        timeframe=analysis.timeframe,
     )
     ob_table = _render_ob_table(
         analysis.order_blocks,
@@ -609,6 +678,31 @@ def _render_timeframe_tables(
         max_atr_mult=filter_mult,
     )
     return swings_table, eq_highs, eq_lows, fvg_table, ob_table
+
+
+def _build_dealing_range_block(
+    current_price: Decimal,
+    analysis: TimeframeAnalysis,
+    *,
+    price_format: cfg.PriceFormat,
+) -> str:
+    """Rakit blok Dealing Range, OTE/SD, dan sinyal struktur tambahan tanpa duplikasi."""
+
+    facts = analysis.reference_facts
+    dealing_range = (
+        facts.dealing_range_summary
+        if facts is not None and facts.dealing_range_summary
+        else _resolve_dealing_range(current_price, analysis, price_format=price_format)
+    )
+    dr_lines = [dealing_range]
+    if facts is not None and facts.ote_sd_summary:
+        dr_lines.append(facts.ote_sd_summary)
+    extra_signals = _format_extra_structure_signals(
+        analysis, price_format=price_format
+    )
+    if extra_signals:
+        dr_lines.append(extra_signals)
+    return "\n".join(dr_lines)
 
 
 def _build_timeframe_payload(
@@ -650,10 +744,8 @@ def _build_timeframe_payload(
         if facts is not None
         else ""
     )
-    dealing_range = (
-        facts.dealing_range_summary
-        if facts is not None and facts.dealing_range_summary
-        else _resolve_dealing_range(current_price, analysis, price_format=price_format)
+    dealing_range_block = _build_dealing_range_block(
+        current_price, analysis, price_format=price_format
     )
 
     return {
@@ -661,7 +753,7 @@ def _build_timeframe_payload(
         f"{prefix}_REGIME": analysis.market_regime.value,
         f"{prefix}_REF_HIGH_SUMMARY": ref_high,
         f"{prefix}_REF_LOW_SUMMARY": ref_low,
-        f"{prefix}_DEALING_RANGE": dealing_range,
+        f"{prefix}_DEALING_RANGE": dealing_range_block,
         f"{prefix}_RANGE_BOX": format_range_box_summary(
             analysis.range_box,
             price_format=price_format,
@@ -695,7 +787,7 @@ def render_structure_context_block(
     is_daily = not cfg.is_intraday_interval(timeframe)
     interval_lbl = cfg.interval_label(timeframe)
 
-    dealing_range = _resolve_dealing_range(
+    dealing_range_block = _build_dealing_range_block(
         current_price, analysis, price_format=config.price_format
     )
 
@@ -711,7 +803,7 @@ def render_structure_context_block(
         f"### Konteks Struktur Pasar ({interval_lbl})",
         f"- Klasifikasi Struktur (Mekanis): {analysis.structure_class.value}",
         f"- Regime Pasar (Mekanis): {analysis.market_regime.value}",
-        dealing_range,
+        dealing_range_block,
         format_range_box_summary(
             analysis.range_box,
             price_format=config.price_format,

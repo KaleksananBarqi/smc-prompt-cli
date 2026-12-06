@@ -147,7 +147,45 @@ Sinyal sapuan likuiditas segar (`wick_sweep` atau `reclaim_sweep` dalam `<= 3` c
 _Avoid_: Any Wick Rejection, Blind Fade.
 
 ### Sequential SMT (SSMT)
-Divergensi *Smart Money Technique* antara dua aset berkorelasi positif (baik altcoin terhadap `BTCUSDT` maupun pasangan non-altcoin seperti `XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, `BTCUSDT↔ETHUSDT`, dan indeks mayor) yang diukur secara eksplisit antar dua kuartal *Quarterly Theory* berurutan (`90m` pada `5m`, `Daily` 6-jam pada `15m`, atau `Weekly` Senin–Jumat pada `1h`/`4h`), terdiri atas **Normal SSMT** (satu aset menyapu *high/low* kuartal sebelumnya, pasangan gagal) dan **Hidden SSMT** (keduanya menyapu *wick*, tetapi hanya satu yang menutup *body candle* melampaui *highest/lowest close* kuartal sebelumnya).
+Divergensi *Smart Money Technique* antara dua aset berkorelasi positif maupun invers (mis. altcoin terhadap `BTCUSDT`, pasangan non-altcoin `XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, atau `EURUSD↔DXY` invers) yang diukur secara eksplisit antar dua kuartal *Quarterly Theory* berurutan (`90m` pada `5m`, `Daily` 6-jam pada `15m`, `Weekly` pada `1h`, atau `Monthly` pada `4h`), terdiri atas **Normal SSMT** (satu aset menyapu *high/low* kuartal sebelumnya, pasangan gagal) dan **Hidden SSMT** (keduanya menyapu *wick*, tetapi hanya satu yang menutup *body candle* melampaui *highest/lowest close* kuartal sebelumnya).
 _Avoid_: Random Divergence, Non-Time-Aligned SMT.
+
+### Breaker Block
+Order Block yang gagal menahan harga setelah membentuk ekstensi atau *liquidity sweep*, lalu ditembus penuh oleh penutupan *body candle* sehingga berbalik fungsi menjadi zona *retest* (`BULL_BREAKER` atau `BEAR_BREAKER`).
+_Avoid_: Failed OB, Flipped Support/Resistance.
+
+### Balanced Price Range (BPR)
+Zona irisan harga (*overlap*) antara *Bullish FVG* dan *Bearish FVG* berlawanan arah yang terbentuk berdekatan secara kronologis dan berfungsi sebagai magnet atau zona keseimbangan reaksi tinggi.
+_Avoid_: Double FVG, Crossed Gap.
+
+### Optimal Trade Entry (OTE)
+Zona *retracement* Fibonacci `0.618–0.786` (dengan titik manis `0.705`) di dalam *Dealing Range* aktif yang digunakan untuk menyaring titik masuk di *Deep Discount* (Long) atau *Deep Premium* (Short).
+_Avoid_: Golden Pocket Only, Deep Pullback Zone.
+
+### Change in State of Delivery (CISD)
+Konfirmasi perubahan aliran pengiriman harga paling awal ketika *body candle* menutup melampaui harga *Open* dari rangkaian candle searah terakhir sebelum terjadinya *liquidity sweep*.
+_Avoid_: Early Candle Flip, Momentum Candle.
+
+### Silver Bullet Window
+Tiga jendela waktu eksklusif berdurasi 60 menit berbasis waktu New York (`03:00–04:00` London, `10:00–11:00` NY AM, `14:00–15:00` NY PM) di mana pembentukan *Fair Value Gap* pasca-*sweep* ditandai dengan `[SB-LDN]`, `[SB-AM]`, atau `[SB-PM]`.
+_Avoid_: Hourly FVG Window, NY Breakout Hour.
+
+### New Day / Week Opening Gap (NDOG / NWOG)
+Celah harga antara penutupan sesi sebelumnya dan pembukaan sesi berikutnya pada rollover harian (`NDOG`) atau akhir pekan (`NWOG`), beserta titik tengah `CE (50%)` yang bertindak sebagai acuan magnet likuiditas dan ketidakseimbangan.
+_Avoid_: Rollover Slippage, Weekend Jump.
+
+### Precision Swing Point (PSP)
+Salah satu dari *Cracks in Correlation* pada *Quarterly Theory* berupa pola swing 3-candle selaras waktu antar-aset Triad dengan arah penutupan candle puncak/dasar yang saling berlawanan arah.
+_Avoid_: Swing Mismatch, Candle Divergence.
+
+### FVG Killzone Tagging
+Penanda waktu sesi New York DST-aware pada baris *Fair Value Gap* intraday (`1m`–`30m`): `[KZ-LDN]` (`02:00–05:00 NY`), `[KZ-NYO]` (`07:00–10:00 NY`), dan `[KZ-LC]` (`10:00–12:00 NY`), yang dapat berkombinasi dengan tag *Silver Bullet Window* (`[SB-LDN]`, `[SB-AM]`, `[SB-PM]`).
+_Avoid_: Static UTC FVG Tag, Unfiltered Session Gap.
+
+### QT JSON Bridge (`smc_qt_state.v1`)
+Kontrak pertukaran state *Quarterly Theory* dua arah berformat JSON tervalidasi antara [QuarterlyTheory.pine](integrations/pinescript/QuarterlyTheory.pine) (`--qt-json`) dan CLI (`--export-qt-json`) untuk menambal *True Opens* / *Asia Q1 Range* yang kosong serta mengaudit paritas siklus antar-platform secara offline.
+_Avoid_: Live Pine Polling, Unvalidated Indicator Dump.
+
+
 
 

@@ -8,10 +8,11 @@ module.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Sequence
+from zoneinfo import ZoneInfo
 
 from .errors import ConfigError
 
@@ -813,21 +814,99 @@ def fmt_generated_at(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def fmt_session_killzone(moment: datetime) -> str:
-    """Petakan jam UTC dari ``moment`` secara deterministik ke jendela sesi Killzone ICT."""
+def _fmt_utc_window_from_ny(
+    moment_ny: datetime,
+    start_hour_ny: int,
+    end_hour_ny: int,
+) -> str:
+    """Konversi rentang jam NY pada tanggal efektif ``moment_ny`` menjadi rentang ``HH:00-HH:00 UTC``."""
 
-    hour = moment.astimezone(timezone.utc).hour
-    if hour < 7:
-        return "Asia Session (00:00-07:00 UTC)"
-    if hour < 10:
-        return "London Open Killzone (07:00-10:00 UTC)"
-    if hour < 12:
-        return "London Session / Pre-NY (10:00-12:00 UTC)"
-    if hour < 15:
-        return "New York Open Killzone (12:00-15:00 UTC)"
-    if hour < 20:
-        return "London Close / NY Afternoon (15:00-20:00 UTC)"
-    return "Late NY / Off-Session (20:00-00:00 UTC)"
+    ny_tz = ZoneInfo(NY_TZ_NAME)
+    base_date = moment_ny.date()
+    start_ny = datetime.combine(base_date, datetime.min.time(), tzinfo=ny_tz).replace(
+        hour=start_hour_ny
+    )
+    end_day = base_date if end_hour_ny > start_hour_ny else base_date + timedelta(days=1)
+    end_ny = datetime.combine(end_day, datetime.min.time(), tzinfo=ny_tz).replace(
+        hour=end_hour_ny % 24
+    )
+    s_utc = start_ny.astimezone(timezone.utc)
+    e_utc = end_ny.astimezone(timezone.utc)
+    return f"{s_utc:%H:%M}-{e_utc:%H:%M} UTC"
+
+
+def _to_ny_datetime(moment: datetime) -> datetime:
+    """Konversi datetime ke zona waktu New York (DST-aware)."""
+
+    utc_dt = (
+        moment.replace(tzinfo=timezone.utc)
+        if moment.tzinfo is None
+        else moment.astimezone(timezone.utc)
+    )
+    return utc_dt.astimezone(ZoneInfo(NY_TZ_NAME))
+
+
+def qt_silver_bullet_tag(moment: datetime) -> str | None:
+    """Kembalikan tag jendela ICT Silver Bullet (``SB-LDN``, ``SB-AM``, ``SB-PM``) berbasis waktu NY."""
+
+    ny_dt = _to_ny_datetime(moment)
+    if ny_dt.hour == 3:
+        return "SB-LDN"
+    if ny_dt.hour == 10:
+        return "SB-AM"
+    if ny_dt.hour == 14:
+        return "SB-PM"
+    return None
+
+
+def qt_killzone_tag(moment: datetime) -> str | None:
+    """Kembalikan tag Killzone ICT aktif (``KZ-LDN``, ``KZ-NYO``, ``KZ-LC``) berbasis waktu NY DST-aware."""
+
+    ny_dt = _to_ny_datetime(moment)
+    h = ny_dt.hour
+    if 2 <= h < 5:
+        return "KZ-LDN"
+    if 7 <= h < 10:
+        return "KZ-NYO"
+    if 10 <= h < 12:
+        return "KZ-LC"
+    return None
+
+
+def format_fvg_session_tags(moment: datetime) -> str:
+    """Rakit gabungan tag Killzone dan Silver Bullet untuk FVG intraday (kosong bila di luar sesi aktif)."""
+
+    tags = [t for t in (qt_killzone_tag(moment), qt_silver_bullet_tag(moment)) if t]
+    return "".join(f"[{tag}]" for tag in tags)
+
+
+def fmt_session_killzone(moment: datetime) -> str:
+    """Petakan waktu ``moment`` secara DST-aware (America/New_York) ke jendela Killzone ICT."""
+
+    ny_dt = _to_ny_datetime(moment)
+    ny_abbr = ny_dt.tzname() or "EST"
+    h = ny_dt.hour
+
+    if h >= 18:
+        utc_win = _fmt_utc_window_from_ny(ny_dt, 18, 0)
+        return f"Asia Session (18:00-00:00 {ny_abbr} / {utc_win})"
+    if h < 2:
+        utc_win = _fmt_utc_window_from_ny(ny_dt, 0, 2)
+        return f"Asia-London Transition (00:00-02:00 {ny_abbr} / {utc_win})"
+    if h < 5:
+        utc_win = _fmt_utc_window_from_ny(ny_dt, 2, 5)
+        return f"London Open Killzone (02:00-05:00 {ny_abbr} / {utc_win})"
+    if h < 7:
+        utc_win = _fmt_utc_window_from_ny(ny_dt, 5, 7)
+        return f"London Lunch / Pre-NY (05:00-07:00 {ny_abbr} / {utc_win})"
+    if h < 10:
+        utc_win = _fmt_utc_window_from_ny(ny_dt, 7, 10)
+        return f"New York Open Killzone (07:00-10:00 {ny_abbr} / {utc_win})"
+    if h < 12:
+        utc_win = _fmt_utc_window_from_ny(ny_dt, 10, 12)
+        return f"NY AM Late / London Close (10:00-12:00 {ny_abbr} / {utc_win})"
+    utc_win = _fmt_utc_window_from_ny(ny_dt, 12, 18)
+    return f"NY Afternoon / Off-Session (12:00-18:00 {ny_abbr} / {utc_win})"
 
 
 

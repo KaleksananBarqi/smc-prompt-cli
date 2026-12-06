@@ -11,6 +11,7 @@ import enum
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 
 class SwingType(str, enum.Enum):
@@ -206,6 +207,86 @@ class OrderBlock:
     index: int = 0
     status: str = "unmitigated"
     invalidated_index: int | None = None
+    is_breaker: bool = False
+    is_mitigation: bool = False
+    breaker_mitigated: bool = False
+
+
+@dataclass(frozen=True)
+class BPRZone:
+    """Balanced Price Range (BPR): irisan antara Bullish FVG dan Bearish FVG berlawanan."""
+
+    lower: Decimal
+    upper: Decimal
+    ce: Decimal
+    birth_time: datetime
+    index: int = 0
+    filled: bool = False
+
+
+OpeningGapKind = Literal["NDOG", "NWOG", "VI_BULL", "VI_BEAR"]
+
+
+@dataclass(frozen=True)
+class OpeningGap:
+    """Celah pembukaan atau ketidakseimbangan volume mekanis (NDOG, NWOG, Volume Imbalance)."""
+
+    kind: OpeningGapKind
+    lower: Decimal
+    upper: Decimal
+    ce: Decimal
+    birth_time: datetime
+    index: int = 0
+    filled: bool = False
+
+
+@dataclass(frozen=True)
+class RejectionBlock:
+    """Zona wick panjang pada swing ekstrem aktif yang menolak likuiditas."""
+
+    direction: FVGDirection
+    lower: Decimal
+    upper: Decimal
+    birth_time: datetime
+    index: int = 0
+
+
+@dataclass(frozen=True)
+class StructureSignal:
+    """Sinyal konfirmasi struktur mekanis terstruktur (CISD atau MSS/CHoCH)."""
+
+    kind: Literal["CISD", "MSS"]
+    direction: FVGDirection
+    level: Decimal
+    age: int
+    summary: str
+    with_fvg: bool = False
+
+
+@dataclass(frozen=True)
+class OteLevels:
+    """Level Optimal Trade Entry Fibonacci (0.618, 0.705, 0.786) sisi Discount & Premium."""
+
+    discount_618: Decimal
+    discount_705: Decimal
+    discount_786: Decimal
+    premium_618: Decimal
+    premium_705: Decimal
+    premium_786: Decimal
+
+
+@dataclass(frozen=True)
+class SdProjections:
+    """Proyeksi Standard Deviation (-1.0, -2.0, -2.5, -4.0 SD) dari manipulation leg."""
+
+    up_1: Decimal
+    up_2: Decimal
+    up_25: Decimal
+    up_4: Decimal
+    down_1: Decimal
+    down_2: Decimal
+    down_25: Decimal
+    down_4: Decimal
 
 
 @dataclass(frozen=True)
@@ -229,6 +310,7 @@ class ReferenceFacts:
     ref_high_summary: str = ""
     ref_low_summary: str = ""
     dealing_range_summary: str = ""
+    ote_sd_summary: str = ""
 
 
 @dataclass(frozen=True)
@@ -281,6 +363,17 @@ class TimeframeAnalysis:
     volatility: VolatilityMetrics | None = None
     #: Sinyal Clean Turtle Soup segar bila terdeteksi pada candle tertutup terakhir.
     turtle_soup_signal: str | None = None
+    #: Zona Balanced Price Range (BPR) dari irisan Bullish & Bearish FVG.
+    bprs: tuple[BPRZone, ...] = field(default_factory=tuple)
+    #: Sinyal mekanis CISD (Change in State of Delivery) segar bila terdeteksi.
+    cisd_signal: StructureSignal | None = None
+    #: Sinyal mekanis MSS/CHoCH segar pasca-sweep bila terdeteksi.
+    mss_signal: StructureSignal | None = None
+    #: Zona Rejection Block aktif (wick panjang >= 50% range candle pada swing).
+    rejection_blocks: tuple[RejectionBlock, ...] = field(default_factory=tuple)
+    #: Celah pembukaan (NDOG / NWOG) dan Volume Imbalance terbaru.
+    opening_gaps: tuple[OpeningGap, ...] = field(default_factory=tuple)
+    volume_imbalances: tuple[OpeningGap, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)

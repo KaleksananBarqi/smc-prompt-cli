@@ -1124,6 +1124,9 @@ Repo ini menyertakan skrip Pine Script v6 resmi siap pakai di [`integrations/pin
   1. Salin seluruh isi [`integrations/pinescript/QuarterlyTheory.pine`](integrations/pinescript/QuarterlyTheory.pine) ke Pine Editor di Trawangan (atau TradingView) dan tambahkan ke chart (`overlay = false` otomatis terbuka sebagai pane bawah, sementara True Opens & garis vertikal otomatis menempel ke chart atas lewat `force_overlay = true`).
   2. Biarkan `Mode Timezone New York` pada **`Auto NY (EST/EDT)`** (jika runtime membutuhkan offset manual, pilih `Manual Winter (UTC-5)` atau `Manual Summer (UTC-4)`).
   3. **Alur entry 5 detik:** Cek di chart apakah sudah melewati *True Open* dan apakah Asia High/Low sudah tersapu (`Q2`→`Q3`), lalu jalankan `smc-prompt` pada jam pas sesuai tabel preset di atas.
+- **Jembatan Data JSON Dua Arah (`smc_qt_state.v1`):**
+  - Aktifkan **`Aktifkan Ekspor JSON smc_qt_state.v1`** di pengaturan [`QuarterlyTheory.pine`](integrations/pinescript/QuarterlyTheory.pine) (opsional bersama Alert TradingView atau label salin JSON di chart), lalu simpan hasilnya ke file `.json` dan suntikkan ke CLI lewat `--qt-json qt_state.json` untuk mem-*backfill* True Opens / Asia Q1 yang belum tercakup fetch candle CLI sekaligus mengecek paritas 7 siklus.
+  - Sebaliknya, gunakan `--export-qt-json out_qt.json` (berjalan di mode normal, `--validate-setup`, `--candles-only`, maupun `--input-csv`) untuk mengekspor state QT hasil kalkulasi Python agar bisa dikonsumsi skrip atau worker PineTS eksternal.
 
 ---
 
@@ -1339,6 +1342,7 @@ smc_prompt/
 ├── oanda_source.py        # data source OANDA v20 (XAU_USD, H4 native, flag `complete`)
 ├── output.py              # tulis berkas .md + salin clipboard (best-effort)
 ├── provider_base.py       # scaffolding provider bersama: ProviderHttp, SymbolMetadata, MarketDataSource
+├── qt_bridge.py           # jembatan JSON dua arah smc_qt_state.v1 (QuarterlyTheory.pine <-> CLI)
 ├── quarterly_theory.py    # evaluator waktu & siklus QT (DST-aware), True Opens, Asia Q1, & detektor SSMT
 ├── review_renderer.py     # perender laporan review pasca-trade & ekskursi MFE/MAE
 ├── setup_validator.py     # analisis validasi setup & deteksi front-run (--validate-setup)
@@ -1362,7 +1366,8 @@ docs/
 └── adr/
     ├── 0001-crypto-provider-failover-chain.md            # ADR failover chain & multi-exchange
     ├── 0002-binance-first-enrichment-and-optional-context.md # ADR pengayaan derivatif & BTC benchmark
-    └── 0008-quarterly-theory-prompt-context-ifvg-and-ssmt.md # ADR QT prompt context, IFVG, Turtle Soup & Multi-Asset SSMT
+    ├── 0008-quarterly-theory-prompt-context-ifvg-and-ssmt.md # ADR QT prompt context, IFVG, Turtle Soup & Multi-Asset SSMT
+    └── 0009-core-ict-breakers-cisd-mss-ote-and-gaps.md       # ADR Layer A ICT: Breaker/Mitigation/BPR, CISD/MSS, OTE/SD, & NDOG/NWOG/VI
 
 GLOSSARY.md                # kamus bahasa ubikuitas domain (Dealing Range, IDM, DOL, MSS, Killzone, SMT)
 AGENTS.md                  # indeks aturan & skill agen repositori

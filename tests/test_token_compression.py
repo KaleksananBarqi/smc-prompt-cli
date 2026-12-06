@@ -90,23 +90,36 @@ def test_is_intraday_interval_false_for_daily_and_above(interval: str) -> None:
 @pytest.mark.parametrize(
     ("hour", "expected"),
     [
-        (0, "Asia Session (00:00-07:00 UTC)"),
-        (6, "Asia Session (00:00-07:00 UTC)"),
-        (7, "London Open Killzone (07:00-10:00 UTC)"),
-        (9, "London Open Killzone (07:00-10:00 UTC)"),
-        (10, "London Session / Pre-NY (10:00-12:00 UTC)"),
-        (11, "London Session / Pre-NY (10:00-12:00 UTC)"),
-        (12, "New York Open Killzone (12:00-15:00 UTC)"),
-        (14, "New York Open Killzone (12:00-15:00 UTC)"),
-        (15, "London Close / NY Afternoon (15:00-20:00 UTC)"),
-        (19, "London Close / NY Afternoon (15:00-20:00 UTC)"),
-        (20, "Late NY / Off-Session (20:00-00:00 UTC)"),
-        (23, "Late NY / Off-Session (20:00-00:00 UTC)"),
+        (0, "Asia Session (18:00-00:00 EST / 23:00-05:00 UTC)"),
+        (6, "Asia-London Transition (00:00-02:00 EST / 05:00-07:00 UTC)"),
+        (7, "London Open Killzone (02:00-05:00 EST / 07:00-10:00 UTC)"),
+        (9, "London Open Killzone (02:00-05:00 EST / 07:00-10:00 UTC)"),
+        (10, "London Lunch / Pre-NY (05:00-07:00 EST / 10:00-12:00 UTC)"),
+        (11, "London Lunch / Pre-NY (05:00-07:00 EST / 10:00-12:00 UTC)"),
+        (12, "New York Open Killzone (07:00-10:00 EST / 12:00-15:00 UTC)"),
+        (14, "New York Open Killzone (07:00-10:00 EST / 12:00-15:00 UTC)"),
+        (15, "NY AM Late / London Close (10:00-12:00 EST / 15:00-17:00 UTC)"),
+        (19, "NY Afternoon / Off-Session (12:00-18:00 EST / 17:00-23:00 UTC)"),
+        (20, "NY Afternoon / Off-Session (12:00-18:00 EST / 17:00-23:00 UTC)"),
+        (23, "Asia Session (18:00-00:00 EST / 23:00-05:00 UTC)"),
     ],
 )
-def test_fmt_session_killzone_all_six_windows(hour: int, expected: str) -> None:
+def test_fmt_session_killzone_all_windows_winter(hour: int, expected: str) -> None:
     dt = datetime(2026, 11, 3, hour, 45, tzinfo=timezone.utc)
     assert cfg.fmt_session_killzone(dt) == expected
+
+
+def test_fmt_session_killzone_summer_edt_shift() -> None:
+    # Pada musim panas (EDT, UTC-4), London Open (02:00-05:00 EDT) = 06:00-09:00 UTC
+    assert (
+        cfg.fmt_session_killzone(datetime(2026, 7, 15, 6, 30, tzinfo=timezone.utc))
+        == "London Open Killzone (02:00-05:00 EDT / 06:00-09:00 UTC)"
+    )
+    # NY Open (07:00-10:00 EDT) = 11:00-14:00 UTC
+    assert (
+        cfg.fmt_session_killzone(datetime(2026, 7, 15, 11, 30, tzinfo=timezone.utc))
+        == "New York Open Killzone (07:00-10:00 EDT / 11:00-14:00 UTC)"
+    )
 
 
 @pytest.mark.parametrize(
@@ -215,7 +228,10 @@ def test_killzone_and_dealing_range_in_payload_and_rendered_prompt() -> None:
         config=config,
     )
 
-    assert payload["SESSION_KILLZONE_UTC"] == "London Open Killzone (07:00-10:00 UTC)"
+    assert (
+        payload["SESSION_KILLZONE_UTC"]
+        == "London Open Killzone (02:00-05:00 EDT / 06:00-09:00 UTC)"
+    )
     for tf_key in ("HTF_DEALING_RANGE", "MTF_DEALING_RANGE", "LTF_DEALING_RANGE"):
         assert payload[tf_key].startswith("- Dealing Range (Recent): ")
         assert " | EQ (50%): " in payload[tf_key]
@@ -224,7 +240,7 @@ def test_killzone_and_dealing_range_in_payload_and_rendered_prompt() -> None:
     rendered = render(payload, include_atr=True).text
     assert (
         "- **Waktu generate (UTC):** 2026-10-05T08:15:00Z\n"
-        "- **Sesi Pasar (UTC):** London Open Killzone (07:00-10:00 UTC)\n"
+        "- **Sesi Pasar (UTC):** London Open Killzone (02:00-05:00 EDT / 06:00-09:00 UTC)\n"
     ) in rendered
     assert f"{payload['HTF_REF_LOW_SUMMARY']}\n{payload['HTF_DEALING_RANGE']}\n" in rendered
     assert f"{payload['MTF_REF_LOW_SUMMARY']}\n{payload['MTF_DEALING_RANGE']}\n" in rendered

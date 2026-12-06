@@ -22,15 +22,18 @@ from typing import Any, Callable, Literal, Protocol, Sequence
 
 from . import config as cfg
 from .bitunix_source import BitunixSource
-from .csv_source import LocalCsvSource
+from .csv_source import LocalCsvSource, load_csv_series
 from .data_fetcher import DataFetcher
 from .errors import ConfigError, NetworkError, SymbolStatusWarning
 from .gate_source import GateSource
 from .market_context import (
     _is_btc_symbol,
+    _ssmt_cycle_for_interval,
+    compute_offline_smt_context,
     fetch_btc_benchmark_context,
     fetch_derivatives_context,
     fetch_smt_correlation_context,
+    is_inverse_smt_symbol,
 )
 from .mexc_source import MexcSource
 from .models import Candle
@@ -41,6 +44,11 @@ from .provider_base import (
     SymbolMetadata,
     extract_tick_size,
     price_sanity_warning,
+)
+from .quarterly_theory import (
+    QuarterlyPriceContext,
+    extract_qt_price_context,
+    format_qt_context_block,
 )
 from .structure_analyzer import analyze, compute_atr
 from .template_renderer import render_structure_context_block
@@ -97,10 +105,12 @@ class MarketSnapshot:
     reference_candle: Candle | None = None
     current_price: Decimal | None = None
 
-    # Konteks pasar tambahan (Binance-First & Korelasi Multi-Asset)
+    # Konteks pasar tambahan (Binance-First, Korelasi Multi-Asset, & QT)
     derivatives_context_line: str = ""
     btc_benchmark_line: str = ""
     smt_context_line: str = ""
+    qt_context_block: str = ""
+    qt_context: QuarterlyPriceContext | None = None
 
 
 def resolve_mode_intervals(
@@ -315,6 +325,55 @@ def _build_single_tf_structure_block(
         return None
 
 
+def _resolve_smt_context_line(
+    resolved_config: cfg.Config,
+    *,
+    selected_fetcher: Any,
+    offline_mode: bool,
+    smt_csv: str | None,
+    smt_pair: str | None,
+    smt_inverse: bool,
+    smt_triad: bool,
+    no_smt: bool,
+    mt5_symbol_suffix: str | None,
+    asset_mtf_raw: Sequence[Candle] | None = None,
+    asset_ltf_raw: Sequence[Candle] | None = None,
+    offline_sync_interval: str | None = None,
+    offline_sync_candles: Sequence[Candle] | None = None,
+) -> str:
+    """Bangun baris korelasi SSMT & Cracks Lanjutan untuk jalur offline CSV maupun live."""
+
+    if no_smt:
+        return ""
+    if offline_mode:
+        if not smt_csv or not offline_sync_interval or not offline_sync_candles:
+            return ""
+        pair_series = load_csv_series(smt_csv, interval=offline_sync_interval)
+        pair_lbl = (smt_pair or "PEER").strip() or "PEER"
+        return compute_offline_smt_context(
+            pair_label=pair_lbl,
+            interval=offline_sync_interval,
+            asset_candles=offline_sync_candles,
+            pair_candles=pair_series.candles,
+            inverse=is_inverse_smt_symbol(pair_lbl, explicit_inverse=smt_inverse),
+        )
+    try:
+        return fetch_smt_correlation_context(
+            resolved_config,
+            active_fetcher=selected_fetcher,
+            asset_mtf_raw=asset_mtf_raw,
+            asset_ltf_raw=asset_ltf_raw,
+            smt_pair=smt_pair,
+            smt_inverse=smt_inverse,
+            smt_triad=smt_triad,
+            no_smt=no_smt,
+            offline_mode=offline_mode,
+            mt5_symbol_suffix=(mt5_symbol_suffix or "").strip(),
+        )
+    except (Exception, AssertionError):
+        return ""
+
+
 def acquire_market_snapshot(
     config: cfg.Config,
     *,
@@ -338,7 +397,11 @@ def acquire_market_snapshot(
     source_factory: SourceFactory | None = None,
     warn_callback: Callable[[str], None] | None = None,
     smt_pair: str | None = None,
+    smt_inverse: bool = False,
+    smt_triad: bool = False,
+    smt_csv: str | None = None,
     no_smt: bool = False,
+    local_tz: str | None = None,
 ) -> MarketSnapshot:
     """Menjalankan akuisisi data pasar lengkap beserta failover, pemotongan candle, dan pengayaan."""
 
@@ -559,12 +622,51 @@ def acquire_market_snapshot(
 
         deriv_line = ""
         btc_line = ""
-        if mode == "validate_setup":
-            deriv_line, btc_line = _enrich_crypto_context(
-                resolved_config,
-                selected_fetcher,
-                offline_mode=offline_mode,
-            )
+        smt_line = ""
+        qt_block = ""
+        qt_ctx: QuarterlyPriceContext | None = None
+        if len(closed_candles) >= 2:
+            try:
+                qt_ctx = extract_qt_price_context(
+                    generated_at,
+                    current_price=closed_candles[-1].close,
+                    htf_candles=closed_candles if single_interval == "1d" else (),
+                    mtf_candles=closed_candles if single_interval in ("1h", "4h") else (),
+                    ltf_candles=closed_candles,
+                    htf_interval=single_interval if single_interval == "1d" else resolved_config.htf_interval,
+                    mtf_interval=single_interval if single_interval in ("1h", "4h") else resolved_config.mtf_interval,
+                    ltf_interval=single_interval,
+                    local_tz=local_tz,
+                )
+                qt_block = format_qt_context_block(
+                    qt_ctx, price_format=resolved_config.price_format
+                )
+            except Exception:
+                qt_ctx = None
+                qt_block = ""
+
+        deriv_line, btc_line = _enrich_crypto_context(
+            resolved_config,
+            selected_fetcher,
+            offline_mode=offline_mode,
+            asset_ltf_raw=closed_candles,
+            smt_pair=smt_pair,
+            no_smt=no_smt,
+        )
+        smt_line = _resolve_smt_context_line(
+            resolved_config,
+            selected_fetcher=selected_fetcher,
+            offline_mode=offline_mode,
+            smt_csv=smt_csv,
+            smt_pair=smt_pair,
+            smt_inverse=smt_inverse,
+            smt_triad=smt_triad,
+            no_smt=no_smt,
+            mt5_symbol_suffix=mt5_symbol_suffix,
+            asset_ltf_raw=closed_candles,
+            offline_sync_interval=single_interval,
+            offline_sync_candles=closed_candles,
+        )
 
         return MarketSnapshot(
             mode=mode,
@@ -579,6 +681,9 @@ def acquire_market_snapshot(
             structure_block=structure_block,
             derivatives_context_line=deriv_line,
             btc_benchmark_line=btc_line,
+            smt_context_line=smt_line,
+            qt_context_block=qt_block,
+            qt_context=qt_ctx,
         )
 
     # Proses pasca-penarikan untuk mode multi-timeframe ('prompt')
@@ -607,20 +712,27 @@ def acquire_market_snapshot(
         no_smt=no_smt,
     )
 
-    smt_line = ""
-    try:
-        smt_line = fetch_smt_correlation_context(
-            resolved_config,
-            active_fetcher=selected_fetcher,
-            asset_mtf_raw=mtf_raw,
-            asset_ltf_raw=ltf_raw,
-            smt_pair=smt_pair,
-            no_smt=no_smt,
-            offline_mode=offline_mode,
-            mt5_symbol_suffix=(mt5_symbol_suffix or "").strip(),
-        )
-    except (Exception, AssertionError):
-        smt_line = ""
+    sync_iv = (
+        resolved_config.ltf_interval
+        if _ssmt_cycle_for_interval(resolved_config.ltf_interval) is not None
+        else resolved_config.mtf_interval
+    )
+    sync_asset = ltf_raw if sync_iv == resolved_config.ltf_interval else mtf_raw
+    smt_line = _resolve_smt_context_line(
+        resolved_config,
+        selected_fetcher=selected_fetcher,
+        offline_mode=offline_mode,
+        smt_csv=smt_csv,
+        smt_pair=smt_pair,
+        smt_inverse=smt_inverse,
+        smt_triad=smt_triad,
+        no_smt=no_smt,
+        mt5_symbol_suffix=mt5_symbol_suffix,
+        asset_mtf_raw=mtf_raw,
+        asset_ltf_raw=ltf_raw,
+        offline_sync_interval=sync_iv,
+        offline_sync_candles=sync_asset,
+    )
 
     return MarketSnapshot(
         mode="prompt",

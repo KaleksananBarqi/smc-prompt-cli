@@ -554,3 +554,331 @@ def test_detect_sequential_smt_90m_cycle_and_custom_benchmark_label() -> None:
         and "XAGUSD close tembus" in r.detail
         for r in res_hid
     )
+
+
+def test_p0_silver_bullet_pdh_pdl_session_ranges_and_extended_opens() -> None:
+    from datetime import timedelta
+    from smc_prompt.models import FVG, FVGDirection
+    from smc_prompt.quarterly_theory import (
+        _interval_minutes,
+        describe_qt_moment,
+        extract_qt_price_context,
+        format_qt_context_block,
+        qt_silver_bullet_tag,
+    )
+    from smc_prompt.template_renderer import _render_fvg_table
+
+    assert _interval_minutes("1M") == 43200
+
+    # 10:15 EST pada 2026-12-08 = 15:15 UTC -> NY AM Silver Bullet
+    now_utc = datetime(2026, 12, 8, 15, 15, tzinfo=timezone.utc)
+    snap, _ = describe_qt_moment(now_utc)
+    assert snap.silver_bullet_window == "10:00–11:00 NY (NY AM Silver Bullet)"
+    assert qt_silver_bullet_tag(now_utc) == "SB-AM"
+    assert qt_silver_bullet_tag(datetime(2026, 12, 8, 8, 30, tzinfo=timezone.utc)) == "SB-LDN"  # 03:30 EST
+    assert qt_silver_bullet_tag(datetime(2026, 12, 8, 19, 30, tzinfo=timezone.utc)) == "SB-PM"  # 14:30 EST
+
+    # Tagging Silver Bullet di _render_fvg_table hanya aktif pada timeframe <= 30m
+    sb_fvg = FVG(
+        direction=FVGDirection.BULLISH,
+        lower=Decimal("100.0"),
+        upper=Decimal("102.0"),
+        birth_time=datetime(2026, 12, 8, 15, 15, tzinfo=timezone.utc),
+        filled=False,
+    )
+    pf = cfg.PriceFormat(tick_decimals=1)
+    assert "[SB-AM]" in _render_fvg_table([sb_fvg], htf=False, limit=5, price_format=pf, timeframe="15m")
+    assert "[SB-AM]" not in _render_fvg_table([sb_fvg], htf=False, limit=5, price_format=pf, timeframe="1h")
+
+    # Data 15m dari 2 hari lalu (hari trading 2026-12-06 18:00 EST s/d 2026-12-08 10:15 EST)
+    # untuk menguji PDH/PDL, London Q2, NY AM Q3, TAO (19:30), NY 08:30, NY 09:30
+    start = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)  # Minggu 18:00 EST
+    candles_15m = []
+    t = start
+    idx = 0
+    while t < now_utc:
+        hi, lo, op, cl = "105.0", "95.0", "100.0", "101.0"
+        if datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc) <= t < datetime(2026, 12, 7, 23, 0, tzinfo=timezone.utc):
+            # Hari kemarin -> PDH = 112.0, PDL = 92.0
+            hi, lo, op, cl = "112.0", "92.0", "100.0", "102.0"
+        elif t == datetime(2026, 12, 8, 0, 30, tzinfo=timezone.utc):  # TAO 19:30 EST
+            op = "101.5"
+        elif t == datetime(2026, 12, 8, 5, 0, tzinfo=timezone.utc):  # London Q2 start (00:00 EST)
+            hi, lo, op, cl = "113.0", "99.0", "102.0", "103.0"  # sweep PDH 112!
+        elif t == datetime(2026, 12, 8, 13, 30, tzinfo=timezone.utc):  # NY 08:30 EST
+            op = "104.0"
+        elif t == datetime(2026, 12, 8, 14, 30, tzinfo=timezone.utc):  # NY 09:30 EST
+            op = "105.0"
+        candles_15m.append(
+            make_candle(idx, hi, lo, open_=op, close=cl, base=start, step=timedelta(minutes=15))
+        )
+        t += timedelta(minutes=15)
+        idx += 1
+
+    candles_1d = [make_candle(0, "112.0", "92.0", base=start, step=timedelta(days=1))]
+    ctx = extract_qt_price_context(
+        now_utc,
+        current_price=Decimal("106.0"),
+        htf_candles=candles_1d,
+        mtf_candles=candles_15m,
+        ltf_candles=candles_15m,
+        htf_interval="1d",
+        mtf_interval="1h",
+        ltf_interval="15m",
+        htf_atr=Decimal("20.0"),
+    )
+    ext = {lvl.code: lvl for lvl in ctx.extended_true_opens}
+    assert ext["TAO"].price == Decimal("101.5")
+    assert ext["NY0830"].price == Decimal("104.0")
+    assert ext["NY0930"].price == Decimal("105.0")
+    assert ctx.london_q2 is not None and ctx.london_q2.high == Decimal("113.0")
+    assert ctx.ny_am_q3 is not None
+    pd = next(k for k in ctx.key_liquidity if k.code == "PD")
+    assert pd.high == Decimal("112.0")
+    assert pd.low == Decimal("92.0")
+    assert pd.high_status.startswith("wick_sweep(") or pd.high_status == "broken"
+
+    block = format_qt_context_block(ctx, price_format=pf)
+    assert "Silver Bullet: 10:00–11:00 NY" in block
+    assert "Open Tambahan & Siklus (NY):" in block
+    assert "Range Sesi QT:" in block
+    assert "Level Likuiditas Harian/Mingguan:" in block
+    assert "PDH: 112.0" in block
+
+
+def test_p1_seven_qt_cycles_monthly_ssmt_and_inverse_dxy() -> None:
+    from datetime import timedelta
+    from smc_prompt.market_context import (
+        _ssmt_cycle_for_interval,
+        compute_offline_smt_context,
+        is_inverse_smt_symbol,
+    )
+    from smc_prompt.quarterly_theory import describe_qt_moment, detect_sequential_smt
+
+    assert _ssmt_cycle_for_interval("4h") == "Monthly"
+    assert _ssmt_cycle_for_interval("1h") == "Weekly"
+    assert is_inverse_smt_symbol("DXY") is True
+    assert is_inverse_smt_symbol("XAGUSD") is False
+
+    # 2026-12-08 09:50 EST = 14:50 UTC -> Yearly Q4, Quarterly Q3 (Des), Monthly Q1 (Sen 2026-12-07), Micro Q2
+    dt = datetime(2026, 12, 8, 14, 50, tzinfo=timezone.utc)
+    snap, _ = describe_qt_moment(dt)
+    assert snap.yearly_quarter == "Q4"
+    assert snap.quarterly_quarter == "Q3"
+    assert snap.monthly_quarter == "Q1"  # Mon=7 -> (7-1)//7 + 1 = 1
+    assert snap.micro_quarter in ("Q1", "Q2", "Q3", "Q4")
+
+    # Bug-fix test: minggu lintas-bulan (Senin 30 Nov -> Kamis 3 Des 2026) harus tetap di Nov minggu ke-5, bukan Q4 Desember!
+    from datetime import date
+    from zoneinfo import ZoneInfo
+    from smc_prompt.quarterly_theory import _quarter_bucket_key
+
+    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
+    cross_month_dt = datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc)  # Kamis 3 Des (Senin = 30 Nov)
+    snap_cm, _ = describe_qt_moment(cross_month_dt)
+    assert snap_cm.monthly_quarter == "Minggu ke-5 (Non-Q)"
+    assert _quarter_bucket_key(cross_month_dt, "Monthly", ny_tz) == (date(2026, 11, 1), 5)
+    assert _quarter_bucket_key(dt, "Monthly", ny_tz) == (date(2026, 12, 1), 1)
+
+    # Monthly SSMT di 4h: Minggu Q1 (Sen 2026-12-07) vs Minggu Q2 (Sen 2026-12-14)
+    w1 = datetime(2026, 12, 7, 1, 0, tzinfo=timezone.utc)
+    w2 = datetime(2026, 12, 14, 1, 0, tzinfo=timezone.utc)
+    eur_4h = [
+        make_candle(0, "1.100", "1.090", open_="1.092", close="1.098", base=w1, step=timedelta(hours=4)),
+        make_candle(1, "1.099", "1.091", open_="1.098", close="1.095", base=w1, step=timedelta(hours=4)),
+        make_candle(0, "1.105", "1.094", open_="1.095", close="1.096", base=w2, step=timedelta(hours=4)),  # sweep Q1 high 1.100
+    ]
+    gbp_4h = [
+        make_candle(0, "1.280", "1.260", open_="1.265", close="1.275", base=w1, step=timedelta(hours=4)),
+        make_candle(1, "1.278", "1.262", open_="1.275", close="1.270", base=w1, step=timedelta(hours=4)),
+        make_candle(0, "1.279", "1.268", open_="1.270", close="1.272", base=w2, step=timedelta(hours=4)),  # gagal sweep 1.280
+    ]
+    res_m = detect_sequential_smt(eur_4h, gbp_4h, timeframe="4h", cycle="Monthly", benchmark_label="GBPUSD")
+    assert any(r.cycle == "Monthly" and r.direction == "Bearish" and r.kind == "Normal SSMT" for r in res_m)
+
+    # Inverse SSMT (EURUSD vs DXY):
+    # EURUSD sweep Q1 High (1.105 > 1.100), sementara DXY ikut sweep Q1 Low (99.0 < 100.0) => simetris (NO Bearish Normal SSMT)!
+    # Sebaliknya jika DXY gagal sweep Q1 Low (100.5 >= 100.0) saat EURUSD sweep Q1 High => Bearish Normal SSMT [Invers]!
+    dxy_fail_low = [
+        make_candle(0, "102.0", "100.0", open_="101.5", close="100.5", base=w1, step=timedelta(hours=4)),
+        make_candle(1, "101.8", "100.2", open_="100.5", close="101.0", base=w1, step=timedelta(hours=4)),
+        make_candle(0, "101.9", "100.5", open_="101.0", close="101.5", base=w2, step=timedelta(hours=4)),
+    ]
+    res_inv = detect_sequential_smt(
+        eur_4h, dxy_fail_low, timeframe="4h", cycle="Monthly", benchmark_label="DXY", inverse=True
+    )
+    assert any(r.direction == "Bearish" and r.kind == "Normal SSMT" and "[Invers]" in r.detail for r in res_inv)
+
+    off_line = compute_offline_smt_context(
+        pair_label="DXY", interval="4h", asset_candles=eur_4h, pair_candles=dxy_fail_low, inverse=True
+    )
+    assert "Offline CSV · Invers" in off_line and "Bearish Normal Monthly SSMT" in off_line
+
+
+def test_p1_sync_qt_ssmt_to_validate_review_and_offline_smt_csv(tmp_path: Path) -> None:
+    from tests.conftest import HTF_CSV, LTF_CSV, MTF_CSV
+
+    # 1) Offline --input-csv + --smt-csv pada mode prompt (tanpa jaringan)
+    res_prompt = cli.run(
+        "BTCUSDT",
+        htf_candles=60,
+        mtf_candles=120,
+        ltf_candles=100,
+        output_dir=str(tmp_path / "p"),
+        input_csv=str(HTF_CSV),
+        htf_file=str(HTF_CSV),
+        mtf_file=str(MTF_CSV),
+        ltf_file=str(LTF_CSV),
+        smt_pair="ETHUSDT",
+        smt_csv=str(MTF_CSV),
+    )
+    assert "Korelasi SSMT (vs ETHUSDT · Offline CSV)" in res_prompt.prompt
+
+    # 2) --validate-setup memuat QT_CONTEXT_BLOCK & SMT_CONTEXT_LINE (via --smt-csv)
+    res_val = cli.run(
+        "BTCUSDT",
+        output_dir=str(tmp_path / "v"),
+        input_csv=str(HTF_CSV),
+        htf_file=str(HTF_CSV),
+        mtf_file=str(MTF_CSV),
+        ltf_file=str(LTF_CSV),
+        validate_setup=True,
+        unfilled=True,
+        direction="long",
+        entry=60000.0,
+        tp=75000.0,
+        sl=55000.0,
+        validate_interval="4h",
+        validate_candles=60,
+        smt_pair="ETHUSDT",
+        smt_csv=str(MTF_CSV),
+    )
+    assert "**Konteks Waktu QT" in res_val.prompt
+    assert "Korelasi SSMT (vs ETHUSDT · Offline CSV)" in res_val.prompt
+
+    # 3) --candles-only (--review) memuat konteks QT
+    res_rev = cli.run(
+        "BTCUSDT",
+        output_dir=str(tmp_path / "r"),
+        input_csv=str(HTF_CSV),
+        htf_file=str(HTF_CSV),
+        mtf_file=str(MTF_CSV),
+        ltf_file=str(LTF_CSV),
+        candles_only=True,
+        review_interval="1h",
+        review_candles=50,
+    )
+    assert "**Konteks Waktu QT" in res_rev.prompt
+
+
+def test_p2_advanced_smt_cracks_psp_pg_pc_smt_fill_and_smt_mss() -> None:
+    from datetime import timedelta
+    from smc_prompt.quarterly_theory import detect_advanced_smt_cracks
+
+    base = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+    step = timedelta(minutes=15)
+
+    # 1) PG (Precision Gap) + PSP:
+    # Kedua aset membentuk 3-bar swing low di candle 1, tetapi Aset down-close & Pasangan up-close (PSP!),
+    # sekaligus Pasangan membentuk Bull FVG (> candle 0 high) sementara Aset tidak (PG!)
+    a_pg = [
+        make_candle(0, "104", "100", open_="103", close="101", base=base, step=step),
+        make_candle(1, "102", "97", open_="101", close="99", base=base, step=step),
+        make_candle(2, "103", "98", open_="99", close="102", base=base, step=step),
+    ]
+    b_pg = [
+        make_candle(0, "202", "198", open_="201", close="199", base=base, step=step),
+        make_candle(1, "201", "196", open_="198", close="200", base=base, step=step),
+        make_candle(2, "208", "203", open_="203", close="207", base=base, step=step),  # low 203 > high[0] 202 -> FVG!
+    ]
+    cracks_pg = detect_advanced_smt_cracks(a_pg, b_pg, timeframe="15m", benchmark_label="GBPUSD")
+    assert any(c.kind == "PG" and c.direction == "Bullish" for c in cracks_pg)
+
+    # Jika hanya satu aset membentuk swing low (bukan pivot di kedua aset), PSP/PG tidak boleh terpicu
+    b_no_pivot = [
+        make_candle(0, "202", "195", open_="201", close="199", base=base, step=step),
+        make_candle(1, "201", "196", open_="198", close="200", base=base, step=step),  # low 196 > 195 -> bukan swing low
+        make_candle(2, "208", "203", open_="203", close="207", base=base, step=step),
+    ]
+    cracks_no_psp = detect_advanced_smt_cracks(a_pg, b_no_pivot, timeframe="15m", benchmark_label="GBPUSD")
+    assert not any(c.kind in ("PSP", "PG") for c in cracks_no_psp)
+
+    # 2) PC (Precision Candle) tanpa PSP
+    a_pc = [
+        make_candle(0, "102", "98", open_="99", close="101", base=base, step=step),
+        make_candle(1, "103", "99", open_="101", close="102", base=base, step=step),
+        make_candle(2, "104", "100", open_="101", close="103", base=base, step=step),  # up
+    ]
+    b_pc = [
+        make_candle(0, "202", "198", open_="199", close="201", base=base, step=step),
+        make_candle(1, "203", "199", open_="201", close="202", base=base, step=step),
+        make_candle(2, "203", "199", open_="202", close="200", base=base, step=step),  # down
+    ]
+    cracks_pc = detect_advanced_smt_cracks(a_pc, b_pc, timeframe="15m", benchmark_label="GBPUSD")
+    assert any(c.kind == "PC" for c in cracks_pc)
+
+    # 3) SMT Fill: keduanya punya Bullish FVG di idx 2, tapi hanya Aset yg ter-fill di idx 3
+    a_fill = [
+        make_candle(0, "102", "98", open_="99", close="101", base=base, step=step),
+        make_candle(1, "107", "101", open_="101", close="106", base=base, step=step),
+        make_candle(2, "109", "105", open_="106", close="108", base=base, step=step),
+        make_candle(3, "108", "101", open_="107", close="104", base=base, step=step),  # fill [102..105]
+    ]
+    b_fill = [
+        make_candle(0, "202", "198", open_="199", close="201", base=base, step=step),
+        make_candle(1, "207", "201", open_="201", close="206", base=base, step=step),
+        make_candle(2, "209", "205", open_="206", close="208", base=base, step=step),
+        make_candle(3, "209", "206", open_="208", close="207", base=base, step=step),  # tidak menyentuh 205
+    ]
+    cracks_fill = detect_advanced_smt_cracks(a_fill, b_fill, timeframe="15m", benchmark_label="GBPUSD")
+    assert any(c.kind == "SMT Fill" and "Aset filled" in c.detail for c in cracks_fill)
+
+
+def test_fvg_killzone_and_silver_bullet_tags_dst_aware() -> None:
+    """FVG intraday menandai Killzone aktif (KZ-LDN/KZ-NYO/KZ-LC) dan Silver Bullet secara DST-aware."""
+
+    from decimal import Decimal
+    from smc_prompt.models import FVG, FVGDirection
+    from smc_prompt.template_renderer import _render_fvg_table
+
+    # Winter (EST, UTC-5): 2026-12-08
+    # 03:30 EST (08:30 UTC) -> KZ-LDN + SB-LDN
+    ldn_sb = datetime(2026, 12, 8, 8, 30, tzinfo=timezone.utc)
+    assert cfg.qt_killzone_tag(ldn_sb) == "KZ-LDN"
+    assert cfg.qt_silver_bullet_tag(ldn_sb) == "SB-LDN"
+    assert cfg.format_fvg_session_tags(ldn_sb) == "[KZ-LDN][SB-LDN]"
+
+    # 08:45 EST (13:45 UTC) -> KZ-NYO saja (belum SB-AM)
+    nyo_only = datetime(2026, 12, 8, 13, 45, tzinfo=timezone.utc)
+    assert cfg.qt_killzone_tag(nyo_only) == "KZ-NYO"
+    assert cfg.format_fvg_session_tags(nyo_only) == "[KZ-NYO]"
+
+    # 10:15 EST (15:15 UTC) -> KZ-LC + SB-AM
+    lc_sb = datetime(2026, 12, 8, 15, 15, tzinfo=timezone.utc)
+    assert cfg.format_fvg_session_tags(lc_sb) == "[KZ-LC][SB-AM]"
+
+    # 14:15 EST (19:15 UTC) -> SB-PM saja
+    pm_sb = datetime(2026, 12, 8, 19, 15, tzinfo=timezone.utc)
+    assert cfg.qt_killzone_tag(pm_sb) is None
+    assert cfg.format_fvg_session_tags(pm_sb) == "[SB-PM]"
+
+    # 20:30 EST (01:30 UTC hari berikutnya) -> Asia Session (tidak di-tag agar hemat token)
+    asia = datetime(2026, 12, 9, 1, 30, tzinfo=timezone.utc)
+    assert cfg.format_fvg_session_tags(asia) == ""
+
+    # Summer (EDT, UTC-4): 2026-07-08 02:30 EDT = 06:30 UTC -> KZ-LDN
+    edt_ldn = datetime(2026, 7, 8, 6, 30, tzinfo=timezone.utc)
+    assert cfg.qt_killzone_tag(edt_ldn) == "KZ-LDN"
+
+    pf = cfg.PriceFormat(tick_decimals=1)
+    fvgs = [
+        FVG(direction=FVGDirection.BULLISH, lower=Decimal("100.0"), upper=Decimal("102.0"), birth_time=ldn_sb, filled=False),
+        FVG(direction=FVGDirection.BEARISH, lower=Decimal("105.0"), upper=Decimal("107.0"), birth_time=nyo_only, filled=False),
+    ]
+    rendered_5m = _render_fvg_table(fvgs, htf=False, limit=5, price_format=pf, timeframe="5m")
+    assert "unfilled[KZ-LDN][SB-LDN]" in rendered_5m
+    assert "unfilled[KZ-NYO]" in rendered_5m
+
+    rendered_1h = _render_fvg_table(fvgs, htf=False, limit=5, price_format=pf, timeframe="1h")
+    assert "[KZ-LDN]" not in rendered_1h
+    assert "[KZ-NYO]" not in rendered_1h

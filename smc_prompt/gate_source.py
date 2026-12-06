@@ -34,6 +34,7 @@ from .provider_base import (
 )
 
 CONTRACT_PATH_TEMPLATE = "/api/v4/futures/usdt/contracts/{contract}"
+CONTRACT_STATS_PATH = "/api/v4/futures/usdt/contract_stats"
 CANDLESTICKS_PATH = "/api/v4/futures/usdt/candlesticks"
 TICKERS_PATH = "/api/v4/futures/usdt/tickers"
 TIME_PATH = "/api/v4/spot/time"
@@ -257,10 +258,56 @@ class GateSource:
                     if payload.get("position_size") is not None
                     else payload.get("total_size", payload.get("openInterest"))
                 )
+                mark_price = payload.get("mark_price") or payload.get("markPrice")
+                index_price = payload.get("index_price") or payload.get("indexPrice")
+
+                prev_oi = None
+                latest_oi = None
+                taker_bs_ratio = None
+                top_ls_ratio = None
+                try:
+                    stats_url = f"{host.rstrip('/')}{CONTRACT_STATS_PATH}"
+                    stats_payload = get_json_once(
+                        self._http.session,
+                        stats_url,
+                        {"contract": contract, "interval": "4h", "limit": 2},
+                        timeout=self._config.request_timeout,
+                    )
+                    if isinstance(stats_payload, list) and stats_payload:
+                        ordered = sorted(
+                            (row for row in stats_payload if isinstance(row, dict)),
+                            key=lambda row: float(row.get("time") or 0),
+                        )
+                        if len(ordered) >= 2:
+                            prev_row, latest_row = ordered[-2], ordered[-1]
+                            for oi_key in ("open_interest", "open_interest_usd"):
+                                p_val = prev_row.get(oi_key)
+                                l_val = latest_row.get(oi_key)
+                                if p_val is not None and l_val is not None:
+                                    prev_oi = p_val
+                                    latest_oi = l_val
+                                    break
+                        if ordered:
+                            last_row = ordered[-1]
+                            taker_bs_ratio = last_row.get("lsr_taker")
+                            top_ls_ratio = (
+                                last_row.get("top_lsr_size")
+                                if last_row.get("top_lsr_size") is not None
+                                else last_row.get("top_lsr_account")
+                            )
+                except (Exception, AssertionError):
+                    pass
+
                 return {
                     "source_label": cfg.provider_label(cfg.PROVIDER_GATE),
                     "funding_rate": funding_rate,
+                    "mark_price": mark_price,
+                    "index_price": index_price,
                     "open_interest": open_interest,
+                    "prev_open_interest": prev_oi,
+                    "latest_open_interest": latest_oi,
+                    "taker_buy_sell_ratio": taker_bs_ratio,
+                    "top_ls_ratio": top_ls_ratio,
                 }
             except (Exception, AssertionError):
                 continue

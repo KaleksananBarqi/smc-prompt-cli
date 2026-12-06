@@ -45,6 +45,16 @@ These are absolute scope boundaries. Any implementation that crosses one is a de
 > structural pattern promoted from Layer B (raw table) to Layer A (computed fact)
 > in this phase; Order Block (OB) and CHoCH/MSS remain LLM-derived. See §4.7 for
 > the mechanical definition and §8.3 for the rendered format.
+>
+> **AMENDMENT (Layer-A Mechanical Patterns — ADR-0008 & ADR-0009).** Scope Layer A
+> diperluas untuk menghitung pola struktur murni berbasis OHLCV dan timestamp
+> `America/New_York`: Order Block (`unmitigated`/`tapped`), Breaker Block &
+> Mitigation Block, Rejection Block, Balanced Price Range (BPR), Inverse FVG (IFVG),
+> Clean Turtle Soup, CISD, MSS/CHoCH event pasca-sweep, OTE (`0.618/0.705/0.786`),
+> proyeksi Standard Deviation dari manipulation leg, NDOG/NWOG/Volume Imbalance,
+> serta fakta Quarterly Theory & Sequential SMT/Cracks. Seluruhnya tetap tunduk
+> pada aturan §2.1: **zero LLM calls**, **tidak pernah menghitung DOL**, dan
+> **tidak pernah mengeluarkan label "bias"**.
 
 ### 2.1 Enforcement rules for the Code phase
 

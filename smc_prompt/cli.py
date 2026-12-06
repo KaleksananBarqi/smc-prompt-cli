@@ -46,10 +46,17 @@ from .oanda_source import OandaSource
 from .output import deliver
 from .provider_base import price_sanity_warning
 from .quarterly_theory import (
+    QuarterlyPriceContext,
     evaluate_qt_timing,
     extract_qt_price_context,
     format_qt_cli_warning,
     format_qt_context_block,
+)
+from .qt_bridge import (
+    QtBridgeState,
+    load_qt_state_json,
+    merge_qt_context_with_bridge,
+    write_qt_state_json,
 )
 from .review_renderer import TradeJournalSpec, render_review_markdown
 from .setup_validator import (
@@ -466,6 +473,45 @@ def _prompt_size_notes(text: str, config: cfg.Config) -> list[str]:
     return notes
 
 
+def _apply_qt_bridge_and_export(
+    qt_ctx: QuarterlyPriceContext,
+    *,
+    loaded_bridge: QtBridgeState | None,
+    load_warnings: Sequence[str],
+    export_qt_json: str | None,
+    symbol: str,
+    timeframe: str,
+    current_price: Decimal,
+    price_format: cfg.PriceFormat,
+    warnings: list[str],
+    htf_atr: Decimal | None = None,
+) -> QuarterlyPriceContext:
+    """Gabungkan state bridge Pine (jika ada) dan ekspor file JSON QT bila diminta."""
+
+    active_ctx = qt_ctx
+    if loaded_bridge is not None:
+        active_ctx, merge_warns = merge_qt_context_with_bridge(
+            qt_ctx,
+            loaded_bridge,
+            current_price=current_price,
+            htf_atr=htf_atr,
+        )
+        for msg in (*load_warnings, *merge_warns):
+            warnings.append(msg)
+            _warn(msg)
+
+    if export_qt_json:
+        exported_path = write_qt_state_json(
+            export_qt_json,
+            active_ctx,
+            symbol=symbol,
+            timeframe=timeframe,
+        )
+        click.echo(f"[{PROG}] QT JSON state exported to {exported_path}.", err=True)
+
+    return active_ctx
+
+
 def run(
     symbol: str,
     *,
@@ -523,7 +569,12 @@ def run(
     local_tz: str | None = None,
     emit_qt_warning: bool = True,
     smt_pair: str | None = None,
+    smt_inverse: bool = False,
+    smt_triad: bool = False,
+    smt_csv: str | None = None,
     no_smt: bool = False,
+    qt_json: str | None = None,
+    export_qt_json: str | None = None,
 ) -> RunResult:
     """Chain fetch -> analyze -> render -> output. Raises on any failure."""
 
@@ -650,6 +701,17 @@ def run(
         and offline_mtf is not None
         and offline_ltf is not None
     )
+    if smt_csv and not offline_mode:
+        raise ConfigError(
+            "--smt-csv requires --input-csv as well; offline SSMT comparison only runs in offline mode."
+        )
+
+    loaded_qt_bridge: QtBridgeState | None = None
+    qt_bridge_load_warnings: list[str] = []
+    if qt_json:
+        loaded_qt_bridge, qt_bridge_load_warnings = load_qt_state_json(
+            qt_json, expected_symbol=config.symbol
+        )
 
     # --dry-run (Phase 5, #16): validate config + resolve the data source and
     # print the resolved settings, then exit WITHOUT fetching klines or writing
@@ -724,7 +786,11 @@ def run(
         source_factory=_build_fetcher,
         warn_callback=_warn,
         smt_pair=smt_pair,
+        smt_inverse=smt_inverse,
+        smt_triad=smt_triad,
+        smt_csv=smt_csv,
         no_smt=no_smt,
+        local_tz=local_tz,
     )
     config = snapshot.active_config
     generated_at = snapshot.generated_at
@@ -773,6 +839,23 @@ def run(
             excursion=excursion_res,
         )
 
+        review_qt_block = snapshot.qt_context_block
+        if snapshot.qt_context is not None and (loaded_qt_bridge is not None or export_qt_json):
+            merged_rev_qt = _apply_qt_bridge_and_export(
+                snapshot.qt_context,
+                loaded_bridge=loaded_qt_bridge,
+                load_warnings=qt_bridge_load_warnings,
+                export_qt_json=export_qt_json,
+                symbol=config.symbol,
+                timeframe=review_interval,
+                current_price=selected_candles[-1].close,
+                price_format=config.price_format,
+                warnings=warnings,
+            )
+            review_qt_block = format_qt_context_block(
+                merged_rev_qt, price_format=config.price_format
+            )
+
         review_text = render_review_markdown(
             symbol=config.symbol,
             interval=review_interval,
@@ -782,6 +865,10 @@ def run(
             price_format=config.price_format,
             journal=journal,
             structure_block=snapshot.structure_block,
+            qt_context_block=review_qt_block,
+            derivatives_context_line=snapshot.derivatives_context_line,
+            btc_benchmark_line=snapshot.btc_benchmark_line,
+            smt_context_line=snapshot.smt_context_line,
         )
 
         if print_stdout:
@@ -831,6 +918,23 @@ def run(
 
         analysis = analyze_setup(setup_spec, selected_candles)
 
+        val_qt_block = snapshot.qt_context_block
+        if snapshot.qt_context is not None and (loaded_qt_bridge is not None or export_qt_json):
+            merged_val_qt = _apply_qt_bridge_and_export(
+                snapshot.qt_context,
+                loaded_bridge=loaded_qt_bridge,
+                load_warnings=qt_bridge_load_warnings,
+                export_qt_json=export_qt_json,
+                symbol=config.symbol,
+                timeframe=validate_interval,
+                current_price=selected_candles[-1].close,
+                price_format=config.price_format,
+                warnings=warnings,
+            )
+            val_qt_block = format_qt_context_block(
+                merged_val_qt, price_format=config.price_format
+            )
+
         validation_text = render_validation_prompt(
             setup=setup_spec,
             analysis=analysis,
@@ -842,6 +946,8 @@ def run(
             structure_block=snapshot.structure_block,
             derivatives_context_line=snapshot.derivatives_context_line,
             btc_benchmark_line=snapshot.btc_benchmark_line,
+            smt_context_line=snapshot.smt_context_line,
+            qt_context_block=val_qt_block,
         )
 
         if print_stdout:
@@ -972,6 +1078,19 @@ def run(
         ltf_turtle_soup=ltf_result.turtle_soup_signal,
         local_tz=local_tz,
     )
+    if loaded_qt_bridge is not None or export_qt_json:
+        qt_price_ctx = _apply_qt_bridge_and_export(
+            qt_price_ctx,
+            loaded_bridge=loaded_qt_bridge,
+            load_warnings=qt_bridge_load_warnings,
+            export_qt_json=export_qt_json,
+            symbol=config.symbol,
+            timeframe=config.ltf_interval,
+            current_price=current_price,
+            price_format=config.price_format,
+            warnings=warnings,
+            htf_atr=htf_result.atr,
+        )
     qt_context_block = format_qt_context_block(
         qt_price_ctx,
         price_format=config.price_format,
@@ -1502,9 +1621,30 @@ def run(
     type=str,
     default=None,
     help=(
-        "Simbol pasangan korelasi positif untuk deteksi Sequential SMT (mis. XAGUSD, GBPUSD, ETHUSDT). "
+        "Simbol pasangan korelasi untuk deteksi Sequential SMT (mis. XAGUSD, GBPUSD, ETHUSDT, DXY). "
         "Otomatis untuk Crypto/MT5/OANDA; opt-in untuk Twelve Data."
     ),
+)
+@click.option(
+    "--smt-inverse",
+    "smt_inverse",
+    is_flag=True,
+    default=False,
+    help="Aktifkan mode korelasi invers untuk pasangan SSMT (otomatis aktif untuk DXY/USDX).",
+)
+@click.option(
+    "--smt-triad",
+    "smt_triad",
+    is_flag=True,
+    default=False,
+    help="Evaluasi Triad 3-Aset penuh (mis. EURUSD vs GBPUSD + DXY, US100 vs US500 + US30, BTC vs ETH + SOL).",
+)
+@click.option(
+    "--smt-csv",
+    "smt_csv",
+    type=str,
+    default=None,
+    help="File CSV lokal pasangan pembanding untuk perhitungan Sequential SMT secara offline (butuh --input-csv).",
 )
 @click.option(
     "--no-smt",
@@ -1512,6 +1652,20 @@ def run(
     is_flag=True,
     default=False,
     help="Nonaktifkan penarikan simbol pasangan kedua untuk kalkulasi Sequential SMT (SSMT).",
+)
+@click.option(
+    "--qt-json",
+    "qt_json",
+    type=str,
+    default=None,
+    help="File JSON state Quarterly Theory (skema smc_qt_state.v1) dari QuarterlyTheory.pine untuk backfill & audit silang.",
+)
+@click.option(
+    "--export-qt-json",
+    "export_qt_json",
+    type=str,
+    default=None,
+    help="Ekspor state Quarterly Theory hasil kalkulasi CLI ke file JSON berskema smc_qt_state.v1.",
 )
 @click.option("--debug", is_flag=True, default=False, help="Print stack traces.")
 @click.version_option(version=__version__, prog_name=PROG)
@@ -1572,7 +1726,12 @@ def main(
     no_structure: bool = False,
     local_tz: str | None = None,
     smt_pair: str | None = None,
+    smt_inverse: bool = False,
+    smt_triad: bool = False,
+    smt_csv: str | None = None,
     no_smt: bool = False,
+    qt_json: str | None = None,
+    export_qt_json: str | None = None,
 ) -> None:
     """CLI entrypoint. Parses args, then delegates to :func:`run` or :func:`run_interactive_wizard`."""
 
@@ -1671,7 +1830,12 @@ def main(
             no_structure=no_structure,
             local_tz=local_tz,
             smt_pair=smt_pair,
+            smt_inverse=smt_inverse,
+            smt_triad=smt_triad,
+            smt_csv=smt_csv,
             no_smt=no_smt,
+            qt_json=qt_json,
+            export_qt_json=export_qt_json,
         )
     except SmcPromptError as exc:
         _error(str(exc))

@@ -25,24 +25,33 @@ truncated to the requested row count.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import timedelta, timezone
 from decimal import Decimal
 from typing import Sequence
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from . import config as cfg
 from .errors import InsufficientDataError
 from .models import (
+    BPRZone,
     Candle,
     DistanceMetrics,
     EqualLevel,
     FVG,
     FVGDirection,
     MarketRegime,
+    OpeningGap,
+    OpeningGapKind,
     OrderBlock,
+    OteLevels,
     RangeBox,
     ReferenceFacts,
+    RejectionBlock,
+    SdProjections,
     StructureClass,
+    StructureSignal,
     SwingPoint,
     SwingType,
     TimeframeAnalysis,
@@ -671,9 +680,12 @@ def detect_fvg(
 
 
 def detect_order_blocks(
-    candles: Sequence[Candle], fvgs: Sequence[FVG]
+    candles: Sequence[Candle],
+    fvgs: Sequence[FVG],
+    *,
+    swings: Sequence[SwingPoint] | None = None,
 ) -> list[OrderBlock]:
-    """Detect mechanical FVG-linked Order Blocks.
+    """Detect mechanical FVG-linked Order Blocks (termasuk Breaker Block pasca-sweep).
 
     For each FVG at index ``i``:
     - Bullish FVG: Looks back from ``i-2`` to ``max(0, i-4)`` for the latest bearish
@@ -684,6 +696,8 @@ def detect_order_blocks(
       * "invalidated": body closed past distal boundary (close < lower for BULL, close > upper for BEAR).
       * "tapped": traded into zone (low <= upper for BULL, high >= lower for BEAR) without invalidation.
       * "unmitigated": never traded into zone.
+    - OB berstatus "invalidated" yang didahului ekstensi/sweep sebelum ditembus penuh
+      ditandai sebagai ``is_breaker=True`` (Breaker Block) selama belum dibatalkan balik.
     Deduplicates multiple FVGs sharing the same base candle.
     """
 
@@ -751,6 +765,52 @@ def detect_order_blocks(
                 elif c.high >= lower:
                     status = "tapped"
 
+        is_breaker = False
+        is_mitigation = False
+        breaker_mitigated = False
+        if status == "invalidated" and invalidated_idx is not None:
+            is_bull_ob = fvg.direction is FVGDirection.BULLISH
+            prior_ref: Decimal | None = None
+
+            if swings:
+                opp_type = SwingType.HIGH if is_bull_ob else SwingType.LOW
+                prior_swings = [
+                    s.price for s in swings if s.type is opp_type and s.index < base_idx
+                ]
+                if prior_swings:
+                    prior_ref = (
+                        max(prior_swings[-2:]) if is_bull_ob else min(prior_swings[-2:])
+                    )
+            else:
+                # Fallback lokal bila dipanggil tanpa `swings`: cari 3-bar swing pivot sebelum base_idx
+                for k in range(1, max(1, base_idx)):
+                    if is_bull_ob and candles[k].high > candles[k - 1].high and candles[k].high > candles[k + 1].high:
+                        prior_ref = candles[k].high if prior_ref is None else max(prior_ref, candles[k].high)
+                    elif (not is_bull_ob) and candles[k].low < candles[k - 1].low and candles[k].low < candles[k + 1].low:
+                        prior_ref = candles[k].low if prior_ref is None else min(prior_ref, candles[k].low)
+
+            if prior_ref is not None and invalidated_idx > base_idx:
+                if is_bull_ob:
+                    peak_before_inv = max(c.high for c in candles[base_idx:invalidated_idx])
+                    had_sweep = peak_before_inv > prior_ref
+                else:
+                    trough_before_inv = min(c.low for c in candles[base_idx:invalidated_idx])
+                    had_sweep = trough_before_inv < prior_ref
+
+                if had_sweep:
+                    is_breaker = True
+                else:
+                    # Kegagalan mencetak HH/LL baru (failure swing) sebelum OB ditembus = Mitigation Block
+                    is_mitigation = True
+
+                for m in range(invalidated_idx + 1, len(candles)):
+                    if is_bull_ob and candles[m].close > upper:
+                        breaker_mitigated = True
+                        break
+                    if (not is_bull_ob) and candles[m].close < lower:
+                        breaker_mitigated = True
+                        break
+
         obs.append(
             OrderBlock(
                 direction=fvg.direction,
@@ -761,11 +821,234 @@ def detect_order_blocks(
                 index=base_idx,
                 status=status,
                 invalidated_index=invalidated_idx,
+                is_breaker=is_breaker,
+                is_mitigation=is_mitigation,
+                breaker_mitigated=breaker_mitigated,
             )
         )
 
     obs.sort(key=lambda ob: ob.index)
     return obs
+
+
+def detect_bpr(
+    fvgs: Sequence[FVG],
+    candles: Sequence[Candle],
+    *,
+    max_index_distance: int = 15,
+) -> list[BPRZone]:
+    """Deteksi Balanced Price Range (BPR) dari irisan Bullish FVG dan Bearish FVG berlawanan."""
+
+    bprs: list[BPRZone] = []
+    seen_ranges: set[tuple[Decimal, Decimal]] = set()
+
+    for idx_a, a in enumerate(fvgs):
+        for b in fvgs[idx_a + 1 :]:
+            if (b.index - a.index) > max_index_distance:
+                break
+            if a.direction is b.direction:
+                continue
+            ov_low = max(a.lower, b.lower)
+            ov_high = min(a.upper, b.upper)
+            if ov_low >= ov_high:
+                continue
+            key = (ov_low, ov_high)
+            if key in seen_ranges:
+                continue
+            seen_ranges.add(key)
+
+            filled = False
+            for j in range(b.index + 1, len(candles)):
+                c = candles[j]
+                if b.direction is FVGDirection.BULLISH and c.close < ov_low:
+                    filled = True
+                    break
+                if b.direction is FVGDirection.BEARISH and c.close > ov_high:
+                    filled = True
+                    break
+
+            bprs.append(
+                BPRZone(
+                    lower=ov_low,
+                    upper=ov_high,
+                    ce=(ov_low + ov_high) / Decimal("2"),
+                    birth_time=b.birth_time,
+                    index=b.index,
+                    filled=filled,
+                )
+            )
+
+    bprs.sort(key=lambda z: z.index)
+    return bprs
+
+
+def detect_opening_gaps(candles: Sequence[Candle]) -> list[OpeningGap]:
+    """Deteksi NDOG (New Day Opening Gap) dan NWOG (New Week Opening Gap) antar candle."""
+
+    gaps: list[OpeningGap] = []
+    if len(candles) < 2:
+        return gaps
+
+    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
+    for i in range(1, len(candles)):
+        prev = candles[i - 1]
+        curr = candles[i]
+        if prev.close == curr.open:
+            continue
+        gap_delta = curr.open_time - prev.close_time
+        if gap_delta < timedelta(minutes=30):
+            continue
+
+        prev_ny = (
+            prev.close_time.replace(tzinfo=timezone.utc)
+            if prev.close_time.tzinfo is None
+            else prev.close_time.astimezone(timezone.utc)
+        ).astimezone(ny_tz)
+        curr_ny = (
+            curr.open_time.replace(tzinfo=timezone.utc)
+            if curr.open_time.tzinfo is None
+            else curr.open_time.astimezone(timezone.utc)
+        ).astimezone(ny_tz)
+
+        if gap_delta >= timedelta(hours=24) or (
+            prev_ny.weekday() == 4 and curr_ny.weekday() in (6, 0)
+        ):
+            kind = "NWOG"
+        else:
+            kind = "NDOG"
+
+        lo = min(prev.close, curr.open)
+        hi = max(prev.close, curr.open)
+        filled = False
+        for j in range(i, len(candles)):
+            c = candles[j]
+            if prev.close > curr.open and c.high >= hi:
+                filled = True
+                break
+            if prev.close < curr.open and c.low <= lo:
+                filled = True
+                break
+
+        gaps.append(
+            OpeningGap(
+                kind=kind,
+                lower=lo,
+                upper=hi,
+                ce=(lo + hi) / Decimal("2"),
+                birth_time=curr.open_time,
+                index=i,
+                filled=filled,
+            )
+        )
+    return gaps
+
+
+def detect_volume_imbalance(
+    candles: Sequence[Candle],
+    min_gap_atr_mult: Decimal,
+    *,
+    atr_value: Decimal | None = None,
+) -> list[OpeningGap]:
+    """Deteksi Volume Imbalance (celah antar body candle yang wick-nya masih bertumpukan)."""
+
+    vis: list[OpeningGap] = []
+    if len(candles) < 2:
+        return vis
+
+    threshold = (
+        min_gap_atr_mult * atr_value if atr_value is not None else Decimal("0")
+    )
+    for i in range(1, len(candles)):
+        prev = candles[i - 1]
+        curr = candles[i]
+        prev_hi = max(prev.open, prev.close)
+        prev_lo = min(prev.open, prev.close)
+        curr_hi = max(curr.open, curr.close)
+        curr_lo = min(curr.open, curr.close)
+
+        kind: OpeningGapKind | None = None
+        lo = Decimal("0")
+        hi = Decimal("0")
+        if curr_lo > prev_hi and curr.low <= prev.high:
+            kind = "VI_BULL"
+            lo, hi = prev_hi, curr_lo
+        elif curr_hi < prev_lo and curr.high >= prev.low:
+            kind = "VI_BEAR"
+            lo, hi = curr_hi, prev_lo
+        else:
+            continue
+
+        if (hi - lo) < threshold:
+            continue
+
+        filled = False
+        for j in range(i + 1, len(candles)):
+            c = candles[j]
+            if kind == "VI_BULL" and c.low <= lo:
+                filled = True
+                break
+            if kind == "VI_BEAR" and c.high >= hi:
+                filled = True
+                break
+
+        vis.append(
+            OpeningGap(
+                kind=kind,
+                lower=lo,
+                upper=hi,
+                ce=(lo + hi) / Decimal("2"),
+                birth_time=curr.open_time,
+                index=i,
+                filled=filled,
+            )
+        )
+    return vis
+
+
+def detect_rejection_blocks(
+    candles: Sequence[Candle],
+    swings: Sequence[SwingPoint],
+) -> list[RejectionBlock]:
+    """Deteksi Rejection Block (zona wick >= 50% range candle) pada swing aktif non-broken."""
+
+    blocks: list[RejectionBlock] = []
+    if not candles or not swings:
+        return blocks
+
+    for s in swings:
+        if s.status == "broken" or s.index < 0 or s.index >= len(candles):
+            continue
+        c = candles[s.index]
+        total_range = c.high - c.low
+        if total_range <= 0:
+            continue
+        body_hi = max(c.open, c.close)
+        body_lo = min(c.open, c.close)
+        if s.type is SwingType.HIGH:
+            wick = c.high - body_hi
+            if wick * Decimal("2") >= total_range and wick > 0:
+                blocks.append(
+                    RejectionBlock(
+                        direction=FVGDirection.BEARISH,
+                        lower=body_hi,
+                        upper=c.high,
+                        birth_time=c.open_time,
+                        index=s.index,
+                    )
+                )
+        else:
+            wick = body_lo - c.low
+            if wick * Decimal("2") >= total_range and wick > 0:
+                blocks.append(
+                    RejectionBlock(
+                        direction=FVGDirection.BULLISH,
+                        lower=c.low,
+                        upper=body_lo,
+                        birth_time=c.open_time,
+                        index=s.index,
+                    )
+                )
+    return blocks
 
 
 # --------------------------------------------------------------------------
@@ -895,6 +1178,135 @@ def detect_clean_turtle_soup(
                 best_candidate = (age, summary)
 
     return best_candidate[1] if best_candidate is not None else None
+
+
+def detect_cisd(
+    candles: Sequence[Candle],
+    swings: Sequence[SwingPoint],
+    *,
+    price_format: cfg.PriceFormat | None = None,
+    max_age: int = 8,
+) -> StructureSignal | None:
+    """Deteksi Change in State of Delivery (CISD) mekanis pasca-sweep likuiditas."""
+
+    if not candles or not swings:
+        return None
+
+    fmt = (price_format or cfg.PriceFormat()).fmt
+    n = len(candles)
+    best: StructureSignal | None = None
+
+    for s in reversed(swings):
+        status, age = compute_level_status_with_age(candles, s, s.type)
+        if status not in ("wick_sweep", "reclaim_sweep") or age is None:
+            continue
+        sweep_idx = n - 1 - age
+        if sweep_idx < 0 or sweep_idx >= n:
+            continue
+
+        is_bull = s.type is SwingType.LOW
+        # Untuk Bullish CISD cari candle bearish terakhir; untuk Bearish CISD cari candle bullish terakhir
+        is_delivery_candle = (
+            (lambda c: c.close < c.open) if is_bull else (lambda c: c.close > c.open)
+        )
+        cursor = sweep_idx
+        while cursor >= 0 and not is_delivery_candle(candles[cursor]):
+            if sweep_idx - cursor >= 2:
+                break
+            cursor -= 1
+        if cursor < 0 or not is_delivery_candle(candles[cursor]):
+            continue
+
+        first_idx = cursor
+        while first_idx > 0 and is_delivery_candle(candles[first_idx - 1]):
+            first_idx -= 1
+        delivery_open = candles[first_idx].open
+
+        for j in range(max(cursor + 1, sweep_idx), n):
+            confirmed = (
+                candles[j].close > delivery_open
+                if is_bull
+                else candles[j].close < delivery_open
+            )
+            if confirmed:
+                confirm_age = n - 1 - j
+                if confirm_age <= max_age:
+                    direction = (
+                        FVGDirection.BULLISH if is_bull else FVGDirection.BEARISH
+                    )
+                    lbl = "Bullish" if is_bull else "Bearish"
+                    sig = StructureSignal(
+                        kind="CISD",
+                        direction=direction,
+                        level=delivery_open,
+                        age=confirm_age,
+                        summary=f"{lbl} CISD @ {fmt(delivery_open)} ({confirm_age}c lalu)",
+                    )
+                    if best is None or confirm_age < best.age:
+                        best = sig
+                break
+
+    return best
+
+
+def detect_mss_events(
+    candles: Sequence[Candle],
+    swings: Sequence[SwingPoint],
+    fvgs: Sequence[FVG] = (),
+    *,
+    price_format: cfg.PriceFormat | None = None,
+    max_age: int = 10,
+) -> StructureSignal | None:
+    """Deteksi event Market Structure Shift (MSS / CHoCH) deterministik pasca-sweep."""
+
+    if not candles or len(swings) < 2:
+        return None
+
+    fmt = (price_format or cfg.PriceFormat()).fmt
+    n = len(candles)
+    best: StructureSignal | None = None
+
+    for s in reversed(swings):
+        status, age = compute_level_status_with_age(candles, s, s.type)
+        if status not in ("wick_sweep", "reclaim_sweep") or age is None:
+            continue
+        sweep_idx = n - 1 - age
+        if sweep_idx < 0 or sweep_idx >= n:
+            continue
+
+        is_bull = s.type is SwingType.LOW
+        opp_type = SwingType.HIGH if is_bull else SwingType.LOW
+        priors = [h for h in swings if h.type is opp_type and h.index < sweep_idx]
+        if not priors:
+            continue
+        opp = priors[-1]
+        target_dir = FVGDirection.BULLISH if is_bull else FVGDirection.BEARISH
+
+        for j in range(sweep_idx, n):
+            broke = candles[j].close > opp.price if is_bull else candles[j].close < opp.price
+            if broke:
+                confirm_age = n - 1 - j
+                if confirm_age <= max_age:
+                    has_fvg = any(
+                        f.direction is target_dir and sweep_idx <= f.index <= j + 2
+                        for f in fvgs
+                    )
+                    fvg_tag = ", +FVG" if has_fvg else ""
+                    lbl = "Bullish" if is_bull else "Bearish"
+                    op_char = ">" if is_bull else "<"
+                    sig = StructureSignal(
+                        kind="MSS",
+                        direction=target_dir,
+                        level=opp.price,
+                        age=confirm_age,
+                        summary=f"{lbl} MSS {op_char} {fmt(opp.price)} ({confirm_age}c lalu{fvg_tag})",
+                        with_fvg=has_fvg,
+                    )
+                    if best is None or confirm_age < best.age:
+                        best = sig
+                break
+
+    return best
 
 
 # --------------------------------------------------------------------------
@@ -1155,6 +1567,122 @@ def format_dealing_range_summary(
         f"- Dealing Range (Recent): {fmt(recent_low.price)}–{fmt(recent_high.price)} "
         f"| EQ (50%): {fmt(eq)} (posisi harga: {zone})"
     )
+
+
+def compute_ote_levels(
+    range_low: Decimal,
+    range_high: Decimal,
+) -> OteLevels | None:
+    """Hitung zona Optimal Trade Entry (0.618 / 0.705 / 0.786) untuk sisi Discount & Premium."""
+
+    span = range_high - range_low
+    if span <= 0:
+        return None
+    return OteLevels(
+        discount_618=range_high - Decimal("0.618") * span,
+        discount_705=range_high - Decimal("0.705") * span,
+        discount_786=range_high - Decimal("0.786") * span,
+        premium_618=range_low + Decimal("0.618") * span,
+        premium_705=range_low + Decimal("0.705") * span,
+        premium_786=range_low + Decimal("0.786") * span,
+    )
+
+
+def compute_sd_projections(
+    leg_low: Decimal,
+    leg_high: Decimal,
+) -> SdProjections | None:
+    """Hitung proyeksi Standard Deviation (-1.0, -2.0, -2.5, -4.0 SD) dari manipulation leg."""
+
+    span = leg_high - leg_low
+    if span <= 0:
+        return None
+    return SdProjections(
+        up_1=leg_high + Decimal("1.0") * span,
+        up_2=leg_high + Decimal("2.0") * span,
+        up_25=leg_high + Decimal("2.5") * span,
+        up_4=leg_high + Decimal("4.0") * span,
+        down_1=leg_low - Decimal("1.0") * span,
+        down_2=leg_low - Decimal("2.0") * span,
+        down_25=leg_low - Decimal("2.5") * span,
+        down_4=leg_low - Decimal("4.0") * span,
+    )
+
+
+def select_manipulation_leg(
+    swings: Sequence[SwingPoint],
+) -> tuple[Decimal, Decimal, FVGDirection] | None:
+    """Identifikasi manipulation leg (sweep terakhir vs swing berlawanan sebelumnya) untuk proyeksi SD."""
+
+    if len(swings) < 2:
+        return None
+    for idx in range(len(swings) - 1, 0, -1):
+        sw = swings[idx]
+        if sw.status in ("wick_sweep", "reclaim_sweep"):
+            prev = swings[idx - 1]
+            lo = min(sw.price, prev.price)
+            hi = max(sw.price, prev.price)
+            if hi > lo:
+                direction = (
+                    FVGDirection.BULLISH
+                    if sw.type is SwingType.LOW
+                    else FVGDirection.BEARISH
+                )
+                return lo, hi, direction
+    return None
+
+
+def format_ote_and_sd_summary(
+    current_price: Decimal,
+    recent_low: SwingPoint,
+    recent_high: SwingPoint,
+    *,
+    swings: Sequence[SwingPoint] = (),
+    price_format: cfg.PriceFormat | None = None,
+) -> str:
+    """Format ringkasan OTE (0.618/0.705/0.786) dari Dealing Range & proyeksi SD dari manipulation leg."""
+
+    pf = price_format or cfg.PriceFormat()
+    fmt = pf.fmt
+    ote = compute_ote_levels(recent_low.price, recent_high.price)
+    if ote is None:
+        return ""
+
+    eq = (recent_low.price + recent_high.price) / Decimal("2")
+    in_disc_ote = ote.discount_786 <= current_price <= ote.discount_618
+    in_prem_ote = ote.premium_618 <= current_price <= ote.premium_786
+
+    if current_price <= eq:
+        ote_tag = " [IN_OTE]" if in_disc_ote else ""
+        ote_part = (
+            f"OTE Discount (0.618/0.705/0.786): "
+            f"{fmt(ote.discount_618)}/{fmt(ote.discount_705)}/{fmt(ote.discount_786)}{ote_tag}"
+        )
+    else:
+        ote_tag = " [IN_OTE]" if in_prem_ote else ""
+        ote_part = (
+            f"OTE Premium (0.618/0.705/0.786): "
+            f"{fmt(ote.premium_618)}/{fmt(ote.premium_705)}/{fmt(ote.premium_786)}{ote_tag}"
+        )
+
+    manip_leg = select_manipulation_leg(swings)
+    sd_part = ""
+    if manip_leg is not None:
+        leg_lo, leg_hi, manip_dir = manip_leg
+        sd = compute_sd_projections(leg_lo, leg_hi)
+        if sd is not None:
+            if manip_dir is FVGDirection.BULLISH:
+                sd_part = (
+                    f" | SD Manip Leg Atas (-1/-2/-2.5/-4): "
+                    f"{fmt(sd.up_1)}/{fmt(sd.up_2)}/{fmt(sd.up_25)}/{fmt(sd.up_4)}"
+                )
+            else:
+                sd_part = (
+                    f" | SD Manip Leg Bawah (-1/-2/-2.5/-4): "
+                    f"{fmt(sd.down_1)}/{fmt(sd.down_2)}/{fmt(sd.down_25)}/{fmt(sd.down_4)}"
+                )
+
+    return f"- {ote_part}{sd_part}"
 
 
 def _select_boundary_cluster(
@@ -1568,6 +2096,13 @@ def build_reference_facts(
         range_high,
         price_format=price_format,
     )
+    ote_sd_summary = format_ote_and_sd_summary(
+        current_price,
+        range_low,
+        range_high,
+        swings=swings,
+        price_format=price_format,
+    )
 
     return ReferenceFacts(
         recent_high=_format_reference(
@@ -1623,6 +2158,7 @@ def build_reference_facts(
         ref_high_summary=ref_high_summary,
         ref_low_summary=ref_low_summary,
         dealing_range_summary=dealing_range_summary,
+        ote_sd_summary=ote_sd_summary,
     )
 
 
@@ -1759,7 +2295,13 @@ def analyze(
     )
 
     fvgs = tuple(detect_fvg(closed, config.fvg_atr_mult, atr_value=atr))
-    order_blocks = tuple(detect_order_blocks(closed, fvgs))
+    order_blocks = tuple(detect_order_blocks(closed, fvgs, swings=swings_with_status))
+    bprs = tuple(detect_bpr(fvgs, closed))
+    rejection_blocks = tuple(detect_rejection_blocks(closed, swings_with_status))
+    opening_gaps = tuple(detect_opening_gaps(closed))
+    volume_imbalances = tuple(
+        detect_volume_imbalance(closed, config.fvg_atr_mult, atr_value=atr)
+    )
 
     tol = (
         config.equal_levels_atr_mult * atr if atr is not None else Decimal("0")
@@ -1828,6 +2370,17 @@ def analyze(
         swings_with_status,
         price_format=config.price_format,
     )
+    cisd_signal = detect_cisd(
+        closed,
+        swings_with_status,
+        price_format=config.price_format,
+    )
+    mss_signal = detect_mss_events(
+        closed,
+        swings_with_status,
+        fvgs,
+        price_format=config.price_format,
+    )
 
     analysis = TimeframeAnalysis(
         timeframe=timeframe,
@@ -1862,5 +2415,11 @@ def analyze(
         range_box=range_box,
         volatility=volatility,
         turtle_soup_signal=turtle_soup_signal,
+        bprs=bprs,
+        cisd_signal=cisd_signal,
+        mss_signal=mss_signal,
+        rejection_blocks=rejection_blocks,
+        opening_gaps=opening_gaps,
+        volume_imbalances=volume_imbalances,
     )
     return analysis, emitted_table(closed, stats.emitted_count), stats

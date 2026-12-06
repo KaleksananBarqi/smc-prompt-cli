@@ -9,9 +9,13 @@ tidak dapat dihubungi atau tidak mencantumkan simbol tersebut.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from dataclasses import replace
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any, Literal, Sequence
 
 import requests
@@ -24,11 +28,16 @@ from .mexc_source import MexcSource
 from .models import Candle, SwingType
 from .mt5_source import Mt5Source
 from .oanda_source import OandaSource
-from .quarterly_theory import SSMTResult, detect_sequential_smt
+from .quarterly_theory import (
+    SSMTResult,
+    detect_advanced_smt_cracks,
+    detect_sequential_smt,
+)
 from .structure_analyzer import analyze
 from .twelvedata_source import TwelveDataSource
 
 _BTC_SYMBOLS: frozenset[str] = frozenset({"BTCUSDT", "BTCUSDC", "BTCUSD", "BTCBUSD"})
+_INVERSE_SMT_SYMBOLS: frozenset[str] = frozenset({"DXY", "USDX", "USDOLLAR", "DXYUSD"})
 _STANDARD_CRYPTO_ADAPTERS = (DataFetcher, BitunixSource, MexcSource, GateSource)
 _CRYPTO_SOURCE_CLASSES: dict[str, type[Any]] = {
     cfg.PROVIDER_BINANCE: DataFetcher,
@@ -55,6 +64,20 @@ _DEFAULT_SMT_PAIRS: dict[str, str] = {
     "USTEC": "US500",
     "US500": "US100",
     "SPX500": "US100",
+}
+
+_DEFAULT_SMT_TRIADS: dict[str, tuple[str, ...]] = {
+    "EURUSD": ("GBPUSD", "DXY"),
+    "GBPUSD": ("EURUSD", "DXY"),
+    "XAUUSD": ("XAGUSD", "DXY"),
+    "XAGUSD": ("XAUUSD", "DXY"),
+    "BTCUSDT": ("ETHUSDT", "SOLUSDT"),
+    "ETHUSDT": ("BTCUSDT", "SOLUSDT"),
+    "US100": ("US500", "US30"),
+    "NAS100": ("US500", "US30"),
+    "USTEC": ("US500", "US30"),
+    "US500": ("US100", "US30"),
+    "SPX500": ("US100", "US30"),
 }
 
 _MT5_BASE_SUFFIX_RE = re.compile(
@@ -110,11 +133,20 @@ def format_open_interest(oi: Decimal | float | int | str) -> str:
     return f"{dec:.2f}"
 
 
+_OI_CACHE_MIN_AGE_S = 3.0 * 3600
+_OI_CACHE_MAX_AGE_S = 5.5 * 3600
+_OI_CACHE_TARGET_AGE_S = 4.0 * 3600
+_OI_CACHE_RETENTION_S = 48.0 * 3600
+_OI_CACHE_APPEND_GAP_S = 300.0
+
+
 def format_oi_delta(
     prev_oi: Decimal | float | int | str,
     latest_oi: Decimal | float | int | str,
+    *,
+    label: str = "4H",
 ) -> str:
-    """Hitung dan format perubahan persentase Open Interest 4H (contoh: ``(+2.45% 4H)``)."""
+    """Hitung dan format perubahan persentase Open Interest (contoh: ``(+2.45% 4H)``)."""
 
     prev = _to_decimal(prev_oi)
     latest = _to_decimal(latest_oi)
@@ -122,7 +154,105 @@ def format_oi_delta(
         return ""
     pct = ((latest - prev) / prev) * Decimal("100")
     sign = "+" if pct >= 0 else "-"
-    return f"({sign}{abs(pct):.2f}% 4H)"
+    return f"({sign}{abs(pct):.2f}% {label})"
+
+
+def resolve_cached_oi_delta(
+    provider: str,
+    symbol: str,
+    current_oi: Decimal | float | int | str | None,
+    *,
+    now_utc: datetime | None = None,
+    cache_dir: Path | None = None,
+) -> str:
+    """Catat snapshot OI lokal dan hitung estimasi ``OI Delta ~4H`` secara fail-open untuk exchange tanpa REST OI history."""
+
+    if cache_dir is None and os.environ.get("SMC_DISABLE_OI_CACHE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return ""
+
+    current_dec = _to_decimal(current_oi)
+    if current_dec is None or current_dec <= 0:
+        return ""
+
+    now_dt = now_utc or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    now_ts = now_dt.timestamp()
+
+    env_dir = os.environ.get("SMC_OI_CACHE_DIR", "").strip()
+    base_dir = cache_dir or (
+        Path(env_dir)
+        if env_dir
+        else Path.home() / ".cache" / "smc-prompt-cli" / "oi_snapshots"
+    )
+    safe_provider = re.sub(r"[^a-z0-9_-]+", "_", provider.strip().lower()).strip("_") or "exchange"
+    safe_symbol = re.sub(r"[^A-Za-z0-9._-]+", "_", symbol.strip().upper()).strip("_") or "UNKNOWN"
+    cache_path = base_dir / f"{safe_provider}_{safe_symbol}.json"
+
+    records: list[dict[str, Any]] = []
+    try:
+        if cache_path.is_file():
+            loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                for item in loaded:
+                    if not isinstance(item, dict):
+                        continue
+                    ts_raw = item.get("ts")
+                    oi_raw = _to_decimal(item.get("oi"))
+                    if not isinstance(ts_raw, (int, float)) or oi_raw is None or oi_raw <= 0:
+                        continue
+                    age = now_ts - float(ts_raw)
+                    if 0 <= age <= _OI_CACHE_RETENTION_S:
+                        records.append({"ts": float(ts_raw), "oi": str(oi_raw)})
+    except Exception:
+        records = []
+
+    best_oi: Decimal | None = None
+    best_diff: float | None = None
+    for item in records:
+        age = now_ts - float(item["ts"])
+        if _OI_CACHE_MIN_AGE_S <= age <= _OI_CACHE_MAX_AGE_S:
+            diff = abs(age - _OI_CACHE_TARGET_AGE_S)
+            if best_diff is None or diff < best_diff:
+                cand = _to_decimal(item["oi"])
+                if cand is not None and cand > 0:
+                    best_diff = diff
+                    best_oi = cand
+
+    delta_str = format_oi_delta(best_oi, current_dec, label="~4H") if best_oi is not None else ""
+
+    latest_ts = max((float(r["ts"]) for r in records), default=None)
+    if latest_ts is None or (now_ts - latest_ts) >= _OI_CACHE_APPEND_GAP_S:
+        records.append({"ts": round(now_ts, 3), "oi": str(current_dec)})
+        records.sort(key=lambda r: float(r["ts"]))
+        try:
+            base_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = cache_path.with_suffix(f".{os.getpid()}.tmp")
+            tmp_path.write_text(json.dumps(records, ensure_ascii=True), encoding="utf-8")
+            os.replace(tmp_path, cache_path)
+        except Exception:
+            pass
+
+    return delta_str
+
+
+def format_basis_pct(
+    mark_price: Decimal | float | int | str | None,
+    index_price: Decimal | float | int | str | None,
+) -> str:
+    """Hitung dan format Spot-Perp Basis dalam persen (contoh: ``+0.025%``)."""
+
+    mark = _to_decimal(mark_price)
+    index = _to_decimal(index_price)
+    if mark is None or index is None or index <= 0:
+        return ""
+    pct = ((mark - index) / index) * Decimal("100")
+    sign = "+" if pct >= 0 else "-"
+    return f"{sign}{abs(pct):.3f}%"
 
 
 def format_derivatives_context_line(
@@ -131,8 +261,12 @@ def format_derivatives_context_line(
     funding_rate: Decimal | float | int | str | None = None,
     open_interest: Decimal | float | int | str | None = None,
     oi_delta_4h: str | None = None,
+    mark_price: Decimal | float | int | str | None = None,
+    index_price: Decimal | float | int | str | None = None,
+    taker_buy_sell_ratio: Decimal | float | int | str | None = None,
+    top_ls_ratio: Decimal | float | int | str | None = None,
 ) -> str:
-    """Rakit baris tunggal ringkasan konteks derivatif untuk header prompt."""
+    """Rakit baris tunggal ringkasan konteks derivatif & orderflow untuk header prompt."""
 
     funding_dec = _to_decimal(funding_rate)
     oi_dec = _to_decimal(open_interest)
@@ -142,9 +276,22 @@ def format_derivatives_context_line(
     funding_str = format_funding_rate(funding_dec) if funding_dec is not None else "n/a"
     oi_str = format_open_interest(oi_dec) if oi_dec is not None else "n/a"
     delta_suffix = f" {oi_delta_4h.strip()}" if oi_delta_4h and oi_delta_4h.strip() else ""
+
+    extras: list[str] = []
+    basis_str = format_basis_pct(mark_price, index_price)
+    if basis_str:
+        extras.append(f"Basis: {basis_str}")
+    taker_dec = _to_decimal(taker_buy_sell_ratio)
+    if taker_dec is not None:
+        extras.append(f"Taker B/S: {taker_dec:.2f}")
+    top_dec = _to_decimal(top_ls_ratio)
+    if top_dec is not None:
+        extras.append(f"Top L/S: {top_dec:.2f}")
+
+    extra_suffix = f" | {' | '.join(extras)}" if extras else ""
     return (
         f"- **Konteks Derivatif ({source_label}):** "
-        f"Funding: {funding_str} | OI: {oi_str}{delta_suffix}"
+        f"Funding: {funding_str} | OI: {oi_str}{delta_suffix}{extra_suffix}"
     )
 
 
@@ -188,6 +335,8 @@ def _format_adapter_derivatives_info(
     info: Any,
     *,
     default_label: str,
+    cache_provider: str | None = None,
+    cache_symbol: str | None = None,
 ) -> str:
     """Format payload hasil ``fetch_derivatives_info()`` dari adapter bursa menjadi satu baris."""
 
@@ -202,12 +351,26 @@ def _format_adapter_derivatives_info(
         latest_oi = info.get("latest_open_interest")
         if prev_oi is not None and latest_oi is not None:
             oi_delta = format_oi_delta(prev_oi, latest_oi)
+        elif (
+            cache_provider
+            and cache_symbol
+            and info.get("open_interest") is not None
+        ):
+            oi_delta = resolve_cached_oi_delta(
+                cache_provider,
+                cache_symbol,
+                info.get("open_interest"),
+            )
 
     return format_derivatives_context_line(
         source_label=str(info.get("source_label") or default_label),
         funding_rate=info.get("funding_rate"),
         open_interest=info.get("open_interest"),
         oi_delta_4h=oi_delta,
+        mark_price=info.get("mark_price"),
+        index_price=info.get("index_price"),
+        taker_buy_sell_ratio=info.get("taker_buy_sell_ratio"),
+        top_ls_ratio=info.get("top_ls_ratio"),
     )
 
 
@@ -298,6 +461,8 @@ def fetch_derivatives_context(
             return _format_adapter_derivatives_info(
                 fallback_adapter.fetch_derivatives_info(),
                 default_label=config.provider_label,
+                cache_provider=config.provider,
+                cache_symbol=config.symbol,
             )
     except (Exception, AssertionError):
         return ""
@@ -348,13 +513,26 @@ def resolve_default_smt_pair(
     return cfg.provider_symbol(provider, target)
 
 
-def _ssmt_cycle_for_interval(interval: str) -> Literal["90m", "Daily", "Weekly"] | None:
+def is_inverse_smt_symbol(symbol: str, *, explicit_inverse: bool = False) -> bool:
+    """Kembalikan True jika simbol korelasi bersifat invers (seperti DXY) atau dipaksa eksplisit."""
+
+    if explicit_inverse:
+        return True
+    norm = _normalize_symbol_key(symbol)
+    return any(norm.startswith(inv) for inv in _INVERSE_SMT_SYMBOLS)
+
+
+def _ssmt_cycle_for_interval(
+    interval: str,
+) -> Literal["90m", "Daily", "Weekly", "Monthly"] | None:
     if interval == "5m":
         return "90m"
     if interval == "15m":
         return "Daily"
-    if interval in ("1h", "4h"):
+    if interval == "1h":
         return "Weekly"
+    if interval == "4h":
+        return "Monthly"
     return None
 
 
@@ -362,12 +540,106 @@ def _summarize_ssmt_results(results: Sequence[SSMTResult], *, checked: bool) -> 
     if not results:
         return "None" if checked else ""
 
-    cycle_rank = {"90m": 0, "Daily": 1, "Weekly": 2}
+    kind_rank = {
+        "Hidden SSMT": 0,
+        "Normal SSMT": 1,
+        "PG": 2,
+        "PSP": 3,
+        "SMT MSS": 4,
+        "SMT Fill": 5,
+        "PC": 6,
+    }
+    cycle_rank = {"90m": 0, "Daily": 1, "Weekly": 2, "Monthly": 3, "Crack": 4}
     prioritized = sorted(
         results,
-        key=lambda r: (0 if "Hidden" in r.kind else 1, cycle_rank.get(r.cycle, 3)),
+        key=lambda r: (kind_rank.get(r.kind, 7), cycle_rank.get(r.cycle, 5)),
     )
-    return "; ".join(r.detail for r in prioritized[:2])
+    return "; ".join(r.detail for r in prioritized[:3])
+
+
+def resolve_smt_peers(
+    symbol: str,
+    *,
+    provider: str,
+    mt5_symbol_suffix: str = "",
+    smt_pair: str | None = None,
+    smt_triad: bool = False,
+) -> list[str]:
+    """Resolusi daftar pasangan pembanding (1 pasangan default atau Triad 2 pasangan)."""
+
+    explicit = smt_pair.strip() if smt_pair and smt_pair.strip() else None
+    if explicit:
+        raw_parts = [p.strip() for p in explicit.split(",") if p.strip()]
+        peers: list[str] = []
+        for p in raw_parts:
+            if provider == cfg.PROVIDER_MT5:
+                peers.append(p)
+            else:
+                peers.append(cfg.provider_symbol(provider, p) if "/" not in p and "_" not in p else p)
+        return peers[:2]
+
+    if smt_triad:
+        raw = (symbol or "").strip()
+        suffix = ""
+        core = raw
+        if provider == cfg.PROVIDER_MT5:
+            clean_cfg_suffix = (mt5_symbol_suffix or "").strip()
+            m = _MT5_BASE_SUFFIX_RE.match(raw)
+            if m:
+                core = m.group(1)
+                suffix = m.group(2) or clean_cfg_suffix
+            elif clean_cfg_suffix:
+                suffix = clean_cfg_suffix
+        base = _normalize_symbol_key(core)
+        triad = _DEFAULT_SMT_TRIADS.get(base)
+        if triad:
+            out: list[str] = []
+            for target in triad:
+                if provider == cfg.PROVIDER_MT5:
+                    out.append(f"{target}{suffix}")
+                else:
+                    out.append(cfg.provider_symbol(provider, target))
+            return out
+
+    single = resolve_default_smt_pair(
+        symbol, provider=provider, mt5_symbol_suffix=mt5_symbol_suffix
+    )
+    return [single] if single else []
+
+
+def compute_offline_smt_context(
+    *,
+    pair_label: str,
+    interval: str,
+    asset_candles: Sequence[Candle],
+    pair_candles: Sequence[Candle],
+    inverse: bool = False,
+) -> str:
+    """Hitung ringkasan SSMT & Cracks Lanjutan deterministik dari dua deret candle offline."""
+
+    cycle = _ssmt_cycle_for_interval(interval)
+    if cycle is None or not asset_candles or not pair_candles:
+        return ""
+    results = detect_sequential_smt(
+        asset_candles,
+        pair_candles,
+        timeframe=interval,
+        cycle=cycle,
+        benchmark_label=pair_label,
+        inverse=inverse,
+    )
+    results.extend(
+        detect_advanced_smt_cracks(
+            asset_candles,
+            pair_candles,
+            timeframe=interval,
+            benchmark_label=pair_label,
+            inverse=inverse,
+        )
+    )
+    summary = _summarize_ssmt_results(results, checked=True)
+    inv_suffix = " · Invers" if inverse else ""
+    return f"- **Korelasi SSMT (vs {pair_label} · Offline CSV{inv_suffix}):** {summary}"
 
 
 def _compute_ssmt_summary(
@@ -400,6 +672,14 @@ def _compute_ssmt_summary(
                         benchmark_label="BTC",
                     )
                 )
+                results.extend(
+                    detect_advanced_smt_cracks(
+                        asset_mtf_raw,
+                        btc_mtf_raw,
+                        timeframe=btc_config.mtf_interval,
+                        benchmark_label="BTC",
+                    )
+                )
             except (Exception, AssertionError):
                 pass
 
@@ -417,6 +697,14 @@ def _compute_ssmt_summary(
                         btc_ltf_raw,
                         timeframe=btc_config.ltf_interval,
                         cycle=ltf_cycle,
+                        benchmark_label="BTC",
+                    )
+                )
+                results.extend(
+                    detect_advanced_smt_cracks(
+                        asset_ltf_raw,
+                        btc_ltf_raw,
+                        timeframe=btc_config.ltf_interval,
                         benchmark_label="BTC",
                     )
                 )
@@ -683,40 +971,52 @@ def fetch_smt_correlation_context(
     asset_mtf_raw: Sequence[Candle] | None = None,
     asset_ltf_raw: Sequence[Candle] | None = None,
     smt_pair: str | None = None,
+    smt_inverse: bool = False,
+    smt_triad: bool = False,
     no_smt: bool = False,
     offline_mode: bool = False,
     mt5_symbol_suffix: str = "",
     session: requests.Session | None = None,
 ) -> str:
-    """Ambil ringkasan korelasi SSMT mode SSMT-Focused untuk pair non-altcoin (fail-open)."""
+    """Ambil ringkasan korelasi SSMT & Cracks Lanjutan (1-on-1 atau Triad 3-Aset, fail-open)."""
 
     if offline_mode or no_smt:
         return ""
 
     explicit_pair = smt_pair.strip() if smt_pair and smt_pair.strip() else None
 
-    # Twelve Data free tier terbatas (8 req/menit) -> hanya opt-in via --smt-pair
-    if config.provider == cfg.PROVIDER_TWELVEDATA and not explicit_pair:
+    # Twelve Data free tier terbatas (8 req/menit) -> hanya opt-in via --smt-pair / --smt-triad
+    if config.provider == cfg.PROVIDER_TWELVEDATA and not explicit_pair and not smt_triad:
         return ""
 
-    # Altcoin tanpa override atau override ke BTCUSDT sudah ditangani fetch_btc_benchmark_context
-    if config.provider in cfg.CRYPTO_FAILOVER_CHAIN and not _is_btc_symbol(config.symbol):
+    # Altcoin tanpa override dan tanpa triad sudah ditangani fetch_btc_benchmark_context
+    if (
+        config.provider in cfg.CRYPTO_FAILOVER_CHAIN
+        and not _is_btc_symbol(config.symbol)
+        and not smt_triad
+    ):
         if not explicit_pair or _is_btc_symbol(explicit_pair):
             return ""
 
-    pair_symbol = explicit_pair or resolve_default_smt_pair(
+    peers = resolve_smt_peers(
         config.symbol,
         provider=config.provider,
         mt5_symbol_suffix=mt5_symbol_suffix,
+        smt_pair=explicit_pair,
+        smt_triad=smt_triad,
     )
-    if not pair_symbol:
-        return ""
-
-    if _normalize_symbol_key(pair_symbol) == _normalize_symbol_key(config.symbol):
+    peers = [
+        p
+        for p in peers
+        if _normalize_symbol_key(p) != _normalize_symbol_key(config.symbol)
+    ]
+    if not peers:
         return ""
 
     # Pilih maksimal 2 timeframe sync (MTF / LTF) yang cocok dengan siklus QT
-    sync_tasks: list[tuple[str, Literal["90m", "Daily", "Weekly"], Sequence[Candle], int]] = []
+    sync_tasks: list[
+        tuple[str, Literal["90m", "Daily", "Weekly", "Monthly"], Sequence[Candle], int]
+    ] = []
     seen_intervals: set[str] = set()
     for interval, raw_series, fetch_limit in (
         (config.ltf_interval, asset_ltf_raw, config.ltf_fetch_limit),
@@ -733,44 +1033,80 @@ def fetch_smt_correlation_context(
         return ""
 
     try:
-        pair_config = replace(config, symbol=pair_symbol, retry_max=1)
-        pair_fetcher = _build_pair_fetcher(
-            pair_config,
-            active_fetcher=active_fetcher,
-            session=session,
-            mt5_symbol_suffix=mt5_symbol_suffix,
-        )
-        if pair_fetcher is None:
-            return ""
+        all_results: list[SSMTResult] = []
+        peer_labels: list[str] = []
+        cracked_peers = 0
+        checked_peers = 0
 
-        pair_display = pair_symbol
-        if config.provider == cfg.PROVIDER_MT5 and hasattr(pair_fetcher, "validate_symbol"):
-            meta = pair_fetcher.validate_symbol()
-            if getattr(meta, "symbol", ""):
-                pair_display = str(meta.symbol)
-
-        results: list[SSMTResult] = []
-        checked = False
-        for interval, cycle, asset_raw, fetch_limit in sync_tasks:
-            try:
-                pair_raw = pair_fetcher.fetch_klines(interval, fetch_limit)
-                checked = True
-                results.extend(
-                    detect_sequential_smt(
-                        asset_raw,
-                        pair_raw,
-                        timeframe=interval,
-                        cycle=cycle,
-                        benchmark_label=pair_display,
-                    )
-                )
-            except (Exception, AssertionError):
+        for peer_symbol in peers:
+            pair_config = replace(config, symbol=peer_symbol, retry_max=1)
+            pair_fetcher = _build_pair_fetcher(
+                pair_config,
+                active_fetcher=active_fetcher,
+                session=session,
+                mt5_symbol_suffix=mt5_symbol_suffix,
+            )
+            if pair_fetcher is None:
                 continue
 
-        if not checked:
+            pair_display = peer_symbol
+            if config.provider == cfg.PROVIDER_MT5 and hasattr(pair_fetcher, "validate_symbol"):
+                try:
+                    meta = pair_fetcher.validate_symbol()
+                    if getattr(meta, "symbol", ""):
+                        pair_display = str(meta.symbol)
+                except (Exception, AssertionError):
+                    continue
+
+            inverse_mode = is_inverse_smt_symbol(
+                pair_display, explicit_inverse=smt_inverse
+            )
+            peer_results: list[SSMTResult] = []
+            peer_checked = False
+            for interval, cycle, asset_raw, fetch_limit in sync_tasks:
+                try:
+                    pair_raw = pair_fetcher.fetch_klines(interval, fetch_limit)
+                    peer_checked = True
+                    peer_results.extend(
+                        detect_sequential_smt(
+                            asset_raw,
+                            pair_raw,
+                            timeframe=interval,
+                            cycle=cycle,
+                            benchmark_label=pair_display,
+                            inverse=inverse_mode,
+                        )
+                    )
+                    peer_results.extend(
+                        detect_advanced_smt_cracks(
+                            asset_raw,
+                            pair_raw,
+                            timeframe=interval,
+                            benchmark_label=pair_display,
+                            inverse=inverse_mode,
+                        )
+                    )
+                except (Exception, AssertionError):
+                    continue
+
+            if peer_checked:
+                checked_peers += 1
+                label_item = f"{pair_display} [Invers]" if inverse_mode else pair_display
+                peer_labels.append(label_item)
+                if peer_results:
+                    cracked_peers += 1
+                    all_results.extend(peer_results)
+
+        if checked_peers == 0:
             return ""
 
-        summary = _summarize_ssmt_results(results, checked=True)
-        return f"- **Korelasi SSMT (vs {pair_display} · {config.provider_label}):** {summary}"
+        summary = _summarize_ssmt_results(all_results, checked=True)
+        peers_str = " + ".join(peer_labels)
+        if len(peer_labels) >= 2:
+            return (
+                f"- **Korelasi Triad ({peers_str} · {config.provider_label} | "
+                f"{cracked_peers}/{checked_peers} konfirmasi crack):** {summary}"
+            )
+        return f"- **Korelasi SSMT (vs {peers_str} · {config.provider_label}):** {summary}"
     except (Exception, AssertionError):
         return ""

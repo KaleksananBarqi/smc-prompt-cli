@@ -36,8 +36,8 @@ LTF_CSV = FIXTURE_DIR / "ltf_hourly.csv"
 #: Diregenerasi dari 3-fixture offline render (HTF + MTF + LTF) pasca penambahan
 #: blok konteks Quarterly Theory (Tier 1 + Tier 2) dan aturan IFVG/Turtle Soup
 #: di prompt_template.j2.
-GOLDEN_SHA256 = "d748c883ea7c182cd108c11d90343b3c4d4e307d985567233a29b1d34609cb2e"
-GOLDEN_BYTES = 27973
+GOLDEN_SHA256 = "5c053dae47019e534a7b006f49f31c86866e5fe895fc8d0933c175310f26edbf"
+GOLDEN_BYTES = 29656
 
 BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -103,3 +103,10 @@ def _no_clipboard(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr("smc_prompt.output.copy_to_clipboard", _noop)
+
+
+@pytest.fixture(autouse=True)
+def _disable_oi_snapshot_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate tests from reading/writing local user OI snapshot cache by default."""
+
+    monkeypatch.setenv("SMC_DISABLE_OI_CACHE", "1")

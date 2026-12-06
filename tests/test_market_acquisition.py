@@ -267,3 +267,31 @@ def test_acquire_market_snapshot_symbol_not_found_does_not_failover() -> None:
         )
 
     assert attempts == ["binance"]
+
+
+def test_acquire_market_snapshot_syncs_qt_and_smt_to_review_and_offline_smt_csv(
+    tmp_path,
+) -> None:
+    """Memastikan mode candles_only (--review) juga menerima QT + offline --smt-csv tanpa jaringan."""
+    from tests.conftest import HTF_CSV, LTF_CSV, MTF_CSV
+
+    config = cfg.build_config(
+        "BTCUSDT",
+        htf_interval="1d",
+        mtf_interval="4h",
+        ltf_interval="1h",
+    )
+    snap = acquire_market_snapshot(
+        config,
+        mode="candles_only",
+        offline_mode=True,
+        offline_htf=str(HTF_CSV),
+        offline_mtf=str(MTF_CSV),
+        offline_ltf=str(LTF_CSV),
+        single_interval="1h",
+        single_candles=40,
+        smt_pair="ETHUSDT",
+        smt_csv=str(LTF_CSV),
+    )
+    assert "**Konteks Waktu QT" in snap.qt_context_block
+    assert "Korelasi SSMT (vs ETHUSDT · Offline CSV)" in snap.smt_context_line

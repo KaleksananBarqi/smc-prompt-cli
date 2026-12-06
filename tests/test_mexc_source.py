@@ -173,3 +173,29 @@ def test_mexc_server_error_500_raises_network_error(base_config: cfg.Config) -> 
     source = MexcSource(base_config, session=session)
     with pytest.raises(NetworkError, match="Internal system error"):
         source.validate_symbol()
+
+
+def test_mexc_fetch_derivatives_info_extracts_basis_fields(
+    base_config: cfg.Config,
+) -> None:
+    session = MagicMock(spec=requests.Session)
+    response = MagicMock(spec=requests.Response)
+    response.status_code = 200
+    response.json.return_value = {
+        "success": True,
+        "code": 0,
+        "data": {
+            "symbol": "BTC_USDT",
+            "fundingRate": "0.00012",
+            "holdVol": "980000",
+            "fairPrice": "90045.0",
+            "indexPrice": "90000.0",
+        },
+    }
+    session.get.return_value = response
+
+    info = MexcSource(base_config, session=session).fetch_derivatives_info()
+    assert info["funding_rate"] == "0.00012"
+    assert info["open_interest"] == "980000"
+    assert info["mark_price"] == "90045.0"
+    assert info["index_price"] == "90000.0"

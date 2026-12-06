@@ -28,3 +28,6 @@ Accepted
 ## Konsekuensi
 - **Positif:** LLM menerima fakta waktu & harga QT yang presisi dari jendela fetch penuh tanpa memperbesar tabel CSV; trigger IFVG/Turtle Soup serta korelasi SSMT altcoin-BTC maupun pair non-altcoin tersedia otomatis tanpa mengubah struktur Tabel Trading Plan Bagian 5.
 - **Terkendali:** `GOLDEN_SHA256` & `GOLDEN_BYTES` pada `tests/conftest.py` diperbarui terencana mengikuti perubahan template dan injeksi `QT_CONTEXT_BLOCK`, sedangkan `SMT_CONTEXT_LINE` kosong pada mode offline sehingga tidak mengubah *golden hash*.
+
+## Relasi dengan ADR Lanjutan
+- Keputusan pemetaan `4h → Weekly` dan kebijakan opt-in Twelve Data (`--smt-pair` saja) pada butir 3 di atas **diamandemen oleh [ADR-0009](0009-core-ict-breakers-cisd-mss-ote-and-gaps.md)**: `4h` dipetakan ke **`Monthly SSMT`** sesuai tabel *Timeframe Sync*, dan Twelve Data juga menerima opt-in eksplisit via `--smt-triad`.

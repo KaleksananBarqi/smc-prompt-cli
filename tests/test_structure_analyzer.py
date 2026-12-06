@@ -639,3 +639,157 @@ def test_detect_clean_turtle_soup_bullish_vs_weak_rejection() -> None:
     ]
     assert detect_clean_turtle_soup(candles_weak, [swing_lo]) is None
 
+
+def test_p1_breaker_block_after_extension_and_render() -> None:
+    from smc_prompt.models import FVGDirection
+    from smc_prompt.structure_analyzer import (
+        detect_fvg,
+        detect_order_blocks,
+        detect_rejection_blocks,
+    )
+    from smc_prompt.template_renderer import _render_ob_table
+
+    # 1) Breaker Block: ada swing high terdahulu (116 di idx 1) yang disapu di idx 5 (122 > 116)
+    # sebelum Bull OB (idx 2: 95..102) ditembus penuh oleh close 90 di idx 6 -> BEAR_BREAKER
+    candles = [
+        make_candle(0, "110", "98", open_="100", close="108"),
+        make_candle(1, "116", "105", open_="108", close="112"),  # local swing high 116
+        make_candle(2, "102", "95", open_="101", close="96"),   # base bearish Bull OB
+        make_candle(3, "112", "100", open_="100", close="110"),
+        make_candle(4, "115", "105", open_="110", close="114"),
+        make_candle(5, "122", "108", open_="114", close="109"), # sweep high 116!
+        make_candle(6, "110", "89", open_="109", close="90"),   # close < 95 -> BEAR_BREAKER
+    ]
+    fvgs = detect_fvg(candles, Decimal("0"))
+    obs = detect_order_blocks(candles, fvgs)
+    assert len(obs) == 1
+    assert obs[0].status == "invalidated"
+    assert obs[0].is_breaker is True
+    assert obs[0].is_mitigation is False
+    assert obs[0].breaker_mitigated is False
+
+    pf = cfg.PriceFormat(tick_decimals=1)
+    rendered = _render_ob_table(obs, htf=False, total_candles=7, price_format=pf)
+    assert "BEAR_BREAKER" in rendered
+    assert "breaker(0c)" in rendered
+
+    # 2) Mitigation Block: failure swing (peak 115 <= prior swing high 118) lalu close < 95 -> BEAR_MITIGATION
+    mit_candles = [
+        make_candle(0, "110", "98", open_="100", close="108"),
+        make_candle(1, "118", "105", open_="108", close="112"),  # swing high 118
+        make_candle(2, "102", "95", open_="101", close="96"),   # Bull OB
+        make_candle(3, "112", "100", open_="100", close="110"),
+        make_candle(4, "115", "105", open_="110", close="114"), # peak 115 gagal tembus 118!
+        make_candle(5, "110", "89", open_="114", close="90"),   # close < 95 -> BEAR_MITIGATION
+    ]
+    mit_obs = detect_order_blocks(mit_candles, detect_fvg(mit_candles, Decimal("0")))
+    assert len(mit_obs) == 1
+    assert mit_obs[0].is_breaker is False
+    assert mit_obs[0].is_mitigation is True
+    assert "BEAR_MITIGATION" in _render_ob_table(mit_obs, htf=False, total_candles=6, price_format=pf)
+
+    # 3) Rejection Block: wick >= 50% range candle pada swing aktif
+    rb_candles = [
+        make_candle(0, "105", "95", open_="100", close="102"),
+        make_candle(1, "112", "100", open_="101", close="103"),  # upper wick 9 dari range 12 (75%)
+    ]
+    rbs = detect_rejection_blocks(rb_candles, [make_swing(1, "112", SwingType.HIGH)])
+    assert len(rbs) == 1
+    assert rbs[0].direction is FVGDirection.BEARISH
+    assert rbs[0].lower == Decimal("103") and rbs[0].upper == Decimal("112")
+
+
+def test_p1_bpr_ote_sd_cisd_mss_and_opening_gaps() -> None:
+    from datetime import datetime, timedelta, timezone
+    from smc_prompt.models import Candle, FVGDirection, SwingPoint
+    from smc_prompt.structure_analyzer import (
+        compute_ote_levels,
+        compute_sd_projections,
+        detect_bpr,
+        detect_cisd,
+        detect_fvg,
+        detect_mss_events,
+        detect_opening_gaps,
+        detect_volume_imbalance,
+        format_ote_and_sd_summary,
+    )
+
+    # 1) BPR: Bull FVG [102..108] lalu Bear FVG [104..107] -> irisan [104..107]
+    bpr_candles = [
+        make_candle(0, "102", "98", open_="99", close="101"),
+        make_candle(1, "109", "101", open_="101", close="108"),
+        make_candle(2, "110", "108", open_="108", close="109"),
+        make_candle(3, "109", "107", open_="109", close="107.5"),
+        make_candle(4, "108", "100", open_="107.5", close="101"),
+        make_candle(5, "104", "99", open_="101", close="100"),
+    ]
+    fvgs = detect_fvg(bpr_candles, Decimal("0"))
+    bprs = detect_bpr(fvgs, bpr_candles)
+    assert len(bprs) == 1
+    assert bprs[0].lower == Decimal("104")
+    assert bprs[0].upper == Decimal("107")
+    assert bprs[0].ce == Decimal("105.5")
+
+    # 2) OTE & SD berbasis manipulation leg
+    ote = compute_ote_levels(Decimal("100"), Decimal("200"))
+    assert ote is not None
+    assert ote.discount_618 == Decimal("138.200")
+    assert ote.discount_705 == Decimal("129.500")
+    assert ote.discount_786 == Decimal("121.400")
+    sd = compute_sd_projections(Decimal("100"), Decimal("120"))
+    assert sd is not None
+    assert sd.up_1 == Decimal("140.0")
+    assert sd.up_2 == Decimal("160.0")
+
+    base_t = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    sw_lo = SwingPoint(0, base_t, Decimal("100"), SwingType.LOW, status="wick_sweep")
+    sw_hi = SwingPoint(1, base_t + timedelta(hours=1), Decimal("200"), SwingType.HIGH)
+    # Manipulation leg [180..100] setelah sw_hi=180 & sw_lo=100(wick_sweep) -> SD dihitung dari leg 100..180, bukan Dealing Range 100..200
+    manip_hi = SwingPoint(0, base_t, Decimal("180"), SwingType.HIGH)
+    manip_lo = SwingPoint(1, base_t + timedelta(hours=1), Decimal("100"), SwingType.LOW, status="wick_sweep")
+    ote_line = format_ote_and_sd_summary(
+        Decimal("130"),
+        sw_lo,
+        sw_hi,
+        swings=[manip_hi, manip_lo],
+        price_format=cfg.PriceFormat(tick_decimals=1),
+    )
+    assert "[IN_OTE]" in ote_line
+    assert "SD Manip Leg Atas (-1/-2/-2.5/-4): 260.0/340.0/380.0/500.0" in ote_line
+
+    # 3) CISD & MSS pasca-sweep LOW (mengembalikan StructureSignal terstruktur)
+    swings = [
+        make_swing(1, "100", SwingType.LOW),
+        make_swing(2, "106", SwingType.HIGH),
+    ]
+    seq = [
+        make_candle(0, "104", "101", open_="102", close="103"),
+        make_candle(1, "103", "100", open_="103", close="101"),
+        make_candle(2, "106", "101", open_="101", close="105"),
+        make_candle(3, "105", "101.5", open_="105", close="102"),
+        make_candle(4, "102.5", "98", open_="102", close="101"),
+        make_candle(5, "108", "101", open_="101", close="107"),
+    ]
+    cisd = detect_cisd(seq, swings, price_format=cfg.PriceFormat(tick_decimals=1))
+    assert cisd is not None and cisd.direction is FVGDirection.BULLISH
+    assert cisd.summary == "Bullish CISD @ 105.0 (0c lalu)"
+    mss = detect_mss_events(seq, swings, (), price_format=cfg.PriceFormat(tick_decimals=1))
+    assert mss is not None and mss.direction is FVGDirection.BULLISH
+    assert mss.summary == "Bullish MSS > 106.0 (0c lalu)"
+
+    # 4) NWOG & Volume Imbalance
+    fri_close = datetime(2026, 12, 4, 22, 0, tzinfo=timezone.utc)  # Jumat 17:00 EST
+    sun_open = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)   # Minggu 18:00 EST
+    gap_candles = [
+        Candle(fri_close - timedelta(hours=1), Decimal("100"), Decimal("102"), Decimal("99"), Decimal("101"), Decimal("10"), fri_close, True),
+        Candle(sun_open, Decimal("105"), Decimal("106"), Decimal("104"), Decimal("105.5"), Decimal("10"), sun_open + timedelta(hours=1), True),
+        Candle(sun_open + timedelta(hours=1), Decimal("107"), Decimal("109"), Decimal("105.5"), Decimal("108"), Decimal("10"), sun_open + timedelta(hours=2), True),
+    ]
+    ogaps = detect_opening_gaps(gap_candles)
+    assert len(ogaps) == 1 and ogaps[0].kind == "NWOG"
+    assert ogaps[0].lower == Decimal("101") and ogaps[0].upper == Decimal("105")
+    vis = detect_volume_imbalance(gap_candles, Decimal("0"))
+    assert len(vis) == 1 and vis[0].kind == "VI_BULL"
+    assert vis[0].lower == Decimal("105.5") and vis[0].upper == Decimal("107")
+
+

@@ -675,3 +675,28 @@ def test_analyze_setup_dual_entry_unfilled_and_partial() -> None:
     assert "Target TP1 (Nearest DOL):** 110" in prompt
     assert "Target TP2 (Main DOL):** 120" in prompt
     assert "PARTIAL FILL" in prompt
+
+
+def test_render_validation_prompt_includes_qt_and_smt_context() -> None:
+    """Memastikan QT_CONTEXT_BLOCK dan SMT_CONTEXT_LINE dirender bila tersedia di mode validasi."""
+    setup = SetupSpec(
+        symbol="EURUSD",
+        direction="long",
+        entry_price=Decimal("1.0800"),
+        tp_price=Decimal("1.0900"),
+        sl_price=Decimal("1.0750"),
+    )
+    candles = [make_candle(0, open_="1.0810", high="1.0820", low="1.0805", close="1.0815")]
+    analysis = analyze_setup(setup, candles)
+    prompt = render_validation_prompt(
+        setup=setup,
+        analysis=analysis,
+        candles=candles,
+        interval="15m",
+        provider_label="OANDA",
+        generated_at=datetime(2026, 12, 8, 14, 50, tzinfo=timezone.utc),
+        smt_context_line="- **Korelasi SSMT (vs GBPUSD · OANDA):** Bullish Normal Daily SSMT",
+        qt_context_block="- **Konteks Waktu QT (EST):** Daily Q3 (NY AM)",
+    )
+    assert "Korelasi SSMT (vs GBPUSD · OANDA)" in prompt
+    assert "**Konteks Waktu QT (EST):** Daily Q3 (NY AM)" in prompt

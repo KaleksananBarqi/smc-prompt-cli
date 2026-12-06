@@ -350,6 +350,8 @@ def render_validation_prompt(
     structure_block: str | None = None,
     derivatives_context_line: str = "",
     btc_benchmark_line: str = "",
+    smt_context_line: str = "",
+    qt_context_block: str = "",
 ) -> str:
     """Render Jinja2 template validasi setup SMC v2."""
 
@@ -470,6 +472,8 @@ def render_validation_prompt(
         "STRUCTURE_BLOCK": structure_block or "",
         "DERIVATIVES_CONTEXT_LINE": derivatives_context_line,
         "BTC_BENCHMARK_LINE": btc_benchmark_line,
+        "SMT_CONTEXT_LINE": smt_context_line,
+        "QT_CONTEXT_BLOCK": qt_context_block,
         "CSV_LEGEND": csv_legend,
         "CANDLE_TABLE_CSV": csv_table,
     }

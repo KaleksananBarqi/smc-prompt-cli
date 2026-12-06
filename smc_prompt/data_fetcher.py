@@ -38,6 +38,8 @@ from .provider_base import (
 PREMIUM_INDEX_PATH: str = "/fapi/v1/premiumIndex"
 OPEN_INTEREST_PATH: str = "/fapi/v1/openInterest"
 OPEN_INTEREST_HIST_PATH: str = "/futures/data/openInterestHist"
+TAKER_LONG_SHORT_PATH: str = "/futures/data/takerlongshortRatio"
+TOP_LS_POSITION_PATH: str = "/futures/data/topLongShortPositionRatio"
 
 # Alias fungsi privat untuk kompatibilitas mundur apabila diimpor oleh kode/test lama
 _ms_to_utc = ms_to_utc
@@ -280,6 +282,29 @@ class DataFetcher:
             )
         return fallback
 
+    def _fetch_optional_ratio(
+        self,
+        base: str,
+        path: str,
+        symbol: str,
+        field: str,
+        timeout: float,
+    ) -> Any:
+        """Ambil rasio orderflow opsional dari endpoint data futures Binance secara fail-open."""
+
+        try:
+            payload = get_json_once(
+                self._session,
+                f"{base}{path}",
+                {"symbol": symbol, "period": "1h", "limit": 1},
+                timeout=timeout,
+            )
+            if isinstance(payload, list) and payload and isinstance(payload[-1], dict):
+                return payload[-1].get(field)
+        except (Exception, AssertionError):
+            return None
+        return None
+
     def fetch_derivatives_info(self) -> dict[str, Any]:
         """Ambil statistik derivatif (Funding Rate, Open Interest, dan Hist 4H) dari Binance Futures."""
 
@@ -327,12 +352,23 @@ class DataFetcher:
                     prev_oi = None
                     latest_oi = None
 
+                taker_bs_ratio = self._fetch_optional_ratio(
+                    base, TAKER_LONG_SHORT_PATH, symbol, "buySellRatio", timeout
+                )
+                top_ls_ratio = self._fetch_optional_ratio(
+                    base, TOP_LS_POSITION_PATH, symbol, "longShortRatio", timeout
+                )
+
                 return {
                     "source_label": cfg.provider_label(cfg.PROVIDER_BINANCE),
                     "funding_rate": prem.get("lastFundingRate"),
+                    "mark_price": prem.get("markPrice"),
+                    "index_price": prem.get("indexPrice"),
                     "open_interest": oi_payload.get("openInterest"),
                     "prev_open_interest": prev_oi,
                     "latest_open_interest": latest_oi,
+                    "taker_buy_sell_ratio": taker_bs_ratio,
+                    "top_ls_ratio": top_ls_ratio,
                 }
             except (Exception, AssertionError):
                 continue

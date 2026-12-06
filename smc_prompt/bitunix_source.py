@@ -342,9 +342,21 @@ class BitunixSource:
                     if matched.get("openInterest") is not None
                     else matched.get("open_interest", matched.get("holdVol"))
                 )
+                mark_price = (
+                    matched.get("markPrice")
+                    if matched.get("markPrice") is not None
+                    else matched.get("mark_price")
+                )
+                index_price = (
+                    matched.get("indexPrice")
+                    if matched.get("indexPrice") is not None
+                    else matched.get("index_price")
+                )
                 return {
                     "source_label": cfg.provider_label(cfg.PROVIDER_BITUNIX),
                     "funding_rate": funding_rate,
+                    "mark_price": mark_price,
+                    "index_price": index_price,
                     "open_interest": open_interest,
                 }
             except (Exception, AssertionError):

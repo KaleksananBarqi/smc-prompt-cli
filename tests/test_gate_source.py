@@ -144,3 +144,69 @@ def test_gate_fetch_server_time(base_config: cfg.Config) -> None:
     source = GateSource(base_config, session=session)
     st = source.fetch_server_time()
     assert st == datetime.fromtimestamp(1700000000, tz=timezone.utc)
+
+
+def test_gate_fetch_derivatives_info_enriches_basis_oi_delta_and_ratios(
+    base_config: cfg.Config,
+) -> None:
+    session = MagicMock(spec=requests.Session)
+    contract_resp = MagicMock(spec=requests.Response)
+    contract_resp.status_code = 200
+    contract_resp.json.return_value = {
+        "name": "BTC_USDT",
+        "funding_rate": "0.00015",
+        "position_size": "250000",
+        "mark_price": "90090.0",
+        "index_price": "90000.0",
+    }
+    stats_resp = MagicMock(spec=requests.Response)
+    stats_resp.status_code = 200
+    stats_resp.json.return_value = [
+        {
+            "time": 1700014400,
+            "open_interest": "250000",
+            "lsr_taker": "1.32",
+            "top_lsr_size": "1.64",
+        },
+        {
+            "time": 1700000000,
+            "open_interest": "200000",
+            "lsr_taker": "1.05",
+            "top_lsr_size": "1.40",
+        },
+    ]
+    session.get.side_effect = [contract_resp, stats_resp]
+
+    info = GateSource(base_config, session=session).fetch_derivatives_info()
+    assert info["funding_rate"] == "0.00015"
+    assert info["mark_price"] == "90090.0"
+    assert info["index_price"] == "90000.0"
+    assert info["prev_open_interest"] == "200000"
+    assert info["latest_open_interest"] == "250000"
+    assert info["taker_buy_sell_ratio"] == "1.32"
+    assert info["top_ls_ratio"] == "1.64"
+
+
+def test_gate_fetch_derivatives_info_fail_open_on_contract_stats_error(
+    base_config: cfg.Config,
+) -> None:
+    session = MagicMock(spec=requests.Session)
+    contract_resp = MagicMock(spec=requests.Response)
+    contract_resp.status_code = 200
+    contract_resp.json.return_value = {
+        "name": "BTC_USDT",
+        "funding_rate": "0.0001",
+        "position_size": "12345",
+        "mark_price": "90000.0",
+        "index_price": "89950.0",
+    }
+    stats_resp = MagicMock(spec=requests.Response)
+    stats_resp.status_code = 500
+    stats_resp.json.return_value = {}
+    session.get.side_effect = [contract_resp, stats_resp]
+
+    info = GateSource(base_config, session=session).fetch_derivatives_info()
+    assert info["funding_rate"] == "0.0001"
+    assert info["open_interest"] == "12345"
+    assert info["mark_price"] == "90000.0"
+    assert info["prev_open_interest"] is None

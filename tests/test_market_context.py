@@ -1260,6 +1260,183 @@ def test_enrich_crypto_context_no_smt_skips_btc_network_calls(
     assert btc_line == ""
 
 
+def test_p2_derivatives_basis_taker_top_ls_and_triad_smt() -> None:
+    from datetime import datetime, timedelta, timezone
+    from smc_prompt.data_fetcher import DataFetcher
+    from smc_prompt.market_context import (
+        _format_adapter_derivatives_info,
+        fetch_smt_correlation_context,
+        resolve_smt_peers,
+    )
+    from tests.conftest import make_candle
+
+    # 1) Pengayaan Basis Spot-Perp, Taker Buy/Sell Ratio, & Top L/S Ratio Binance
+    bin_cfg = cfg.build_config("BTCUSDT", provider=cfg.PROVIDER_BINANCE)
+    bin_session = _FakeSession(
+        [
+            (
+                "/fapi/v1/premiumIndex",
+                {
+                    "symbol": "BTCUSDT",
+                    "lastFundingRate": "0.00010000",
+                    "markPrice": "60030.00",
+                    "indexPrice": "60000.00",
+                },
+            ),
+            ("/fapi/v1/openInterest", {"symbol": "BTCUSDT", "openInterest": "452100"}),
+            (
+                "/futures/data/openInterestHist",
+                [
+                    {"symbol": "BTCUSDT", "sumOpenInterest": "400000"},
+                    {"symbol": "BTCUSDT", "sumOpenInterest": "452100"},
+                ],
+            ),
+            (
+                "/futures/data/takerlongshortRatio",
+                [{"symbol": "BTCUSDT", "buySellRatio": "1.24"}],
+            ),
+            (
+                "/futures/data/topLongShortPositionRatio",
+                [{"symbol": "BTCUSDT", "longShortRatio": "1.55"}],
+            ),
+        ]
+    )
+    info = DataFetcher(bin_cfg, session=bin_session).fetch_derivatives_info()
+    assert info["mark_price"] == "60030.00"
+    assert info["index_price"] == "60000.00"
+    assert info["taker_buy_sell_ratio"] == "1.24"
+    assert info["top_ls_ratio"] == "1.55"
+
+    line = _format_adapter_derivatives_info(info, default_label="Binance")
+    assert "Basis: +0.050%" in line
+    assert "Taker B/S: 1.24" in line
+    assert "Top L/S: 1.55" in line
+
+    # 2) Resolusi Triad 3-Aset & fetch_smt_correlation_context mode Triad
+    peers = resolve_smt_peers(
+        "EURUSD", provider=cfg.PROVIDER_MT5, smt_triad=True
+    )
+    assert peers == ["GBPUSD", "DXY"]
+
+    q1 = datetime(2026, 12, 7, 23, 0, tzinfo=timezone.utc)
+    q2 = datetime(2026, 12, 8, 5, 0, tzinfo=timezone.utc)
+    eur_15m = [
+        make_candle(0, "1.100", "1.090", open_="1.092", close="1.098", base=q1, step=timedelta(minutes=15)),
+        make_candle(1, "1.099", "1.091", open_="1.098", close="1.095", base=q1, step=timedelta(minutes=15)),
+        make_candle(0, "1.105", "1.094", open_="1.095", close="1.096", base=q2, step=timedelta(minutes=15)),
+    ]
+    gbp_15m = [
+        make_candle(0, "1.280", "1.260", open_="1.265", close="1.275", base=q1, step=timedelta(minutes=15)),
+        make_candle(1, "1.278", "1.262", open_="1.275", close="1.270", base=q1, step=timedelta(minutes=15)),
+        make_candle(0, "1.279", "1.268", open_="1.270", close="1.272", base=q2, step=timedelta(minutes=15)),
+    ]
+    dxy_15m = [
+        make_candle(0, "102.0", "100.0", open_="101.5", close="100.5", base=q1, step=timedelta(minutes=15)),
+        make_candle(1, "101.8", "100.2", open_="100.5", close="101.0", base=q1, step=timedelta(minutes=15)),
+        make_candle(0, "101.9", "100.5", open_="101.0", close="101.5", base=q2, step=timedelta(minutes=15)),
+    ]
+
+    class _FakePairSource:
+        def __init__(self, sym: str) -> None:
+            self.sym = sym
+
+        def validate_symbol(self):
+            return type("Meta", (), {"symbol": self.sym})()
+
+        def fetch_klines(self, interval: str, limit: int):
+            return gbp_15m if "GBP" in self.sym else dxy_15m
+
+    triad_cfg = cfg.build_config(
+        "EURUSD",
+        provider=cfg.PROVIDER_OANDA,
+        htf_interval="1d",
+        mtf_interval="1h",
+        ltf_interval="15m",
+    )
+
+    from smc_prompt import market_context as mc
+    orig_builder = mc._build_pair_fetcher
+    try:
+        mc._build_pair_fetcher = lambda pcfg, **kw: _FakePairSource(pcfg.symbol)  # type: ignore[assignment]
+        triad_line = fetch_smt_correlation_context(
+            triad_cfg,
+            asset_ltf_raw=eur_15m,
+            smt_pair="GBPUSD,DXY",
+        )
+    finally:
+        mc._build_pair_fetcher = orig_builder
+
+    assert "Korelasi Triad" in triad_line
+    assert "DXY [Invers]" in triad_line
+    assert "2/2 konfirmasi crack" in triad_line
+
+
+def test_local_oi_snapshot_cache_delta_for_fallback_exchanges(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import datetime, timedelta, timezone
+    from smc_prompt.market_context import (
+        fetch_derivatives_context,
+        resolve_cached_oi_delta,
+    )
+
+    monkeypatch.delenv("SMC_DISABLE_OI_CACHE", raising=False)
+    monkeypatch.setenv("SMC_OI_CACHE_DIR", str(tmp_path))
+
+    t0 = datetime(2026, 12, 6, 8, 0, tzinfo=timezone.utc)
+    # Run pertama: belum ada histori pembanding -> kosong (fail-open), namun snapshot tersimpan
+    assert resolve_cached_oi_delta("mexc", "BTCUSDT", "100000", now_utc=t0) == ""
+
+    # Terlalu cepat (1 jam) -> di luar jendela 3.0-5.5 jam -> tidak memicu delta palsu
+    t1 = t0 + timedelta(hours=1)
+    assert resolve_cached_oi_delta("mexc", "BTCUSDT", "105000", now_utc=t1) == ""
+
+    # Run +4 jam -> memilih snapshot t0 (100000 -> 110000 = +10.00% ~4H)
+    t4 = t0 + timedelta(hours=4)
+    delta = resolve_cached_oi_delta("mexc", "BTCUSDT", "110000", now_utc=t4)
+    assert delta == "(+10.00% ~4H)"
+
+    # Integrasi via fetch_derivatives_context saat Binance gagal & fallback ke MEXC
+    class _FailBinance:
+        def __init__(self, *a, **kw):
+            pass
+
+        def fetch_derivatives_info(self):
+            return {}
+
+    class _StubMexc:
+        def __init__(self, *a, **kw):
+            pass
+
+        def fetch_derivatives_info(self):
+            return {
+                "source_label": "MEXC Futures",
+                "funding_rate": "0.0001",
+                "open_interest": "110000",
+                "mark_price": "90090.0",
+                "index_price": "90000.0",
+            }
+
+    # Simpan snapshot "4 jam lalu" relatif terhadap datetime.now(utc) untuk BTCUSDT bitunix
+    pre_dt = datetime.now(timezone.utc) - timedelta(hours=4)
+    resolve_cached_oi_delta("mexc", "ETHUSDT", "200000", now_utc=pre_dt)
+
+    monkeypatch.setattr("smc_prompt.market_context.DataFetcher", _FailBinance)
+    monkeypatch.setattr("smc_prompt.market_context.MexcSource", _StubMexc)
+
+    eth_cfg = cfg.build_config("ETHUSDT", provider=cfg.PROVIDER_MEXC)
+    line = fetch_derivatives_context(eth_cfg)
+    assert "(+45.00% ~4H)" not in line
+    assert "(-45.00% ~4H)" in line
+    assert "Basis: +0.100%" in line
+    assert "MEXC Futures" in line
+
+    # Offline mode tidak boleh membaca/menulis cache atau mengembalikan line
+    assert fetch_derivatives_context(eth_cfg, offline_mode=True) == ""
+
+
+
 
 
 

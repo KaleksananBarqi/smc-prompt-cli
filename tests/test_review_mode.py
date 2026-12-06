@@ -382,3 +382,47 @@ def test_cli_review_mode_excursion_anchored_to_entry_not_exit(tmp_path: Path) ->
     assert "Realized: +2.00R | PnL: +2000.00 poin" in res.prompt
     assert "Fakta Ekskursi Harga Mekanis" in res.prompt
 
+
+def test_review_renderer_includes_qt_and_smt_context() -> None:
+    """Memastikan konteks QT (termasuk pada first_fill_killzone) dan SSMT muncul di review markdown."""
+    candles = [
+        make_candle(0, high="102", low="99", open_="101", close="100"),
+        make_candle(1, high="112", low="98", open_="100", close="111"),
+    ]
+    exc = ExcursionResult(
+        mfe_price=Decimal("112.0"),
+        mfe_points=Decimal("12.0"),
+        mfe_r=Decimal("1.71"),
+        mae_price=Decimal("98.0"),
+        mae_points=Decimal("2.0"),
+        mae_r=Decimal("0.29"),
+        e1_filled=True,
+        e2_filled=False,
+        e1_fill_time=datetime(2026, 12, 8, 13, 30, tzinfo=timezone.utc),
+        e2_fill_time=None,
+        first_fill_time=datetime(2026, 12, 8, 13, 30, tzinfo=timezone.utc),
+        first_fill_killzone="New York Open Killzone (07:00-10:00 EST / 12:00-15:00 UTC)",
+        first_touch_sequence=("tp1",),
+        sl_touched=False,
+        tp1_touched=True,
+        tp2_touched=False,
+    )
+    journal = TradeJournalSpec(
+        direction="long",
+        entry_price=Decimal("100.0"),
+        sl_price=Decimal("93.0"),
+        tp_price=Decimal("110.0"),
+        excursion=exc,
+    )
+    md = render_review_markdown(
+        symbol="BTCUSDT",
+        interval="15m",
+        candles=candles,
+        journal=journal,
+        qt_context_block="- **Konteks Waktu QT (EST):** Daily Q3 (NY AM)",
+        smt_context_line="- **Korelasi SSMT (vs ETHUSDT · Binance):** Bullish Normal Daily SSMT",
+    )
+    assert "QT: Daily Q3 (NY AM)" in md
+    assert "**Konteks Waktu QT (EST):** Daily Q3 (NY AM)" in md
+    assert "Korelasi SSMT (vs ETHUSDT · Binance)" in md
+

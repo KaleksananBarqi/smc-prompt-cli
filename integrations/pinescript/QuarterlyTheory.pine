@@ -34,6 +34,11 @@ colQ3   = input.color(color.new(#86efac, 50), "Q3 (Distribusi / Hijau Mint)", gr
 colQ4   = input.color(color.new(#c4b5fd, 50), "Q4 (Lanjutan/Pembalikan / Biru-Ungu)", group=grpColor)
 colNonQ = input.color(color.new(#e5e7eb, 82), "Non-Kuartal (Jumat / Akhir Pekan)", group=grpColor)
 
+grpBridge = "Ekspor JSON Bridge (smc-prompt-cli)"
+enableBridgeJson = input.bool(false, "Aktifkan Ekspor JSON smc_qt_state.v1 (barstate.islast)", group=grpBridge)
+emitBridgeAlert  = input.bool(false, "Kirim Payload JSON ke TradingView Alert", group=grpBridge)
+showBridgePanel  = input.bool(false, "Tampilkan Label Salin JSON di Chart", group=grpBridge)
+
 // =============================================================================
 // 2. Resolusi Waktu New York (Otomatis DST atau Manual Fallback)
 // =============================================================================
@@ -276,6 +281,17 @@ if showDayLabelsMain and showMainVLines and bar_index > 0 and isNewQtDay
     if dayTxt != ""
         label.new(bar_index, low, dayTxt, style=label.style_none, textcolor=color.new(color.gray, 25), size=size.small, force_overlay=true)
 
+// Reset level harian setiap pergantian hari QT (18:00 NY)
+var float twoPrice   = na
+var float taoPrice   = na
+var float ny830Price = na
+var float ny930Price = na
+var float tpmoPrice  = na
+var float lonHigh    = na
+var float lonLow     = na
+var float nyAmHigh   = na
+var float nyAmLow    = na
+
 // Pelacakan True Opens (00:00 NY, 01:30 NY, 07:30 NY)
 var line  tdoLine = na
 var label tdoLbl  = na
@@ -288,13 +304,28 @@ var float tdoPrice = na
 var float tloPrice = na
 var float tnoPrice = na
 
+if bar_index > 0 and isNewQtDay
+    tdoPrice   := na
+    tloPrice   := na
+    tnoPrice   := na
+    taoPrice   := na
+    ny830Price := na
+    ny930Price := na
+    tpmoPrice  := na
+    lonHigh    := na
+    lonLow     := na
+    nyAmHigh   := na
+    nyAmLow    := na
+
 // True Day Open: 00:00 NY (aktif sampai 18:00 NY / pergantian hari QT)
 inTrueDayWindow = nyMinOfDay >= 0 and nyMinOfDay < 1080
 startTrueDay    = inTrueDayWindow and (bar_index == 0 or not inTrueDayWindow[1] or isNewQtDay)
 
+if startTrueDay
+    tdoPrice := open
+
 if showTrueOpens
     if startTrueDay
-        tdoPrice := open
         tdoLine := line.new(bar_index, tdoPrice, bar_index + 1, tdoPrice, color=color.new(#2563eb, 15), style=line.style_dotted, width=2, force_overlay=true)
         if showTrueLabels
             tdoLbl := label.new(bar_index + 1, tdoPrice, "TDO (00:00)", style=label.style_label_left, color=color.new(#2563eb, 85), textcolor=#2563eb, size=size.small, force_overlay=true)
@@ -307,9 +338,11 @@ if showTrueOpens
 inTrueLonWindow = nyMinOfDay >= 90 and nyMinOfDay < 360
 startTrueLon    = inTrueLonWindow and (bar_index == 0 or not inTrueLonWindow[1])
 
+if startTrueLon
+    tloPrice := open
+
 if showTrueOpens
     if startTrueLon
-        tloPrice := open
         tloLine := line.new(bar_index, tloPrice, bar_index + 1, tloPrice, color=color.new(#dc2626, 20), style=line.style_dotted, width=1, force_overlay=true)
         if showTrueLabels
             tloLbl := label.new(bar_index + 1, tloPrice, "True London (01:30)", style=label.style_label_left, color=color.new(#dc2626, 85), textcolor=#dc2626, size=size.small, force_overlay=true)
@@ -322,9 +355,11 @@ if showTrueOpens
 inTrueNyWindow = nyMinOfDay >= 450 and nyMinOfDay < 720
 startTrueNy    = inTrueNyWindow and (bar_index == 0 or not inTrueNyWindow[1])
 
+if startTrueNy
+    tnoPrice := open
+
 if showTrueOpens
     if startTrueNy
-        tnoPrice := open
         tnoLine := line.new(bar_index, tnoPrice, bar_index + 1, tnoPrice, color=color.new(#16a34a, 15), style=line.style_dotted, width=2, force_overlay=true)
         if showTrueLabels
             tnoLbl := label.new(bar_index + 1, tnoPrice, "True NY (07:30)", style=label.style_label_left, color=color.new(#16a34a, 85), textcolor=#16a34a, size=size.small, force_overlay=true)
@@ -344,18 +379,21 @@ var label asiaLoLbl  = na
 inAsiaQ1  = qDay == 1
 startAsia = inAsiaQ1 and (bar_index == 0 or not inAsiaQ1[1] or isNewQtDay)
 
+if startAsia
+    asiaHigh := high
+    asiaLow  := low
+else if inAsiaQ1 and not na(asiaHigh)
+    asiaHigh := math.max(asiaHigh, high)
+    asiaLow  := math.min(asiaLow, low)
+
 if showAsiaRange
     if startAsia
-        asiaHigh := high
-        asiaLow  := low
         asiaHiLine := line.new(bar_index, asiaHigh, bar_index + 1, asiaHigh, color=color.new(#6b7280, 35), style=line.style_dashed, width=1, force_overlay=true)
         asiaLoLine := line.new(bar_index, asiaLow, bar_index + 1, asiaLow, color=color.new(#6b7280, 35), style=line.style_dashed, width=1, force_overlay=true)
         if showTrueLabels
             asiaHiLbl := label.new(bar_index + 1, asiaHigh, "Asia H", style=label.style_label_left, color=color.new(#6b7280, 88), textcolor=#4b5563, size=size.small, force_overlay=true)
             asiaLoLbl := label.new(bar_index + 1, asiaLow, "Asia L", style=label.style_label_left, color=color.new(#6b7280, 88), textcolor=#4b5563, size=size.small, force_overlay=true)
     else if inAsiaQ1 and not na(asiaHigh)
-        asiaHigh := math.max(asiaHigh, high)
-        asiaLow  := math.min(asiaLow, low)
         if not na(asiaHiLine)
             line.set_y1(asiaHiLine, asiaHigh)
             line.set_y2(asiaHiLine, asiaHigh)
@@ -375,3 +413,63 @@ if showAsiaRange
             label.set_x(asiaHiLbl, bar_index + 1)
         if not na(asiaLoLbl)
             label.set_x(asiaLoLbl, bar_index + 1)
+
+// =============================================================================
+// 6. Pelacakan State Bridge Tambahan & Ekspor JSON (smc_qt_state.v1)
+// =============================================================================
+if monIdx == 0 and (bar_index == 0 or (isNewQtDay and monIdx[1] != 0))
+    twoPrice := open
+
+inTaoWindow = nyMinOfDay >= 1170
+if inTaoWindow and (bar_index == 0 or not inTaoWindow[1] or isNewQtDay)
+    taoPrice := open
+
+inNy830Window = nyMinOfDay >= 510 and nyMinOfDay < 1080
+if inNy830Window and (bar_index == 0 or not inNy830Window[1] or isNewQtDay)
+    ny830Price := open
+
+inNy930Window = nyMinOfDay >= 570 and nyMinOfDay < 1080
+if inNy930Window and (bar_index == 0 or not inNy930Window[1] or isNewQtDay)
+    ny930Price := open
+
+inTpmoWindow = nyMinOfDay >= 810 and nyMinOfDay < 1080
+if inTpmoWindow and (bar_index == 0 or not inTpmoWindow[1] or isNewQtDay)
+    tpmoPrice := open
+
+if qDay == 2
+    lonHigh := na(lonHigh) ? high : math.max(lonHigh, high)
+    lonLow  := na(lonLow)  ? low  : math.min(lonLow, low)
+
+if qDay == 3
+    nyAmHigh := na(nyAmHigh) ? high : math.max(nyAmHigh, high)
+    nyAmLow  := na(nyAmLow)  ? low  : math.min(nyAmLow, low)
+
+pad2(int n) =>
+    n < 10 ? "0" + str.tostring(n) : str.tostring(n)
+
+fmtJsonStrNum(float val) =>
+    na(val) ? "null" : "\"" + str.tostring(val) + "\""
+
+fmtCycleQ(int qVal, bool allowFri) =>
+    qVal > 0 ? "\"Q" + str.tostring(qVal) + "\"" : (allowFri and monIdx == 4 ? "\"Jumat (Non-Q)\"" : "\"Akhir Pekan\"")
+
+buildQtStateJson() =>
+    utcTs = str.tostring(year(time, "UTC")) + "-" + pad2(month(time, "UTC")) + "-" + pad2(dayofmonth(time, "UTC")) + "T" + pad2(hour(time, "UTC")) + ":" + pad2(minute(time, "UTC")) + ":" + pad2(second(time, "UTC")) + "Z"
+    weekStr = fmtCycleQ(qWeek, true)
+    opensJson = "{\"TWO\":" + fmtJsonStrNum(twoPrice) + ",\"TDO\":" + fmtJsonStrNum(tdoPrice) + ",\"TLO\":" + fmtJsonStrNum(tloPrice) + ",\"TNYO\":" + fmtJsonStrNum(tnoPrice) + ",\"TAO\":" + fmtJsonStrNum(taoPrice) + ",\"NY0830\":" + fmtJsonStrNum(ny830Price) + ",\"NY0930\":" + fmtJsonStrNum(ny930Price) + ",\"TPMO\":" + fmtJsonStrNum(tpmoPrice) + "}"
+    asiaJson = "{\"high\":" + fmtJsonStrNum(asiaHigh) + ",\"low\":" + fmtJsonStrNum(asiaLow) + "}"
+    sessJson = "{\"london_q2\":{\"high\":" + fmtJsonStrNum(lonHigh) + ",\"low\":" + fmtJsonStrNum(lonLow) + "},\"ny_am_q3\":{\"high\":" + fmtJsonStrNum(nyAmHigh) + ",\"low\":" + fmtJsonStrNum(nyAmLow) + "}}"
+    cyclesJson = "{\"yearly\":\"Q" + str.tostring(qYear) + "\",\"quarterly\":\"Q" + str.tostring(qQuart) + "\",\"monthly\":\"Q" + str.tostring(qMonth) + "\",\"weekly\":" + weekStr + ",\"daily\":\"Q" + str.tostring(qDay) + "\",\"cycle_90m\":\"Q" + str.tostring(q90m) + "\",\"micro\":\"Q" + str.tostring(qMicro) + "\"}"
+    "{\"schema_version\":\"smc_qt_state.v1\",\"source\":\"QuarterlyTheory.pine\",\"symbol\":\"" + syminfo.ticker + "\",\"timeframe\":\"" + timeframe.period + "\",\"generated_at_utc\":\"" + utcTs + "\",\"ny_tz_mode\":\"" + tzMode + "\",\"cycles\":" + cyclesJson + ",\"in_macro\":" + (inMacro ? "true" : "false") + ",\"true_opens\":" + opensJson + ",\"asia_q1_range\":" + asiaJson + ",\"session_ranges\":" + sessJson + "}"
+
+var label bridgeLbl = na
+if enableBridgeJson and barstate.islast
+    qtPayload = buildQtStateJson()
+    if emitBridgeAlert
+        alert(qtPayload, alert.freq_once_per_bar_close)
+    if showBridgePanel
+        if na(bridgeLbl)
+            bridgeLbl := label.new(bar_index + 2, 50.0, qtPayload, style=label.style_label_left, color=color.new(#111827, 15), textcolor=color.white, size=size.tiny)
+        else
+            label.set_xy(bridgeLbl, bar_index + 2, 50.0)
+            label.set_text(bridgeLbl, qtPayload)
