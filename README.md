@@ -51,7 +51,11 @@ tinggal menjalankan satu perintah lalu menempelkan hasilnya ke LLM mana pun.
 - **Penanganan Cerdas Ketidakcocokan Interval (Interval Skipping):** Jika exchange cadangan di tengah rantai tidak mendukung interval tertentu (misal interval `2h` pada MEXC), sistem otomatis melompati exchange tersebut dengan peringatan (*warning*) dan melanjutkan ke exchange berikutnya (Gate.io).
 - **Optimasi & Kompresi Token Output Prompt:** Output prompt dirancang hemat token (~3.000–4.000 token, terpangkas >65% dari prompt lama yang mencapai ~13.000 token) tanpa mengurangi akurasi indikator Layer-A. Slicing candle mentah default menggunakan *Render Tail* (HTF 20, MTF 30, LTF 40 candle terakhir), volume integer rounding, compact timestamp **seragam `MM-DD HH:MM` (UTC)** di seluruh tabel dan referensi untuk instrumen intraday (4H/1H/15m), label singkat (`SH`/`SL`, `BULL`/`BEAR`), dan deduplikasi referensi level. Tersedia flag `--full-candles` jika membutuhkan seluruh baris histori candle.
 - **Pengayaan Konteks Pasar Otomatis (Binance-First Enrichment):**
-  - **Konteks Derivatif (`DERIVATIVES_CONTEXT`):** Menarik *Funding Rate*, *Open Interest* (OI), dan perubahan 4H (`OI Delta 4H`) secara otomatis untuk pasangan kripto (prioritas Binance Futures dengan *fallback* anggun ke Bitunix, MEXC, atau Gate.io).
+  - **Konteks Derivatif (`DERIVATIVES_CONTEXT`):** Menarik *Funding Rate*, *Open Interest* (OI), dan perubahan 4H (`OI Delta 4H`) secara otomatis untuk pasangan kripto (prioritas Binance Futures dengan *fallback* anggun ke Bitunix, MEXC, atau Gate.io), diperkaya **Spot-Perp Basis** (`mark` vs `index`), **Taker Buy/Sell Ratio**, dan **Top Trader Long/Short Ratio** bila endpoint publik bursa menyediakannya (semua fail-open).
+    - **Binance & Gate.io:** `OI Delta 4H` dari histori OI resmi (`openInterestHist` / `contract_stats`).
+    - **MEXC & Bitunix:** tidak punya REST histori OI publik, sehingga `OI Delta ~4H` dihitung dari **cache snapshot lokal** (`~/.cache/smc-prompt-cli/oi_snapshots/`, jendela pembanding 3,0–5,5 jam). Run pertama tidak menampilkan delta (tidak ada data yang dikarang). Cache nonaktif pada `--input-csv`; ubah lokasi dengan env `SMC_OI_CACHE_DIR` atau matikan dengan `SMC_DISABLE_OI_CACHE=1`.
+  - **Fakta ICT Tambahan di Layer A (`[FAKTA]` mekanis):** *Breaker/Mitigation/Rejection Block*, **BPR** (irisan Bull+Bear FVG), **CISD** & **MSS/CHoCH** event, **OTE** (`0.618/0.705/0.786`) + proyeksi **SD** (`-1/-2/-2.5/-4`), **NDOG/NWOG** & *Volume Imbalance*, serta `PDH/PDL`, `PWH/PWL`, range `London Q2` / `NY AM Q3`. Lihat `docs/adr/0009-core-ict-breakers-cisd-mss-ote-and-gaps.md`.
+  - **Tag Sesi pada FVG Intraday (`1m`–`30m`):** Killzone `[KZ-LDN]` (`02–05 NY`), `[KZ-NYO]` (`07–10 NY`), `[KZ-LC]` (`10–12 NY`) dan Silver Bullet `[SB-LDN]` (`03–04`), `[SB-AM]` (`10–11`), `[SB-PM]` (`14–15 NY`), semuanya DST-aware.
   - **Acuan Struktur BTC & Deteksi SMT Divergence (`BTC_BENCHMARK`):** Saat menganalisis *altcoin* (simbol kripto selain BTC), sistem otomatis menyertakan ringkasan struktur HTF/MTF `BTCUSDT` beserta status swing terbarunya agar LLM dapat memvalidasi *Smart Money Technique (SMT) Divergence* secara kuantitatif.
 - **Kerangka Analisis SMC/ICT v2 Terstruktur & Dual-Playbook Sideways:** Template prompt membimbing LLM melalui pemisahan tegas antara **Inducement (IDM / *internal liquidity trap*)** vs **Draw on Liquidity (DOL / target eksternal)**, **Sesi & Killzone UTC** (Asian Range, London Open, NY AM/PM), **3 Mode Eksekusi Otomatis** (`Mode Continuation / Breakout` dengan syarat kumulatif `broken ≥2 close + displacement + retest`, `Mode Sweep / Reversal`, serta **`Mode Range Mean-Reversion`** berbasis *Deviation-First* di zona ekstrem `≤25%` / `≥75%` sambil memblokir `Middle Chop 25%–75%`), **Dual-Entry (`Entry 1 Aggressive`, `Entry 2 Moderate`, `Entry` Blended)**, kalkulasi **Position Sizing `1R` & Buffer Taker Fee**, **Rubrik Skor Konfluensi Adaptif (0–5)** (cabang Trend/Breakout/Sweep dan cabang khusus Range Mean-Reversion) dengan batas tegas `NO VALID SETUP` jika skor `≤ 2/5` atau regime `Broadening/Chop`, serta ringkasan **Trade Thesis (1–2 Kalimat)** yang merangkum konteks, pemicu entry, dan target DOL utama.
 - **Dua lapisan payload** yang disuntikkan ke prompt:
@@ -271,6 +275,11 @@ dan [`smc_prompt/config.py`](smc_prompt/config.py).
 | `--no-dotenv` | flag | off | **Kredensial (Phase 6).** Lewati pemuatan `.env` sepenuhnya. Berguna untuk CI dan debugging agar berkas lokal tidak diam-diam mengubah hasil run. |
 | `--tz` | `str` (zona waktu IANA) | `Asia/Jakarta` (WIB) / env `SMC_LOCAL_TZ` | **Zona Waktu Lokal Quarterly Theory.** Mengatur zona waktu lokal (mis. `Asia/Jakarta`, `Asia/Makassar`, `UTC`) untuk pesan soft warning non-blocking di CLI/Wizard. Acuan pasar New York tetap otomatis menyesuaikan Winter (`EST`, UTC-5) dan Summer (`EDT`, UTC-4). |
 | `--smt-pair` | `str` (simbol pasangan) | otomatis per aset | **Pasangan Korelasi SSMT (Multi-Asset).** Memilih simbol pembanding korelasi positif untuk deteksi *Normal & Hidden SSMT* (default otomatis dua arah: `XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, `BTC*↔ETH*` termasuk `ETHUSDm↔BTCUSDm` / `ETH_USD↔BTC_USD`, `Altcoin→BTCUSDT`, dan `US100/NAS100/USTEC↔US500/SPX500`). Otomatis ikut suffix MT5 (`m`, `.c`, `+`, atau `MT5_SYMBOL_SUFFIX`). Aktif otomatis untuk Crypto/MT5/OANDA; opt-in untuk Twelve Data. |
+| `--smt-inverse` | flag | off (otomatis aktif untuk `DXY`/`USDX`) | **Korelasi Invers SSMT.** Membalik interpretasi arah divergensi untuk pasangan berkorelasi negatif (mis. `EURUSD` vs `DXY`). |
+| `--smt-triad` | flag | off | **Triad 3-Aset.** Mengevaluasi dua pasangan sekaligus (mis. `EURUSD` vs `GBPUSD` + `DXY`, `US100` vs `US500` + `US30`, `BTC` vs `ETH` + `SOL`) beserta *cracks* lanjutan (`PSP`, `PC`, `PG`, `SMT Fill`, `SMT MSS`). Peer yang gagal divalidasi dilewati (fail-open). |
+| `--smt-csv` | `path` | - | CSV pasangan pembanding untuk SSMT **offline**; wajib dipakai bersama `--input-csv` (nol akses jaringan). |
+| `--qt-json` | `path` | - | Muat state Quarterly Theory (`smc_qt_state.v1`) dari `QuarterlyTheory.pine` untuk *backfill* True Opens / range sesi yang kosong dan audit paritas `QT Bridge Parity: OK/DIFF`. Berlaku di mode prompt, `--validate-setup`, dan `--candles-only`. |
+| `--export-qt-json` | `path` | - | Ekspor state QT hasil hitung CLI ke JSON `smc_qt_state.v1` (atomik; bisa dipakai bersama `--input-csv`). Bila konteks QT kosong (data kurang dari 2 candle), muncul warning dan ekspor dilewati. |
 | `--no-smt` | flag | off | Nonaktifkan penarikan simbol pasangan kedua untuk kalkulasi Sequential SMT (termasuk benchmark BTC pada altcoin — menjamin 0 panggilan jaringan ekstra) agar eksekusi lebih cepat atau hemat kuota API. |
 | `--debug` | flag | off | Cetak stack trace saat error. |
 | `--version` | flag | — | Tampilkan versi program lalu keluar. |
@@ -1092,10 +1101,13 @@ CLI mengintegrasikan fakta **Quarterly Theory** pada dua lapisan:
     - **Altcoin → `BTCUSDT`:** terintegrasi pada baris `BTC_BENCHMARK_LINE` bersama struktur HTF/MTF BTC.
     - **Pair Non-Altcoin (`SSMT-Focused` via `SMT_CONTEXT_LINE`):** memakai peta pasangan positif dua arah (`XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, `BTC*↔ETH*` termasuk `ETHUSDm↔BTCUSDm` / `ETH_USD↔BTC_USD`, dan `US100/NAS100/USTEC↔US500/SPX500`), hanya menarik maks. 2 timeframe sinkron yang aktif agar cepat dan bebas *noise*.
     - **Kebijakan Provider & Fail-Open:** otomatis aktif untuk **Crypto**, **MT5** (otomatis ikut `MT5_SYMBOL_SUFFIX` dan suffix broker seperti `m`, `.c`, `+`), dan **OANDA**; **opt-in** untuk **Twelve Data** (hanya aktif jika `--smt-pair` diisi agar hemat kuota 8 req/menit); **0 panggilan jaringan** pada `--input-csv` atau `--no-smt`, serta 100% *fail-open* bila simbol pasangan tidak tersedia di broker.
+    - **Monthly SSMT, Triad & Invers:** interval `4h` memakai siklus `Monthly`; `--smt-pair DXY` (atau `--smt-inverse`) membalik arah korelasi, dan `--smt-triad` mengevaluasi dua pasangan sekaligus. Offline: `--smt-csv` bersama `--input-csv`.
     - Contoh cepat:
+      - `smc-prompt EURUSD --provider mt5 --smt-triad` *(EURUSD vs GBPUSD + DXY invers)*
       - `smc-prompt XAUUSD --provider mt5 --preset sniper` *(otomatis cek 90m/Weekly SSMT vs `XAGUSD`)*
       - `smc-prompt XAUUSD --provider twelvedata --smt-pair XAG/USD` *(opt-in SSMT pada Twelve Data)*
       - `smc-prompt XAUUSD --provider mt5 --no-smt` *(matikan tarikan simbol pasangan kedua)*
+  - **Konteks QT Lengkap:** selain 4 True Open inti, blok QT memuat `TAO 19:30`, `NY 08:30/09:30`, `TPMO 13:30`, `TMO`, `TYO`, siklus `Yearly/Monthly/Micro`, `PDH/PDL`, `PWH/PWL`, serta range `London Q2` / `NY AM Q3`. Blok yang sama kini juga disuntikkan ke mode `--validate-setup` dan `--candles-only`.
   - Template prompt membedakan tegas **Manipulation (*Judas Swing* berlawanan HTF Bias → Reversal)** vs **Expansion (tembus TDO searah HTF DOL dengan displacement → ikuti tren)**.
 - **Soft Warning CLI & Wizard (`stderr`):**
   - **Wizard Interaktif:** Menampilkan status waktu lokal, waktu NY (`EST` Winter vs `EDT` Summer), fase Daily/90m/Weekly Quarter, serta penilaian non-blocking (`IDEAL`, `INFO`, atau `SOFT WARNING`) lengkap dengan jam jendela ideal berikutnya.
@@ -1275,6 +1287,9 @@ Konstanta penting (`smc_prompt/config.py`):
 | `TIMEFRAME_PRESETS` | `dict` | Pemetaan preset gaya trading resmi (`intraday`, `sniper`, `balanced`, `swing`, `scalp`). |
 | `DEFAULT_LOCAL_TZ` | `Asia/Jakarta` | Zona waktu lokal default (WIB) untuk panduan & soft warning Quarterly Theory. |
 | `ENV_LOCAL_TZ` | `SMC_LOCAL_TZ` | Variabel environment untuk mengubah zona waktu lokal tanpa flag `--tz`. |
+| `SMC_OI_CACHE_DIR` | `~/.cache/smc-prompt-cli/oi_snapshots` | Lokasi cache snapshot OI untuk `OI Delta ~4H` pada MEXC/Bitunix. |
+| `SMC_DISABLE_OI_CACHE` | *(kosong)* | Isi `1`/`true`/`yes` untuk menonaktifkan cache snapshot OI. |
+| `KILLZONE_TAG_WINDOWS` | `(2,5,KZ-LDN), (7,10,KZ-NYO), (10,12,KZ-LC)` | Tabel jam NY (DST-aware) untuk tag Killzone pada FVG intraday. |
 | `TIME_PATH` | `/fapi/v1/time` | Endpoint waktu server Binance Futures untuk keputusan candle closed dan `GENERATED_AT_UTC`. |
 | `EXCHANGE_INFO_PATH` | `/fapi/v1/exchangeInfo` | Sumber `PRICE_FILTER.tickSize` (presisi harga) dan `status` simbol. |
 | `MAX_PRICE_DECIMALS` | `8` | Batas atas desimal harga dari tickSize. |
@@ -1385,7 +1400,7 @@ tanpa mock; jalur data memakai sumber CSV offline). Suite mencakup:
 (sign/magnitudo), `prepare_series` + `InsufficientDataError`, `enforce_alternation`,
 `detect_equal_levels` (termasuk penyaringan level `broken` dan validasi sisi harga), `detect_fvg` (bounds/birth_time/filled/sub-noise),
 `detect_order_blocks` & penyaringan OB aktif (`unmitigated`/`tapped`), `compute_level_status` (wick sweep vs BOS), pengayaan `market_context` (Funding/OI & BTC benchmark), derivasi
-`tickSize → desimal`, skema CSV + parity data source, serta failover chain multi-exchange.
+`tickSize → desimal`, skema CSV + parity data source, failover chain multi-exchange, detektor Layer A ICT (Breaker/BPR/CISD/MSS/OTE/NDOG), SSMT lanjutan (Triad, invers, *cracks*), tag Killzone/Silver Bullet pada FVG, adapter derivatif fallback + cache snapshot OI, serta jembatan JSON `smc_qt_state.v1` (`tests/test_qt_bridge.py`).
 
 ```bash
 # Pasang extra dev (pytest) lalu jalankan suite
@@ -1397,8 +1412,8 @@ Fixture deterministik ada di `tests/fixtures/` (`htf_daily.csv`, `mtf_4h.csv`,
 `ltf_hourly.csv`). Regenerasi dengan
 `python tests/fixtures/generate_fixtures.py` lalu tinjau diff-nya. Hash golden
 yang dipatok adalah
-`f3367ae8ec9811c3315550136cc76d9804596d656c7267934ad426c5ed0a64a5`
-(`17653` byte). Bila template atau placeholder berubah, regenerasi berkas
+`5c053dae47019e534a7b006f49f31c86866e5fe895fc8d0933c175310f26edbf`
+(`29656` byte). Bila template atau placeholder berubah, regenerasi berkas
 lalu perbarui `GOLDEN_SHA256`/`GOLDEN_BYTES` di
 [`tests/conftest.py`](tests/conftest.py) setelah meninjau diff byte-for-byte.
 
@@ -1456,6 +1471,8 @@ dibuang.
 `fvg_table_rows` (default `8`) FVG terbaru per timeframe dirender sebagai blok
 berpagar di dalam bagian §4 template; literal `NONE` dipakai bila tidak ada gap.
 Baris: `<stamp>,<FVG_BULLISH|FVG_BEARISH>,<lower>,<upper>,<filled|unfilled>`.
+
+Pada timeframe intraday (`1m`–`30m`) kolom status dapat diberi akhiran tag sesi NY DST-aware, misalnya `unfilled[KZ-LDN][SB-LDN]`, `unfilled[KZ-NYO]`, atau `unfilled[SB-PM]` (lihat *Tag Sesi pada FVG Intraday* di Fitur Utama).
 
 ## Sinyal Turunan ATR & Volume (Phase 5)
 
