@@ -27,6 +27,7 @@ from .provider_base import (
     SymbolMetadata,
     candle_delta,
     closed_ltf_fallback_price,
+    first_present,
     get_json_once,
     ms_to_utc,
     parse_decimal,
@@ -255,32 +256,12 @@ class MexcSource:
                 if not isinstance(data, dict):
                     continue
 
-                funding_rate = (
-                    data.get("fundingRate")
-                    if data.get("fundingRate") is not None
-                    else data.get("funding_rate")
-                )
-                open_interest = (
-                    data.get("holdVol")
-                    if data.get("holdVol") is not None
-                    else data.get("openInterest", data.get("open_interest"))
-                )
-                mark_price = (
-                    data.get("fairPrice")
-                    if data.get("fairPrice") is not None
-                    else data.get("markPrice")
-                )
-                index_price = (
-                    data.get("indexPrice")
-                    if data.get("indexPrice") is not None
-                    else data.get("index_price")
-                )
                 return {
                     "source_label": cfg.provider_label(cfg.PROVIDER_MEXC),
-                    "funding_rate": funding_rate,
-                    "mark_price": mark_price,
-                    "index_price": index_price,
-                    "open_interest": open_interest,
+                    "funding_rate": first_present(data, "fundingRate", "funding_rate"),
+                    "mark_price": first_present(data, "fairPrice", "markPrice"),
+                    "index_price": first_present(data, "indexPrice", "index_price"),
+                    "open_interest": first_present(data, "holdVol", "openInterest", "open_interest"),
                 }
             except (Exception, AssertionError):
                 continue

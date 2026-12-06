@@ -27,6 +27,7 @@ from .provider_base import (
     SymbolMetadata,
     candle_delta,
     closed_ltf_fallback_price,
+    first_present,
     get_json_once,
     ms_to_utc,
     parse_decimal,
@@ -332,32 +333,12 @@ class BitunixSource:
                 if matched is None:
                     continue
 
-                funding_rate = (
-                    matched.get("fundingRate")
-                    if matched.get("fundingRate") is not None
-                    else matched.get("funding_rate", matched.get("lastFundingRate"))
-                )
-                open_interest = (
-                    matched.get("openInterest")
-                    if matched.get("openInterest") is not None
-                    else matched.get("open_interest", matched.get("holdVol"))
-                )
-                mark_price = (
-                    matched.get("markPrice")
-                    if matched.get("markPrice") is not None
-                    else matched.get("mark_price")
-                )
-                index_price = (
-                    matched.get("indexPrice")
-                    if matched.get("indexPrice") is not None
-                    else matched.get("index_price")
-                )
                 return {
                     "source_label": cfg.provider_label(cfg.PROVIDER_BITUNIX),
-                    "funding_rate": funding_rate,
-                    "mark_price": mark_price,
-                    "index_price": index_price,
-                    "open_interest": open_interest,
+                    "funding_rate": first_present(matched, "fundingRate", "funding_rate", "lastFundingRate"),
+                    "mark_price": first_present(matched, "markPrice", "mark_price"),
+                    "index_price": first_present(matched, "indexPrice", "index_price"),
+                    "open_interest": first_present(matched, "openInterest", "open_interest", "holdVol"),
                 }
             except (Exception, AssertionError):
                 continue

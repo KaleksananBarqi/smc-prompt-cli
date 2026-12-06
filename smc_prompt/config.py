@@ -849,34 +849,43 @@ def _to_ny_datetime(moment: datetime) -> datetime:
 def qt_silver_bullet_tag(moment: datetime) -> str | None:
     """Kembalikan tag jendela ICT Silver Bullet (``SB-LDN``, ``SB-AM``, ``SB-PM``) berbasis waktu NY."""
 
-    ny_dt = _to_ny_datetime(moment)
-    if ny_dt.hour == 3:
-        return "SB-LDN"
-    if ny_dt.hour == 10:
-        return "SB-AM"
-    if ny_dt.hour == 14:
-        return "SB-PM"
+    return _silver_bullet_tag_from_ny(_to_ny_datetime(moment))
+
+
+#: Tabel jendela Killzone (jam mulai NY inklusif, jam akhir NY eksklusif, tag) untuk penandaan FVG intraday.
+KILLZONE_TAG_WINDOWS: tuple[tuple[int, int, str], ...] = (
+    (2, 5, "KZ-LDN"),
+    (7, 10, "KZ-NYO"),
+    (10, 12, "KZ-LC"),
+)
+
+
+def _killzone_tag_from_ny(ny_dt: datetime) -> str | None:
+    """Cari tag Killzone dari jam NY ``ny_dt`` menurut ``KILLZONE_TAG_WINDOWS``."""
+
+    for start_h, end_h, tag in KILLZONE_TAG_WINDOWS:
+        if start_h <= ny_dt.hour < end_h:
+            return tag
     return None
+
+
+def _silver_bullet_tag_from_ny(ny_dt: datetime) -> str | None:
+    """Cari tag Silver Bullet dari jam NY ``ny_dt`` (``SB-LDN`` 03, ``SB-AM`` 10, ``SB-PM`` 14)."""
+
+    return {3: "SB-LDN", 10: "SB-AM", 14: "SB-PM"}.get(ny_dt.hour)
 
 
 def qt_killzone_tag(moment: datetime) -> str | None:
     """Kembalikan tag Killzone ICT aktif (``KZ-LDN``, ``KZ-NYO``, ``KZ-LC``) berbasis waktu NY DST-aware."""
 
-    ny_dt = _to_ny_datetime(moment)
-    h = ny_dt.hour
-    if 2 <= h < 5:
-        return "KZ-LDN"
-    if 7 <= h < 10:
-        return "KZ-NYO"
-    if 10 <= h < 12:
-        return "KZ-LC"
-    return None
+    return _killzone_tag_from_ny(_to_ny_datetime(moment))
 
 
 def format_fvg_session_tags(moment: datetime) -> str:
     """Rakit gabungan tag Killzone dan Silver Bullet untuk FVG intraday (kosong bila di luar sesi aktif)."""
 
-    tags = [t for t in (qt_killzone_tag(moment), qt_silver_bullet_tag(moment)) if t]
+    ny_dt = _to_ny_datetime(moment)
+    tags = [t for t in (_killzone_tag_from_ny(ny_dt), _silver_bullet_tag_from_ny(ny_dt)) if t]
     return "".join(f"[{tag}]" for tag in tags)
 
 

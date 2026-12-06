@@ -157,6 +157,89 @@ def format_oi_delta(
     return f"({sign}{abs(pct):.2f}% {label})"
 
 
+def _oi_cache_disabled() -> bool:
+    """True bila cache snapshot OI dimatikan lewat env ``SMC_DISABLE_OI_CACHE``."""
+
+    return os.environ.get("SMC_DISABLE_OI_CACHE", "").strip().lower() in ("1", "true", "yes")
+
+
+def _oi_cache_path(provider: str, symbol: str, cache_dir: Path | None) -> Path:
+    """Tentukan path file cache snapshot OI per provider+simbol."""
+
+    env_dir = os.environ.get("SMC_OI_CACHE_DIR", "").strip()
+    base_dir = cache_dir or (
+        Path(env_dir)
+        if env_dir
+        else Path.home() / ".cache" / "smc-prompt-cli" / "oi_snapshots"
+    )
+    safe_provider = re.sub(r"[^a-z0-9_-]+", "_", provider.strip().lower()).strip("_") or "exchange"
+    safe_symbol = re.sub(r"[^A-Za-z0-9._-]+", "_", symbol.strip().upper()).strip("_") or "UNKNOWN"
+    return base_dir / f"{safe_provider}_{safe_symbol}.json"
+
+
+def _load_oi_records(cache_path: Path, now_ts: float) -> list[dict[str, Any]]:
+    """Baca snapshot OI valid (dalam retensi 48 jam); file hilang/rusak => daftar kosong."""
+
+    try:
+        loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(loaded, list):
+        return []
+    records: list[dict[str, Any]] = []
+    for item in loaded:
+        if not isinstance(item, dict):
+            continue
+        ts_raw = item.get("ts")
+        oi_dec = _to_decimal(item.get("oi"))
+        if not isinstance(ts_raw, (int, float)) or oi_dec is None or oi_dec <= 0:
+            continue
+        if 0 <= now_ts - float(ts_raw) <= _OI_CACHE_RETENTION_S:
+            records.append({"ts": float(ts_raw), "oi": str(oi_dec)})
+    return records
+
+
+def _pick_previous_oi(records: Sequence[dict[str, Any]], now_ts: float) -> Decimal | None:
+    """Pilih snapshot paling dekat ~4 jam lalu dalam jendela 3.0-5.5 jam; di luar jendela => ``None``."""
+
+    best_oi: Decimal | None = None
+    best_diff: float | None = None
+    for item in records:
+        age = now_ts - float(item["ts"])
+        if not _OI_CACHE_MIN_AGE_S <= age <= _OI_CACHE_MAX_AGE_S:
+            continue
+        diff = abs(age - _OI_CACHE_TARGET_AGE_S)
+        candidate = _to_decimal(item["oi"])
+        if candidate is not None and candidate > 0 and (best_diff is None or diff < best_diff):
+            best_diff = diff
+            best_oi = candidate
+    return best_oi
+
+
+def _save_oi_records(cache_path: Path, records: Sequence[dict[str, Any]]) -> None:
+    """Tulis snapshot OI secara atomik (tmp + ``os.replace``) dengan lock file bila tersedia; gagal => diabaikan."""
+
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_handle = None
+        try:
+            try:
+                import fcntl
+
+                lock_handle = open(cache_path.with_suffix(".lock"), "w")
+                fcntl.flock(lock_handle, fcntl.LOCK_EX)
+            except (ImportError, OSError):
+                lock_handle = None
+            tmp_path = cache_path.with_suffix(f".{os.getpid()}.tmp")
+            tmp_path.write_text(json.dumps(list(records), ensure_ascii=True), encoding="utf-8")
+            os.replace(tmp_path, cache_path)
+        finally:
+            if lock_handle is not None:
+                lock_handle.close()
+    except OSError:
+        return
+
+
 def resolve_cached_oi_delta(
     provider: str,
     symbol: str,
@@ -165,13 +248,9 @@ def resolve_cached_oi_delta(
     now_utc: datetime | None = None,
     cache_dir: Path | None = None,
 ) -> str:
-    """Catat snapshot OI lokal dan hitung estimasi ``OI Delta ~4H`` secara fail-open untuk exchange tanpa REST OI history."""
+    """Catat snapshot OI lokal dan hitung estimasi ``OI Delta ~4H`` (fail-open) untuk exchange tanpa REST OI history."""
 
-    if cache_dir is None and os.environ.get("SMC_DISABLE_OI_CACHE", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    ):
+    if cache_dir is None and _oi_cache_disabled():
         return ""
 
     current_dec = _to_decimal(current_oi)
@@ -183,59 +262,17 @@ def resolve_cached_oi_delta(
         now_dt = now_dt.replace(tzinfo=timezone.utc)
     now_ts = now_dt.timestamp()
 
-    env_dir = os.environ.get("SMC_OI_CACHE_DIR", "").strip()
-    base_dir = cache_dir or (
-        Path(env_dir)
-        if env_dir
-        else Path.home() / ".cache" / "smc-prompt-cli" / "oi_snapshots"
-    )
-    safe_provider = re.sub(r"[^a-z0-9_-]+", "_", provider.strip().lower()).strip("_") or "exchange"
-    safe_symbol = re.sub(r"[^A-Za-z0-9._-]+", "_", symbol.strip().upper()).strip("_") or "UNKNOWN"
-    cache_path = base_dir / f"{safe_provider}_{safe_symbol}.json"
+    cache_path = _oi_cache_path(provider, symbol, cache_dir)
+    records = _load_oi_records(cache_path, now_ts)
 
-    records: list[dict[str, Any]] = []
-    try:
-        if cache_path.is_file():
-            loaded = json.loads(cache_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, list):
-                for item in loaded:
-                    if not isinstance(item, dict):
-                        continue
-                    ts_raw = item.get("ts")
-                    oi_raw = _to_decimal(item.get("oi"))
-                    if not isinstance(ts_raw, (int, float)) or oi_raw is None or oi_raw <= 0:
-                        continue
-                    age = now_ts - float(ts_raw)
-                    if 0 <= age <= _OI_CACHE_RETENTION_S:
-                        records.append({"ts": float(ts_raw), "oi": str(oi_raw)})
-    except Exception:
-        records = []
-
-    best_oi: Decimal | None = None
-    best_diff: float | None = None
-    for item in records:
-        age = now_ts - float(item["ts"])
-        if _OI_CACHE_MIN_AGE_S <= age <= _OI_CACHE_MAX_AGE_S:
-            diff = abs(age - _OI_CACHE_TARGET_AGE_S)
-            if best_diff is None or diff < best_diff:
-                cand = _to_decimal(item["oi"])
-                if cand is not None and cand > 0:
-                    best_diff = diff
-                    best_oi = cand
-
-    delta_str = format_oi_delta(best_oi, current_dec, label="~4H") if best_oi is not None else ""
+    previous = _pick_previous_oi(records, now_ts)
+    delta_str = format_oi_delta(previous, current_dec, label="~4H") if previous is not None else ""
 
     latest_ts = max((float(r["ts"]) for r in records), default=None)
     if latest_ts is None or (now_ts - latest_ts) >= _OI_CACHE_APPEND_GAP_S:
         records.append({"ts": round(now_ts, 3), "oi": str(current_dec)})
         records.sort(key=lambda r: float(r["ts"]))
-        try:
-            base_dir.mkdir(parents=True, exist_ok=True)
-            tmp_path = cache_path.with_suffix(f".{os.getpid()}.tmp")
-            tmp_path.write_text(json.dumps(records, ensure_ascii=True), encoding="utf-8")
-            os.replace(tmp_path, cache_path)
-        except Exception:
-            pass
+        _save_oi_records(cache_path, records)
 
     return delta_str
 
@@ -335,8 +372,7 @@ def _format_adapter_derivatives_info(
     info: Any,
     *,
     default_label: str,
-    cache_provider: str | None = None,
-    cache_symbol: str | None = None,
+    oi_cache_key: tuple[str, str] | None = None,
 ) -> str:
     """Format payload hasil ``fetch_derivatives_info()`` dari adapter bursa menjadi satu baris."""
 
@@ -351,14 +387,10 @@ def _format_adapter_derivatives_info(
         latest_oi = info.get("latest_open_interest")
         if prev_oi is not None and latest_oi is not None:
             oi_delta = format_oi_delta(prev_oi, latest_oi)
-        elif (
-            cache_provider
-            and cache_symbol
-            and info.get("open_interest") is not None
-        ):
+        elif oi_cache_key is not None and info.get("open_interest") is not None:
             oi_delta = resolve_cached_oi_delta(
-                cache_provider,
-                cache_symbol,
+                oi_cache_key[0],
+                oi_cache_key[1],
                 info.get("open_interest"),
             )
 
@@ -461,8 +493,7 @@ def fetch_derivatives_context(
             return _format_adapter_derivatives_info(
                 fallback_adapter.fetch_derivatives_info(),
                 default_label=config.provider_label,
-                cache_provider=config.provider,
-                cache_symbol=config.symbol,
+                oi_cache_key=(config.provider, config.symbol),
             )
     except (Exception, AssertionError):
         return ""

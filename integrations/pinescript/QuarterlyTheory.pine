@@ -287,6 +287,8 @@ var float taoPrice   = na
 var float ny830Price = na
 var float ny930Price = na
 var float tpmoPrice  = na
+var float tmoPrice   = na
+var float tyoPrice   = na
 var float lonHigh    = na
 var float lonLow     = na
 var float nyAmHigh   = na
@@ -436,6 +438,16 @@ inTpmoWindow = nyMinOfDay >= 810 and nyMinOfDay < 1080
 if inTpmoWindow and (bar_index == 0 or not inTpmoWindow[1] or isNewQtDay)
     tpmoPrice := open
 
+// TMO (Senin ke-2 tiap bulan, 00:00 NY) & TYO (Senin pertama April, 00:00 NY): level bertahan lintas hari, tanpa reset harian
+nyDow       = dayofweek(time, tzStr)
+nyDom       = dayofmonth(time, tzStr)
+nyMonth     = month(time, tzStr)
+isNewNyDay  = bar_index == 0 or dayofmonth(time[1], tzStr) != nyDom
+if isNewNyDay and nyDow == 2 and nyDom >= 8 and nyDom <= 14
+    tmoPrice := open
+if isNewNyDay and nyDow == 2 and nyMonth == 4 and nyDom <= 7
+    tyoPrice := open
+
 if qDay == 2
     lonHigh := na(lonHigh) ? high : math.max(lonHigh, high)
     lonLow  := na(lonLow)  ? low  : math.min(lonLow, low)
@@ -447,8 +459,9 @@ if qDay == 3
 pad2(int n) =>
     n < 10 ? "0" + str.tostring(n) : str.tostring(n)
 
+// Format angka eksplisit agar tidak dibulatkan ke mintick oleh str.tostring default
 fmtJsonStrNum(float val) =>
-    na(val) ? "null" : "\"" + str.tostring(val) + "\""
+    na(val) ? "null" : "\"" + str.tostring(val, "#.##########") + "\""
 
 fmtCycleQ(int qVal, bool allowFri) =>
     qVal > 0 ? "\"Q" + str.tostring(qVal) + "\"" : (allowFri and monIdx == 4 ? "\"Jumat (Non-Q)\"" : "\"Akhir Pekan\"")
@@ -456,20 +469,19 @@ fmtCycleQ(int qVal, bool allowFri) =>
 buildQtStateJson() =>
     utcTs = str.tostring(year(time, "UTC")) + "-" + pad2(month(time, "UTC")) + "-" + pad2(dayofmonth(time, "UTC")) + "T" + pad2(hour(time, "UTC")) + ":" + pad2(minute(time, "UTC")) + ":" + pad2(second(time, "UTC")) + "Z"
     weekStr = fmtCycleQ(qWeek, true)
-    opensJson = "{\"TWO\":" + fmtJsonStrNum(twoPrice) + ",\"TDO\":" + fmtJsonStrNum(tdoPrice) + ",\"TLO\":" + fmtJsonStrNum(tloPrice) + ",\"TNYO\":" + fmtJsonStrNum(tnoPrice) + ",\"TAO\":" + fmtJsonStrNum(taoPrice) + ",\"NY0830\":" + fmtJsonStrNum(ny830Price) + ",\"NY0930\":" + fmtJsonStrNum(ny930Price) + ",\"TPMO\":" + fmtJsonStrNum(tpmoPrice) + "}"
+    opensJson = "{\"TWO\":" + fmtJsonStrNum(twoPrice) + ",\"TDO\":" + fmtJsonStrNum(tdoPrice) + ",\"TLO\":" + fmtJsonStrNum(tloPrice) + ",\"TNYO\":" + fmtJsonStrNum(tnoPrice) + ",\"TAO\":" + fmtJsonStrNum(taoPrice) + ",\"NY0830\":" + fmtJsonStrNum(ny830Price) + ",\"NY0930\":" + fmtJsonStrNum(ny930Price) + ",\"TPMO\":" + fmtJsonStrNum(tpmoPrice) + ",\"TMO\":" + fmtJsonStrNum(tmoPrice) + ",\"TYO\":" + fmtJsonStrNum(tyoPrice) + "}"
     asiaJson = "{\"high\":" + fmtJsonStrNum(asiaHigh) + ",\"low\":" + fmtJsonStrNum(asiaLow) + "}"
     sessJson = "{\"london_q2\":{\"high\":" + fmtJsonStrNum(lonHigh) + ",\"low\":" + fmtJsonStrNum(lonLow) + "},\"ny_am_q3\":{\"high\":" + fmtJsonStrNum(nyAmHigh) + ",\"low\":" + fmtJsonStrNum(nyAmLow) + "}}"
     cyclesJson = "{\"yearly\":\"Q" + str.tostring(qYear) + "\",\"quarterly\":\"Q" + str.tostring(qQuart) + "\",\"monthly\":\"Q" + str.tostring(qMonth) + "\",\"weekly\":" + weekStr + ",\"daily\":\"Q" + str.tostring(qDay) + "\",\"cycle_90m\":\"Q" + str.tostring(q90m) + "\",\"micro\":\"Q" + str.tostring(qMicro) + "\"}"
     "{\"schema_version\":\"smc_qt_state.v1\",\"source\":\"QuarterlyTheory.pine\",\"symbol\":\"" + syminfo.ticker + "\",\"timeframe\":\"" + timeframe.period + "\",\"generated_at_utc\":\"" + utcTs + "\",\"ny_tz_mode\":\"" + tzMode + "\",\"cycles\":" + cyclesJson + ",\"in_macro\":" + (inMacro ? "true" : "false") + ",\"true_opens\":" + opensJson + ",\"asia_q1_range\":" + asiaJson + ",\"session_ranges\":" + sessJson + "}"
 
-var label bridgeLbl = na
+// Panel salin cepat memakai table (label Pine dibatasi ~500 karakter, payload JSON lebih panjang)
+var table bridgeTbl = na
 if enableBridgeJson and barstate.islast
     qtPayload = buildQtStateJson()
     if emitBridgeAlert
         alert(qtPayload, alert.freq_once_per_bar_close)
     if showBridgePanel
-        if na(bridgeLbl)
-            bridgeLbl := label.new(bar_index + 2, 50.0, qtPayload, style=label.style_label_left, color=color.new(#111827, 15), textcolor=color.white, size=size.tiny)
-        else
-            label.set_xy(bridgeLbl, bar_index + 2, 50.0)
-            label.set_text(bridgeLbl, qtPayload)
+        if na(bridgeTbl)
+            bridgeTbl := table.new(position.top_right, 1, 1, bgcolor=color.new(#111827, 10), border_width=1, force_overlay=true)
+        table.cell(bridgeTbl, 0, 0, qtPayload, text_color=color.white, text_size=size.tiny, text_halign=text.align_left)

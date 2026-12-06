@@ -1,8 +1,8 @@
 """Jembatan data JSON dua arah antara ``QuarterlyTheory.pine`` dan ``smc-prompt-cli``.
 
 Menyediakan serialisasi, deserialisasi tervalidasi, dan penggabungan (backfill +
-audit paritas siklus) untuk state Quarterly Theory berskema ``smc_qt_state.v1``
-secara deterministik dan bebas jaringan (offline-safe).
+audit paritas siklus & level) untuk state Quarterly Theory berskema
+``smc_qt_state.v1`` secara deterministik dan bebas jaringan (offline-safe).
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from .errors import ConfigError
 from .quarterly_theory import (
     AsiaQ1Range,
     QuarterlyPriceContext,
+    QuarterlySnapshot,
     TrueOpenLevel,
     classify_asia_q1_barometer,
 )
@@ -26,6 +27,10 @@ from .quarterly_theory import (
 SCHEMA_VERSION = "smc_qt_state.v1"
 MAX_BRIDGE_FILE_BYTES = 262_144  # 256 KB batas aman file JSON bridge
 
+#: Toleransi relatif (0.05%) sebelum selisih level Pine vs CLI dilaporkan sebagai perbedaan.
+LEVEL_PARITY_TOLERANCE = Decimal("0.0005")
+
+#: Definisi (kode, label) True Open inti & tambahan; satu-satunya sumber kebenaran sisi Python.
 _CORE_OPEN_DEFS: tuple[tuple[str, str], ...] = (
     ("TWO", "Sen 18:00"),
     ("TDO", "00:00"),
@@ -40,6 +45,7 @@ _EXTENDED_OPEN_DEFS: tuple[tuple[str, str], ...] = (
     ("TMO", "TMO"),
     ("TYO", "TYO"),
 )
+_ALL_OPEN_DEFS = _CORE_OPEN_DEFS + _EXTENDED_OPEN_DEFS
 _CYCLE_KEYS: tuple[str, ...] = (
     "yearly",
     "quarterly",
@@ -49,6 +55,16 @@ _CYCLE_KEYS: tuple[str, ...] = (
     "cycle_90m",
     "micro",
 )
+#: Token siklus yang berarti "di luar kuartal" (Jumat / akhir pekan / Q0 dari Pine).
+_NON_QUARTER_TOKENS: tuple[str, ...] = ("NON-Q", "JUMAT", "FRI", "AKHIR PEKAN", "WEEKEND", "Q0")
+
+
+@dataclass(frozen=True)
+class BridgeRange:
+    """Pasangan High/Low satu range sesi dari payload bridge."""
+
+    high: Decimal
+    low: Decimal
 
 
 @dataclass(frozen=True)
@@ -63,15 +79,14 @@ class QtBridgeState:
     cycles: dict[str, str]
     in_macro: bool
     true_opens: dict[str, Decimal | None]
-    asia_q1_high: Decimal | None = None
-    asia_q1_low: Decimal | None = None
-    london_q2_high: Decimal | None = None
-    london_q2_low: Decimal | None = None
-    ny_am_q3_high: Decimal | None = None
-    ny_am_q3_low: Decimal | None = None
+    asia_q1: BridgeRange | None = None
+    london_q2: BridgeRange | None = None
+    ny_am_q3: BridgeRange | None = None
 
 
 def _parse_optional_decimal(value: Any, *, field_name: str) -> Decimal | None:
+    """Parse angka opsional menjadi ``Decimal`` finite; tolak boolean, string non-angka, NaN/Infinity."""
+
     if value is None or value == "":
         return None
     if isinstance(value, bool):
@@ -88,45 +103,86 @@ def _parse_optional_decimal(value: Any, *, field_name: str) -> Decimal | None:
 
 
 def _decimal_str(value: Decimal | None) -> str | None:
+    """Format ``Decimal`` tanpa notasi ilmiah dan tanpa nol buntut; ``None`` tetap ``None``."""
+
     if value is None:
         return None
-    norm = value.normalize()
-    text = format(norm, "f")
+    text = format(value.normalize(), "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return text or "0"
 
 
 def _normalize_cycle_token(value: str | None) -> str:
+    """Normalkan label siklus ("Q2 (Selasa)", "Jumat (Non-Q)", "Q0") menjadi ``Q1..Q4`` atau ``NON-Q``."""
+
     raw = (value or "").strip().upper()
     if not raw:
         return ""
+    if any(raw.startswith(tok) or tok in raw for tok in _NON_QUARTER_TOKENS):
+        return "NON-Q"
     for prefix in ("Q1", "Q2", "Q3", "Q4"):
         if raw.startswith(prefix):
             return prefix
-    if "NON-Q" in raw or "JUMAT" in raw or raw.startswith("FRI"):
-        return "NON-Q"
     return raw
 
 
+def _normalize_symbol(symbol: str) -> str:
+    """Normalkan simbol (hapus pemisah, huruf besar) untuk perbandingan longgar."""
+
+    return "".join(ch for ch in symbol.upper() if ch.isalnum())
+
+
+def _cycles_from_snapshot(snap: QuarterlySnapshot) -> dict[str, str]:
+    """Petakan ``QuarterlySnapshot`` ke dict 7 siklus berkunci ``_CYCLE_KEYS``."""
+
+    return {
+        "yearly": snap.yearly_quarter,
+        "quarterly": snap.quarterly_quarter,
+        "monthly": snap.monthly_quarter,
+        "weekly": snap.weekly_quarter,
+        "daily": snap.daily_quarter,
+        "cycle_90m": snap.cycle_90m_quarter,
+        "micro": snap.micro_quarter,
+    }
+
+
 def _extract_range_pair(
-    raw_pair: Any, *, section_name: str
-) -> tuple[Decimal | None, Decimal | None]:
+    raw_pair: Any,
+    *,
+    section_name: str,
+    warnings: list[str],
+) -> BridgeRange | None:
+    """Parse objek ``{"high","low"}``; salah satu kosong => abaikan dengan warning eksplisit."""
+
     if raw_pair is None:
-        return None, None
+        return None
     if not isinstance(raw_pair, Mapping):
         raise ConfigError(
             f"Section '{section_name}' pada QT JSON harus berupa objek JSON."
         )
     hi = _parse_optional_decimal(raw_pair.get("high"), field_name=f"{section_name}.high")
     lo = _parse_optional_decimal(raw_pair.get("low"), field_name=f"{section_name}.low")
-    if (hi is None) != (lo is None):
-        return None, None
-    if hi is not None and lo is not None and hi < lo:
+    if hi is None and lo is None:
+        return None
+    if hi is None or lo is None:
+        warnings.append(
+            f"[QT Bridge] Section '{section_name}' diabaikan karena hanya salah satu dari high/low yang terisi."
+        )
+        return None
+    if hi < lo:
         raise ConfigError(
             f"Section '{section_name}' pada QT JSON memiliki high ({hi}) < low ({lo})."
         )
-    return hi, lo
+    return BridgeRange(high=hi, low=lo)
+
+
+def _serialize_range(rng: AsiaQ1Range | None) -> dict[str, str | None]:
+    """Serialisasi range sesi ke ``{"high","low"}`` (``None`` bila range belum tersedia)."""
+
+    if rng is None:
+        return {"high": None, "low": None}
+    return {"high": _decimal_str(rng.high), "low": _decimal_str(rng.low)}
 
 
 def serialize_qt_state(
@@ -139,17 +195,9 @@ def serialize_qt_state(
     """Serialisasi :class:`QuarterlyPriceContext` menjadi dict berskema ``smc_qt_state.v1``."""
 
     snap = ctx.snapshot
-    opens_map: dict[str, str | None] = {}
-    all_open_defs = _CORE_OPEN_DEFS + _EXTENDED_OPEN_DEFS
-    for code, _ in all_open_defs:
-        opens_map[code] = None
+    opens_map: dict[str, str | None] = {code: None for code, _ in _ALL_OPEN_DEFS}
     for lvl in (*ctx.true_opens, *ctx.extended_true_opens):
         opens_map[lvl.code] = _decimal_str(lvl.price)
-
-    def _ser_range(rng: AsiaQ1Range | None) -> dict[str, str | None]:
-        if rng is None:
-            return {"high": None, "low": None}
-        return {"high": _decimal_str(rng.high), "low": _decimal_str(rng.low)}
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -158,21 +206,13 @@ def serialize_qt_state(
         "timeframe": timeframe,
         "generated_at_utc": cfg.fmt_generated_at(snap.moment_utc),
         "ny_tz_mode": snap.ny_tz_abbr,
-        "cycles": {
-            "yearly": snap.yearly_quarter,
-            "quarterly": snap.quarterly_quarter,
-            "monthly": snap.monthly_quarter,
-            "weekly": snap.weekly_quarter,
-            "daily": snap.daily_quarter,
-            "cycle_90m": snap.cycle_90m_quarter,
-            "micro": snap.micro_quarter,
-        },
+        "cycles": _cycles_from_snapshot(snap),
         "in_macro": snap.macro_window is not None,
         "true_opens": opens_map,
-        "asia_q1_range": _ser_range(ctx.asia_q1),
+        "asia_q1_range": _serialize_range(ctx.asia_q1),
         "session_ranges": {
-            "london_q2": _ser_range(ctx.london_q2),
-            "ny_am_q3": _ser_range(ctx.ny_am_q3),
+            "london_q2": _serialize_range(ctx.london_q2),
+            "ny_am_q3": _serialize_range(ctx.ny_am_q3),
         },
     }
 
@@ -213,13 +253,13 @@ def load_qt_state_json(
 
     try:
         size = target.stat().st_size
-        if size > MAX_BRIDGE_FILE_BYTES:
-            raise ConfigError(
-                f"Ukuran file QT JSON '{target}' melebihi batas {MAX_BRIDGE_FILE_BYTES} byte."
-            )
-        raw_text = target.read_text(encoding="utf-8")
+        raw_text = target.read_text(encoding="utf-8") if size <= MAX_BRIDGE_FILE_BYTES else ""
     except OSError as exc:
         raise ConfigError(f"Gagal membaca file QT JSON '{target}': {exc}") from exc
+    if size > MAX_BRIDGE_FILE_BYTES:
+        raise ConfigError(
+            f"Ukuran file QT JSON '{target}' melebihi batas {MAX_BRIDGE_FILE_BYTES} byte."
+        )
 
     try:
         data = json.loads(raw_text)
@@ -238,9 +278,14 @@ def load_qt_state_json(
     warnings: list[str] = []
     bridge_symbol = str(data.get("symbol") or "").strip()
     if expected_symbol and bridge_symbol:
-        norm_expected = "".join(ch for ch in expected_symbol.upper() if ch.isalnum())
-        norm_bridge = "".join(ch for ch in bridge_symbol.upper() if ch.isalnum())
-        if norm_expected and norm_bridge and norm_expected not in norm_bridge and norm_bridge not in norm_expected:
+        norm_expected = _normalize_symbol(expected_symbol)
+        norm_bridge = _normalize_symbol(bridge_symbol)
+        if (
+            norm_expected
+            and norm_bridge
+            and norm_expected not in norm_bridge
+            and norm_bridge not in norm_expected
+        ):
             warnings.append(
                 f"[QT Bridge] Simbol JSON '{bridge_symbol}' berbeda dengan simbol CLI '{expected_symbol}'."
             )
@@ -248,32 +293,24 @@ def load_qt_state_json(
     raw_cycles = data.get("cycles") or {}
     if not isinstance(raw_cycles, Mapping):
         raise ConfigError("Field 'cycles' pada QT JSON harus berupa objek JSON.")
-    cycles: dict[str, str] = {
-        k: str(raw_cycles.get(k) or "").strip() for k in _CYCLE_KEYS if raw_cycles.get(k) is not None
+    cycles = {
+        key: str(raw_cycles[key]).strip()
+        for key in _CYCLE_KEYS
+        if raw_cycles.get(key) is not None
     }
 
     raw_opens = data.get("true_opens") or {}
     if not isinstance(raw_opens, Mapping):
         raise ConfigError("Field 'true_opens' pada QT JSON harus berupa objek JSON.")
-    true_opens: dict[str, Decimal | None] = {}
-    for code, _ in _CORE_OPEN_DEFS + _EXTENDED_OPEN_DEFS:
-        if code in raw_opens:
-            true_opens[code] = _parse_optional_decimal(
-                raw_opens[code], field_name=f"true_opens.{code}"
-            )
+    true_opens: dict[str, Decimal | None] = {
+        code: _parse_optional_decimal(raw_opens[code], field_name=f"true_opens.{code}")
+        for code, _ in _ALL_OPEN_DEFS
+        if code in raw_opens
+    }
 
-    asia_hi, asia_lo = _extract_range_pair(
-        data.get("asia_q1_range"), section_name="asia_q1_range"
-    )
     raw_sess = data.get("session_ranges") or {}
     if not isinstance(raw_sess, Mapping):
         raise ConfigError("Field 'session_ranges' pada QT JSON harus berupa objek JSON.")
-    lon_hi, lon_lo = _extract_range_pair(
-        raw_sess.get("london_q2"), section_name="session_ranges.london_q2"
-    )
-    nyam_hi, nyam_lo = _extract_range_pair(
-        raw_sess.get("ny_am_q3"), section_name="session_ranges.ny_am_q3"
-    )
 
     state = QtBridgeState(
         source=str(data.get("source") or "QuarterlyTheory.pine").strip(),
@@ -284,12 +321,19 @@ def load_qt_state_json(
         cycles=cycles,
         in_macro=bool(data.get("in_macro", False)),
         true_opens=true_opens,
-        asia_q1_high=asia_hi,
-        asia_q1_low=asia_lo,
-        london_q2_high=lon_hi,
-        london_q2_low=lon_lo,
-        ny_am_q3_high=nyam_hi,
-        ny_am_q3_low=nyam_lo,
+        asia_q1=_extract_range_pair(
+            data.get("asia_q1_range"), section_name="asia_q1_range", warnings=warnings
+        ),
+        london_q2=_extract_range_pair(
+            raw_sess.get("london_q2"),
+            section_name="session_ranges.london_q2",
+            warnings=warnings,
+        ),
+        ny_am_q3=_extract_range_pair(
+            raw_sess.get("ny_am_q3"),
+            section_name="session_ranges.ny_am_q3",
+            warnings=warnings,
+        ),
     )
     return state, warnings
 
@@ -300,6 +344,8 @@ def _build_bridge_true_open(
     price: Decimal,
     current_price: Decimal,
 ) -> TrueOpenLevel:
+    """Bangun ``TrueOpenLevel`` dari harga bridge dengan relasi & jarak terhadap harga terkini."""
+
     if current_price > price:
         relation = "DI ATAS"
     elif current_price < price:
@@ -323,18 +369,18 @@ def _build_bridge_true_open(
 
 
 def _build_bridge_range(
-    high: Decimal,
-    low: Decimal,
+    rng: BridgeRange,
     *,
     htf_atr: Decimal | None = None,
 ) -> AsiaQ1Range:
-    mid = (high + low) / Decimal("2")
-    width = high - low
+    """Bangun ``AsiaQ1Range`` dari range bridge (status sweep tidak diketahui => ``untested(QT-Bridge)``)."""
+
+    width = rng.high - rng.low
     atr_ratio, barometer = classify_asia_q1_barometer(width, htf_atr)
     return AsiaQ1Range(
-        high=high,
-        low=low,
-        mid=mid,
+        high=rng.high,
+        low=rng.low,
+        mid=(rng.high + rng.low) / Decimal("2"),
         width=width,
         barometer=barometer,
         atr_ratio=atr_ratio,
@@ -343,17 +389,77 @@ def _build_bridge_range(
     )
 
 
+def _level_differs(a: Decimal, b: Decimal) -> bool:
+    """True bila selisih relatif ``a`` vs ``b`` melebihi ``LEVEL_PARITY_TOLERANCE``."""
+
+    base = max(abs(a), abs(b))
+    if base == 0:
+        return False
+    return abs(a - b) / base > LEVEL_PARITY_TOLERANCE
+
+
+def _collect_parity_diffs(
+    ctx: QuarterlyPriceContext,
+    bridge: QtBridgeState,
+) -> list[str]:
+    """Kumpulkan selisih siklus dan level (True Open, Asia Q1, London Q2, NY AM Q3) Pine vs CLI."""
+
+    diffs: list[str] = []
+    py_cycles = _cycles_from_snapshot(ctx.snapshot)
+    for key in _CYCLE_KEYS:
+        b_raw = bridge.cycles.get(key)
+        if not b_raw:
+            continue
+        b_tok = _normalize_cycle_token(b_raw)
+        p_tok = _normalize_cycle_token(py_cycles[key])
+        if b_tok and p_tok and b_tok != p_tok:
+            diffs.append(f"{key}: Pine={b_tok} vs CLI={p_tok}")
+
+    for lvl in (*ctx.true_opens, *ctx.extended_true_opens):
+        b_price = bridge.true_opens.get(lvl.code)
+        if (
+            lvl.price is not None
+            and b_price is not None
+            and lvl.cross_note != "QT-Bridge"
+            and _level_differs(lvl.price, b_price)
+        ):
+            diffs.append(f"{lvl.code}: Pine={_decimal_str(b_price)} vs CLI={_decimal_str(lvl.price)}")
+
+    range_pairs = (
+        ("AsiaQ1", ctx.asia_q1, bridge.asia_q1),
+        ("LondonQ2", ctx.london_q2, bridge.london_q2),
+        ("NY_AM_Q3", ctx.ny_am_q3, bridge.ny_am_q3),
+    )
+    for name, cli_rng, pine_rng in range_pairs:
+        if cli_rng is None or pine_rng is None:
+            continue
+        if _level_differs(cli_rng.high, pine_rng.high):
+            diffs.append(
+                f"{name}.high: Pine={_decimal_str(pine_rng.high)} vs CLI={_decimal_str(cli_rng.high)}"
+            )
+        if _level_differs(cli_rng.low, pine_rng.low):
+            diffs.append(
+                f"{name}.low: Pine={_decimal_str(pine_rng.low)} vs CLI={_decimal_str(cli_rng.low)}"
+            )
+    return diffs
+
+
 def merge_qt_context_with_bridge(
     ctx: QuarterlyPriceContext,
     bridge: QtBridgeState,
     *,
     current_price: Decimal,
     htf_atr: Decimal | None = None,
+    price_format: cfg.PriceFormat | None = None,
 ) -> tuple[QuarterlyPriceContext, list[str]]:
-    """Gabungkan ``QuarterlyPriceContext`` CLI dengan state bridge Pine (backfill level kosong + audit paritas)."""
+    """Gabungkan ``QuarterlyPriceContext`` CLI dengan state bridge Pine (backfill level kosong + audit paritas).
 
+    ``price_format`` diterima agar signature konsisten dengan fungsi format lain;
+    pemformatan akhir tetap dilakukan oleh ``format_qt_context_block``.
+    """
+
+    del price_format  # pemformatan harga dilakukan di format_qt_context_block
     backfilled: list[str] = []
-    warnings: list[str] = []
 
     new_core: list[TrueOpenLevel] = []
     for lvl in ctx.true_opens:
@@ -366,66 +472,46 @@ def merge_qt_context_with_bridge(
         else:
             new_core.append(lvl)
 
-    ext_by_code = {lvl.code: lvl for lvl in ctx.extended_true_opens}
     new_ext: list[TrueOpenLevel] = list(ctx.extended_true_opens)
+    ext_index = {lvl.code: i for i, lvl in enumerate(new_ext)}
     for code, default_label in _EXTENDED_OPEN_DEFS:
         bridge_price = bridge.true_opens.get(code)
         if bridge_price is None:
             continue
-        existing = ext_by_code.get(code)
-        if existing is None or existing.price is None:
-            built = _build_bridge_true_open(code, default_label, bridge_price, current_price)
-            if existing is None:
-                new_ext.append(built)
-            else:
-                new_ext = [built if item.code == code else item for item in new_ext]
-            backfilled.append(code)
+        pos = ext_index.get(code)
+        if pos is not None and new_ext[pos].price is not None:
+            continue
+        built = _build_bridge_true_open(code, default_label, bridge_price, current_price)
+        if pos is None:
+            new_ext.append(built)
+        else:
+            new_ext[pos] = built
+        backfilled.append(code)
 
     asia_q1 = ctx.asia_q1
-    if asia_q1 is None and bridge.asia_q1_high is not None and bridge.asia_q1_low is not None:
-        asia_q1 = _build_bridge_range(
-            bridge.asia_q1_high, bridge.asia_q1_low, htf_atr=htf_atr
-        )
+    if asia_q1 is None and bridge.asia_q1 is not None:
+        asia_q1 = _build_bridge_range(bridge.asia_q1, htf_atr=htf_atr)
         backfilled.append("AsiaQ1")
 
     london_q2 = ctx.london_q2
-    if london_q2 is None and bridge.london_q2_high is not None and bridge.london_q2_low is not None:
-        london_q2 = _build_bridge_range(bridge.london_q2_high, bridge.london_q2_low)
+    if london_q2 is None and bridge.london_q2 is not None:
+        london_q2 = _build_bridge_range(bridge.london_q2)
         backfilled.append("LondonQ2")
 
     ny_am_q3 = ctx.ny_am_q3
-    if ny_am_q3 is None and bridge.ny_am_q3_high is not None and bridge.ny_am_q3_low is not None:
-        ny_am_q3 = _build_bridge_range(bridge.ny_am_q3_high, bridge.ny_am_q3_low)
+    if ny_am_q3 is None and bridge.ny_am_q3 is not None:
+        ny_am_q3 = _build_bridge_range(bridge.ny_am_q3)
         backfilled.append("NY_AM_Q3")
 
-    snap = ctx.snapshot
-    py_cycles = {
-        "yearly": snap.yearly_quarter,
-        "quarterly": snap.quarterly_quarter,
-        "monthly": snap.monthly_quarter,
-        "weekly": snap.weekly_quarter,
-        "daily": snap.daily_quarter,
-        "cycle_90m": snap.cycle_90m_quarter,
-        "micro": snap.micro_quarter,
-    }
-    cycle_diffs: list[str] = []
-    for k in _CYCLE_KEYS:
-        b_raw = bridge.cycles.get(k)
-        if not b_raw:
-            continue
-        b_tok = _normalize_cycle_token(b_raw)
-        p_tok = _normalize_cycle_token(py_cycles[k])
-        if b_tok and p_tok and b_tok != p_tok:
-            cycle_diffs.append(f"{k}: Pine={b_tok} vs CLI={p_tok}")
+    diffs = _collect_parity_diffs(ctx, bridge)
+    warnings: list[str] = []
+    if diffs:
+        warnings.append(f"[QT Bridge] Perbedaan Pine vs CLI terdeteksi ({', '.join(diffs)}).")
 
-    if cycle_diffs:
-        diff_msg = ", ".join(cycle_diffs)
-        warnings.append(f"[QT Bridge] Perbedaan siklus terdeteksi ({diff_msg}).")
-
-    notes: list[str] = [f"Source: {bridge.source}"]
+    notes = [f"Source: {bridge.source}"]
     if backfilled:
         notes.append(f"Backfill: {', '.join(backfilled)}")
-    notes.append("Cycles Parity: OK" if not cycle_diffs else f"Cycles Diff: {'; '.join(cycle_diffs)}")
+    notes.append("QT Bridge Parity: OK" if not diffs else f"QT Bridge Parity: DIFF ({'; '.join(diffs)})")
 
     merged = replace(
         ctx,
@@ -434,6 +520,6 @@ def merge_qt_context_with_bridge(
         asia_q1=asia_q1,
         london_q2=london_q2,
         ny_am_q3=ny_am_q3,
-        bridge_notes=(*ctx.bridge_notes, "; ".join(notes)),
+        bridge_notes=(*ctx.bridge_notes, " | ".join(notes)),
     )
     return merged, warnings

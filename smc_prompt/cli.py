@@ -474,7 +474,7 @@ def _prompt_size_notes(text: str, config: cfg.Config) -> list[str]:
 
 
 def _apply_qt_bridge_and_export(
-    qt_ctx: QuarterlyPriceContext,
+    qt_ctx: QuarterlyPriceContext | None,
     *,
     loaded_bridge: QtBridgeState | None,
     load_warnings: Sequence[str],
@@ -485,8 +485,32 @@ def _apply_qt_bridge_and_export(
     price_format: cfg.PriceFormat,
     warnings: list[str],
     htf_atr: Decimal | None = None,
-) -> QuarterlyPriceContext:
-    """Gabungkan state bridge Pine (jika ada) dan ekspor file JSON QT bila diminta."""
+) -> QuarterlyPriceContext | None:
+    """Ekspor state QT hasil hitung CLI lalu gabungkan dengan bridge Pine (jika ada).
+
+    Bila ``qt_ctx`` kosong (data < 2 candle atau build QT gagal) padahal pengguna
+    meminta ``--qt-json`` / ``--export-qt-json``, keluarkan warning eksplisit
+    alih-alih melewatinya diam-diam.
+    """
+
+    if qt_ctx is None:
+        if loaded_bridge is not None or export_qt_json:
+            msg = (
+                "[QT Bridge] Konteks Quarterly Theory tidak tersedia (data kurang dari 2 candle "
+                "atau kalkulasi QT gagal); --qt-json / --export-qt-json dilewati."
+            )
+            warnings.append(msg)
+            _warn(msg)
+        return None
+
+    if export_qt_json:
+        exported_path = write_qt_state_json(
+            export_qt_json,
+            qt_ctx,
+            symbol=symbol,
+            timeframe=timeframe,
+        )
+        click.echo(f"[{PROG}] QT JSON state exported to {exported_path}.", err=True)
 
     active_ctx = qt_ctx
     if loaded_bridge is not None:
@@ -495,19 +519,11 @@ def _apply_qt_bridge_and_export(
             loaded_bridge,
             current_price=current_price,
             htf_atr=htf_atr,
+            price_format=price_format,
         )
         for msg in (*load_warnings, *merge_warns):
             warnings.append(msg)
             _warn(msg)
-
-    if export_qt_json:
-        exported_path = write_qt_state_json(
-            export_qt_json,
-            active_ctx,
-            symbol=symbol,
-            timeframe=timeframe,
-        )
-        click.echo(f"[{PROG}] QT JSON state exported to {exported_path}.", err=True)
 
     return active_ctx
 
@@ -840,7 +856,7 @@ def run(
         )
 
         review_qt_block = snapshot.qt_context_block
-        if snapshot.qt_context is not None and (loaded_qt_bridge is not None or export_qt_json):
+        if loaded_qt_bridge is not None or export_qt_json:
             merged_rev_qt = _apply_qt_bridge_and_export(
                 snapshot.qt_context,
                 loaded_bridge=loaded_qt_bridge,
@@ -852,9 +868,10 @@ def run(
                 price_format=config.price_format,
                 warnings=warnings,
             )
-            review_qt_block = format_qt_context_block(
-                merged_rev_qt, price_format=config.price_format
-            )
+            if merged_rev_qt is not None:
+                review_qt_block = format_qt_context_block(
+                    merged_rev_qt, price_format=config.price_format
+                )
 
         review_text = render_review_markdown(
             symbol=config.symbol,
@@ -919,7 +936,7 @@ def run(
         analysis = analyze_setup(setup_spec, selected_candles)
 
         val_qt_block = snapshot.qt_context_block
-        if snapshot.qt_context is not None and (loaded_qt_bridge is not None or export_qt_json):
+        if loaded_qt_bridge is not None or export_qt_json:
             merged_val_qt = _apply_qt_bridge_and_export(
                 snapshot.qt_context,
                 loaded_bridge=loaded_qt_bridge,
@@ -931,9 +948,10 @@ def run(
                 price_format=config.price_format,
                 warnings=warnings,
             )
-            val_qt_block = format_qt_context_block(
-                merged_val_qt, price_format=config.price_format
-            )
+            if merged_val_qt is not None:
+                val_qt_block = format_qt_context_block(
+                    merged_val_qt, price_format=config.price_format
+                )
 
         validation_text = render_validation_prompt(
             setup=setup_spec,
@@ -1079,17 +1097,20 @@ def run(
         local_tz=local_tz,
     )
     if loaded_qt_bridge is not None or export_qt_json:
-        qt_price_ctx = _apply_qt_bridge_and_export(
-            qt_price_ctx,
-            loaded_bridge=loaded_qt_bridge,
-            load_warnings=qt_bridge_load_warnings,
-            export_qt_json=export_qt_json,
-            symbol=config.symbol,
-            timeframe=config.ltf_interval,
-            current_price=current_price,
-            price_format=config.price_format,
-            warnings=warnings,
-            htf_atr=htf_result.atr,
+        qt_price_ctx = (
+            _apply_qt_bridge_and_export(
+                qt_price_ctx,
+                loaded_bridge=loaded_qt_bridge,
+                load_warnings=qt_bridge_load_warnings,
+                export_qt_json=export_qt_json,
+                symbol=config.symbol,
+                timeframe=config.ltf_interval,
+                current_price=current_price,
+                price_format=config.price_format,
+                warnings=warnings,
+                htf_atr=htf_result.atr,
+            )
+            or qt_price_ctx
         )
     qt_context_block = format_qt_context_block(
         qt_price_ctx,

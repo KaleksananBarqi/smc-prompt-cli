@@ -69,8 +69,9 @@ def test_qt_bridge_serialize_write_load_roundtrip(tmp_path: Path) -> None:
     loaded, warns = load_qt_state_json(written, expected_symbol="BTCUSDT")
     assert warns == []
     assert loaded.true_opens["TWO"] == Decimal("95000")
-    assert loaded.asia_q1_high == Decimal("96200")
-    assert loaded.asia_q1_low == Decimal("95400")
+    assert loaded.asia_q1 is not None
+    assert loaded.asia_q1.high == Decimal("96200")
+    assert loaded.asia_q1.low == Decimal("95400")
     assert loaded.cycles["daily"] == ctx.snapshot.daily_quarter
 
 
@@ -159,12 +160,13 @@ def test_qt_bridge_merge_backfills_missing_levels_and_checks_parity(tmp_path: Pa
     assert merged.asia_q1 is not None
     assert merged.asia_q1.high == Decimal("96200")
     assert merged.asia_q1.barometer == "Normal"
-    assert any("Perbedaan siklus" in w for w in merge_warns)
+    assert any("Perbedaan Pine vs CLI" in w and "daily" in w for w in merge_warns)
 
     block = format_qt_context_block(merged, price_format=cfg.PriceFormat(tick_decimals=1))
     assert "QT Bridge (Pine)" in block
     assert "TLO (01:30): 95750.0" in block
     assert "Backfill: TLO, TNYO, NY0830, AsiaQ1" in block
+    assert "QT Bridge Parity: DIFF" in block
 
 
 def test_cli_offline_export_and_import_qt_json_never_hits_network(
@@ -253,3 +255,47 @@ def test_quarterly_theory_pine_contains_bridge_schema_and_no_security() -> None:
     assert "enableBridgeJson" in text
     assert "buildQtStateJson()" in text
     assert "request.security(" not in text
+
+
+def test_qt_bridge_weekend_tokens_and_partial_range_and_level_parity(tmp_path: Path) -> None:
+    from smc_prompt.qt_bridge import _normalize_cycle_token
+
+    # Token akhir pekan dari Pine ("Akhir Pekan", "Q0") harus setara "Jumat (Non-Q)" dari CLI
+    for raw in ("Akhir Pekan", "Q0", "Jumat (Non-Q)", "Fri"):
+        assert _normalize_cycle_token(raw) == "NON-Q"
+    assert _normalize_cycle_token("Q2 (Selasa)") == "Q2"
+
+    now_utc = datetime(2026, 12, 8, 15, 15, tzinfo=timezone.utc)
+    ctx = _sample_qt_context(now_utc)
+    payload = serialize_qt_state(ctx, symbol="BTCUSDT", timeframe="15m")
+    payload["asia_q1_range"] = {"high": "96200", "low": None}  # hanya salah satu terisi
+    payload["true_opens"]["TDO"] = "97000"  # beda >0.05% dari CLI (96000)
+    f = tmp_path / "p.json"
+    f.write_text(json.dumps(payload), encoding="utf-8")
+
+    state, warns = load_qt_state_json(f, expected_symbol="BTCUSDT")
+    assert state.asia_q1 is None
+    assert any("asia_q1_range" in w and "diabaikan" in w for w in warns)
+
+    _, merge_warns = merge_qt_context_with_bridge(ctx, state, current_price=Decimal("96200"))
+    assert any("TDO: Pine=97000 vs CLI=96000" in w for w in merge_warns)
+
+
+def test_cli_bridge_warns_when_qt_context_unavailable(tmp_path: Path) -> None:
+    from smc_prompt.cli import _apply_qt_bridge_and_export
+
+    warnings: list[str] = []
+    block = _apply_qt_bridge_and_export(
+        None,
+        loaded_bridge=None,
+        load_warnings=[],
+        export_qt_json=str(tmp_path / "x.json"),
+        symbol="BTCUSDT",
+        timeframe="1h",
+        current_price=Decimal("1"),
+        price_format=cfg.PriceFormat(tick_decimals=1),
+        warnings=warnings,
+    )
+    assert block is None
+    assert any("QT Bridge" in w and "dilewati" in w for w in warnings)
+    assert not (tmp_path / "x.json").exists()

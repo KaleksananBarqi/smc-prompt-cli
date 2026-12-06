@@ -63,6 +63,16 @@ def ms_to_utc(ms: int | float | str) -> datetime:
     return datetime.fromtimestamp(int(ms) / _MS_PER_SECOND, tz=timezone.utc)
 
 
+def first_present(payload: Mapping[str, Any], *keys: str) -> Any:
+    """Kembalikan nilai pertama yang bukan ``None`` dari ``keys`` (nilai ``"0"`` tetap dianggap ada)."""
+
+    for key in keys:
+        value = payload.get(key)
+        if value is not None:
+            return value
+    return None
+
+
 def iso_to_utc(text: str) -> datetime:
     """Parse an ISO-8601 timestamp into an aware UTC datetime.
 

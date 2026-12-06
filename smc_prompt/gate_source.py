@@ -27,6 +27,7 @@ from .provider_base import (
     SymbolMetadata,
     candle_delta,
     closed_ltf_fallback_price,
+    first_present,
     get_json_once,
     ms_to_utc,
     parse_decimal,
@@ -231,8 +232,55 @@ class GateSource:
             pass
         return self._now()
 
+    @staticmethod
+    def _sort_stats_rows(rows: Any) -> list[dict[str, Any]]:
+        """Urutkan baris ``contract_stats`` naik menurut ``time``; baris tanpa ``time`` numerik dibuang."""
+
+        ordered: list[tuple[float, dict[str, Any]]] = []
+        if not isinstance(rows, list):
+            return []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                ordered.append((float(row.get("time")), row))
+            except (TypeError, ValueError):
+                continue
+        ordered.sort(key=lambda item: item[0])
+        return [row for _, row in ordered]
+
+    def _fetch_contract_stats(self, host: str, contract: str) -> dict[str, Any]:
+        """Ambil OI 4H (prev/latest), taker ratio, dan top L/S dari ``contract_stats``; gagal => ``{}`` (fail-open)."""
+
+        try:
+            rows = get_json_once(
+                self._http.session,
+                f"{host.rstrip('/')}{CONTRACT_STATS_PATH}",
+                {"contract": contract, "interval": "4h", "limit": 2},
+                timeout=self._config.request_timeout,
+            )
+        except (Exception, AssertionError):
+            return {}
+
+        ordered = self._sort_stats_rows(rows)
+        if not ordered:
+            return {}
+
+        stats: dict[str, Any] = {}
+        last_row = ordered[-1]
+        stats["taker_buy_sell_ratio"] = last_row.get("lsr_taker")
+        stats["top_ls_ratio"] = first_present(last_row, "top_lsr_size", "top_lsr_account")
+        if len(ordered) >= 2:
+            prev_row = ordered[-2]
+            for oi_key in ("open_interest", "open_interest_usd"):
+                if prev_row.get(oi_key) is not None and last_row.get(oi_key) is not None:
+                    stats["prev_open_interest"] = prev_row[oi_key]
+                    stats["latest_open_interest"] = last_row[oi_key]
+                    break
+        return stats
+
     def fetch_derivatives_info(self) -> dict[str, Any]:
-        """Ambil Funding Rate & Open Interest (position_size) dari detail kontrak Gate.io Futures."""
+        """Ambil Funding, OI, mark/index price dari detail kontrak Gate.io, plus statistik 4H dari ``contract_stats``."""
 
         contract = cfg.provider_symbol(cfg.PROVIDER_GATE, self._config.symbol)
         path = CONTRACT_PATH_TEMPLATE.format(contract=contract)
@@ -248,66 +296,19 @@ class GateSource:
                 if not isinstance(payload, dict) or payload.get("label") is not None:
                     continue
 
-                funding_rate = (
-                    payload.get("funding_rate")
-                    if payload.get("funding_rate") is not None
-                    else payload.get("fundingRate")
-                )
-                open_interest = (
-                    payload.get("position_size")
-                    if payload.get("position_size") is not None
-                    else payload.get("total_size", payload.get("openInterest"))
-                )
-                mark_price = payload.get("mark_price") or payload.get("markPrice")
-                index_price = payload.get("index_price") or payload.get("indexPrice")
-
-                prev_oi = None
-                latest_oi = None
-                taker_bs_ratio = None
-                top_ls_ratio = None
-                try:
-                    stats_url = f"{host.rstrip('/')}{CONTRACT_STATS_PATH}"
-                    stats_payload = get_json_once(
-                        self._http.session,
-                        stats_url,
-                        {"contract": contract, "interval": "4h", "limit": 2},
-                        timeout=self._config.request_timeout,
-                    )
-                    if isinstance(stats_payload, list) and stats_payload:
-                        ordered = sorted(
-                            (row for row in stats_payload if isinstance(row, dict)),
-                            key=lambda row: float(row.get("time") or 0),
-                        )
-                        if len(ordered) >= 2:
-                            prev_row, latest_row = ordered[-2], ordered[-1]
-                            for oi_key in ("open_interest", "open_interest_usd"):
-                                p_val = prev_row.get(oi_key)
-                                l_val = latest_row.get(oi_key)
-                                if p_val is not None and l_val is not None:
-                                    prev_oi = p_val
-                                    latest_oi = l_val
-                                    break
-                        if ordered:
-                            last_row = ordered[-1]
-                            taker_bs_ratio = last_row.get("lsr_taker")
-                            top_ls_ratio = (
-                                last_row.get("top_lsr_size")
-                                if last_row.get("top_lsr_size") is not None
-                                else last_row.get("top_lsr_account")
-                            )
-                except (Exception, AssertionError):
-                    pass
-
+                stats = self._fetch_contract_stats(host, contract)
                 return {
                     "source_label": cfg.provider_label(cfg.PROVIDER_GATE),
-                    "funding_rate": funding_rate,
-                    "mark_price": mark_price,
-                    "index_price": index_price,
-                    "open_interest": open_interest,
-                    "prev_open_interest": prev_oi,
-                    "latest_open_interest": latest_oi,
-                    "taker_buy_sell_ratio": taker_bs_ratio,
-                    "top_ls_ratio": top_ls_ratio,
+                    "funding_rate": first_present(payload, "funding_rate", "fundingRate"),
+                    "mark_price": first_present(payload, "mark_price", "markPrice"),
+                    "index_price": first_present(payload, "index_price", "indexPrice"),
+                    "open_interest": first_present(
+                        payload, "position_size", "total_size", "openInterest"
+                    ),
+                    "prev_open_interest": stats.get("prev_open_interest"),
+                    "latest_open_interest": stats.get("latest_open_interest"),
+                    "taker_buy_sell_ratio": stats.get("taker_buy_sell_ratio"),
+                    "top_ls_ratio": stats.get("top_ls_ratio"),
                 }
             except (Exception, AssertionError):
                 continue
