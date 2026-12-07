@@ -15,8 +15,14 @@ from smc_prompt.market_acquisition import MarketSnapshot
 from smc_prompt.quarterly_theory import (
     describe_qt_moment,
     evaluate_qt_timing,
+    find_next_preset_slot,
+    format_next_preset_slot,
+    format_preset_schedule_local,
     format_qt_cli_warning,
+    format_qt_schedule_report,
+    infer_preset_from_intervals,
     resolve_local_timezone,
+    suggest_alternative_presets,
 )
 
 from .conftest import HTF_CSV, LTF_CSV, MTF_CSV, make_candle
@@ -885,3 +891,392 @@ def test_fvg_killzone_and_silver_bullet_tags_dst_aware() -> None:
     rendered_1h = _render_fvg_table(fvgs, htf=False, limit=5, price_format=pf, timeframe="1h")
     assert "[KZ-LDN]" not in rendered_1h
     assert "[KZ-NYO]" not in rendered_1h
+
+
+# --------------------------------------------------------------------------
+# Preset QT Schedule, Auto-Detect, --qt-schedule, & CLI Info/Warning UX
+# --------------------------------------------------------------------------
+
+
+def test_preset_schedule_local_winter_summer_and_timezones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(cfg.ENV_LOCAL_TZ, raising=False)
+
+    # Winter (EST, UTC-5): 2026-12-07 04:00 UTC = 23:00 EST (Minggu) = 11:00 WIB (Senin)
+    winter_utc = datetime(2026, 12, 7, 4, 0, tzinfo=timezone.utc)
+    snap_w, _ = describe_qt_moment(winter_utc, local_tz="Asia/Jakarta")
+    assert format_preset_schedule_local("intraday", snap_w) == "12:01–13:31 (PENDING), 18:01–19:31 (Eksekusi)"
+    assert format_preset_schedule_local("sniper", snap_w) == "13:31, 19:31, 21:01"
+    assert format_preset_schedule_local("balanced", snap_w) == "14:01, 18:01, 20:01"
+    assert format_preset_schedule_local("swing", snap_w) == "Sel 12:01 (Weekly Q2), Rab 12:01 (Weekly Q3)"
+    assert format_preset_schedule_local("scalp", snap_w) == "15:01–15:16, 19:31, 20:35, 21:01–21:35"
+
+    # Summer (EDT, UTC-4): 2026-07-07 04:00 UTC = 00:00 EDT (Selasa) = 11:00 WIB (Selasa)
+    summer_utc = datetime(2026, 7, 7, 4, 0, tzinfo=timezone.utc)
+    snap_s, _ = describe_qt_moment(summer_utc, local_tz="Asia/Jakarta")
+    assert format_preset_schedule_local("intraday", snap_s) == "11:01–12:31 (PENDING), 17:01–18:31 (Eksekusi)"
+    assert format_preset_schedule_local("sniper", snap_s) == "12:31, 18:31, 20:01"
+    assert format_preset_schedule_local("balanced", snap_s) == "13:01, 17:01, 19:01"
+    assert format_preset_schedule_local("swing", snap_s) == "Sel 11:01 (Weekly Q2), Rab 11:01 (Weekly Q3)"
+    assert format_preset_schedule_local("scalp", snap_s) == "14:01–14:16, 18:31, 19:35, 20:01–20:35"
+
+    # Zona waktu WITA (+1 jam dari WIB) dan UTC
+    snap_wita, _ = describe_qt_moment(winter_utc, local_tz="Asia/Makassar")
+    assert format_preset_schedule_local("sniper", snap_wita) == "14:31, 20:31, 22:01"
+    snap_utc, _ = describe_qt_moment(winter_utc, local_tz="UTC")
+    assert format_preset_schedule_local("sniper", snap_utc) == "06:31, 12:31, 14:01"
+
+
+def test_next_preset_slot_and_alternative_suggestions() -> None:
+    # Senin 11:30 WIB Winter = Minggu 23:30 EST -> Q1 Asia, slot terdekat sniper 01:31 EST (13:31 WIB)
+    q1_asia_mon_wib = datetime(2026, 12, 7, 4, 30, tzinfo=timezone.utc)
+    snap, _ = describe_qt_moment(q1_asia_mon_wib, local_tz="Asia/Jakarta")
+    nxt = find_next_preset_slot("sniper", snap)
+    assert nxt is not None
+    assert (nxt.start_ny.hour, nxt.start_ny.minute) == (1, 31)
+    assert "13:31 WIB" in format_next_preset_slot("sniper", snap)
+
+    # Rollover harian: 10:00 EST (22:00 WIB) -> slot berikutnya sniper adalah besok 01:31 EST (13:31 WIB)
+    late_est = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
+    snap_late, _ = describe_qt_moment(late_est, local_tz="Asia/Jakarta")
+    nxt_late = find_next_preset_slot("sniper", snap_late)
+    assert nxt_late is not None
+    assert (nxt_late.start_ny.day, nxt_late.start_ny.hour, nxt_late.start_ny.minute) == (9, 1, 31)
+
+    # Swing rollover: Kamis 02:00 EST (14:00 WIB) -> slot terdekat swing Selasa minggu depan
+    thu_est = datetime(2026, 12, 10, 7, 0, tzinfo=timezone.utc)
+    snap_thu, _ = describe_qt_moment(thu_est, local_tz="Asia/Jakarta")
+    swing_hint = format_next_preset_slot("swing", snap_thu)
+    assert "Sel 12:01 WIB" in swing_hint
+
+    # Alternatif saat Q1 Asia (Senin 23:30 EST / 11:30 WIB): intraday/balanced/swing berstatus INFO
+    alt_lvl, alts = suggest_alternative_presets(
+        q1_asia_mon_wib, current_preset="sniper", provider="mt5", local_tz="Asia/Jakarta"
+    )
+    assert alt_lvl == "INFO"
+    assert "intraday" in alts
+    assert "sniper" not in alts
+
+    # Uji prioritas IDEAL > INFO: Rabu 02:00 EST (London Q2, 07:00 UTC) -> sniper IDEAL, swing IDEAL
+    wed_ldn = datetime(2026, 12, 9, 7, 0, tzinfo=timezone.utc)
+    alt_lvl2, alts2 = suggest_alternative_presets(
+        wed_ldn, current_preset="intraday", provider="mt5", local_tz="Asia/Jakarta"
+    )
+    assert alt_lvl2 == "IDEAL"
+    assert "sniper" in alts2
+
+
+def test_dst_transition_sunday_cross_dst_tz_and_fx_weekend() -> None:
+    # 1. Minggu Spring Forward (2026-03-08 16:00 UTC = 12:00 EDT)
+    spring_sun = datetime(2026, 3, 8, 16, 0, tzinfo=timezone.utc)
+    snap_spring, _ = describe_qt_moment(spring_sun, local_tz="Asia/Jakarta")
+    assert format_preset_schedule_local("intraday", snap_spring) == "11:01–12:31 (PENDING), 17:01–18:31 (Eksekusi)"
+    assert format_preset_schedule_local("swing", snap_spring) == "Sel 11:01 (Weekly Q2), Rab 11:01 (Weekly Q3)"
+    report_spring, _ = format_qt_schedule_report(spring_sun, local_tz="Asia/Jakarta")
+    assert "11:00 WIB (00:00 EDT)" in report_spring
+    assert "DOL" not in report_spring
+
+    # 2. Minggu Fall Back (2026-11-01 17:00 UTC = 12:00 EST)
+    fall_sun = datetime(2026, 11, 1, 17, 0, tzinfo=timezone.utc)
+    snap_fall, _ = describe_qt_moment(fall_sun, local_tz="Asia/Jakarta")
+    assert format_preset_schedule_local("intraday", snap_fall) == "12:01–13:31 (PENDING), 18:01–19:31 (Eksekusi)"
+    assert format_preset_schedule_local("swing", snap_fall) == "Sel 12:01 (Weekly Q2), Rab 12:01 (Weekly Q3)"
+
+    # 3. Singkatan TZ lintas DST pada format_next_preset_slot:
+    # Sabtu 2026-03-07 15:00 UTC (10:00 EST) -> swing Selasa 2026-03-10 sudah masuk EDT
+    sat_pre_dst = datetime(2026, 3, 7, 15, 0, tzinfo=timezone.utc)
+    snap_pre, _ = describe_qt_moment(sat_pre_dst, local_tz="Asia/Jakarta")
+    swing_cross_dst = format_next_preset_slot("swing", snap_pre, provider="mt5")
+    assert "Sel 11:01 WIB (Sel 00:01 EDT)" in swing_cross_dst
+
+    # 4. Akhir pekan FX pada find_next_preset_slot: Sabtu 2026-12-05 10:00 UTC (05:00 EST)
+    sat_est = datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc)
+    snap_sat, _ = describe_qt_moment(sat_est, local_tz="Asia/Jakarta")
+    nxt_mt5 = find_next_preset_slot("sniper", snap_sat, provider="mt5")
+    assert nxt_mt5 is not None
+    assert (nxt_mt5.start_ny.day, nxt_mt5.start_ny.hour, nxt_mt5.start_ny.minute) == (7, 1, 31)
+    assert "Sen 13:31 WIB" in format_next_preset_slot("sniper", snap_sat, provider="mt5")
+
+    nxt_crypto = find_next_preset_slot("sniper", snap_sat, provider="binance")
+    assert nxt_crypto is not None
+    assert (nxt_crypto.start_ny.day, nxt_crypto.start_ny.hour, nxt_crypto.start_ny.minute) == (5, 7, 31)
+
+
+def test_infer_preset_from_intervals() -> None:
+    assert infer_preset_from_intervals("1d", "1h", "15m") == "intraday"
+    assert infer_preset_from_intervals("4h", "1h", "5m") == "sniper"
+    assert infer_preset_from_intervals("4h", "1h", "15m") == "balanced"
+    assert infer_preset_from_intervals("1d", "4h", "1h") == "swing"
+    assert infer_preset_from_intervals("1h", "15m", "5m") == "scalp"
+    assert infer_preset_from_intervals("1w", "1d", "4h") is None
+
+
+def test_cli_qt_schedule_flag_full_and_focused(tmp_path: Path) -> None:
+    runner = CliRunner()
+
+    # 1. Mode lengkap tanpa SYMBOL, tanpa network
+    with patch("smc_prompt.cli.acquire_market_snapshot") as mock_acq:
+        res_full = runner.invoke(cli.main, ["--qt-schedule", "--no-dotenv"])
+    assert res_full.exit_code == 0, res_full.output
+    mock_acq.assert_not_called()
+    assert "JADWAL SARAN PER PRESET" in res_full.output
+    assert "JENDELA KUNCI QT HARI INI" in res_full.output
+    for preset_name in ("intraday", "sniper", "balanced", "swing", "scalp"):
+        assert preset_name in res_full.output
+    for token in ("TDO", "TLO", "TNYO", "Macro Window"):
+        assert token in res_full.output
+
+    # 2. Mode fokus --preset sniper --tz Asia/Makassar
+    res_focus = runner.invoke(
+        cli.main,
+        ["--qt-schedule", "--preset", "sniper", "--tz", "Asia/Makassar", "--no-dotenv"],
+    )
+    assert res_focus.exit_code == 0, res_focus.output
+    assert "FOKUS PRESET: SNIPER (4h / 1h / 5m)" in res_focus.output
+    assert "WITA" in res_focus.output
+    assert "JENDELA KUNCI QT HARI INI" not in res_focus.output
+
+    # 3. Mode akhir pekan FX via --provider mt5
+    sat_utc = datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc)
+    report_wknd, tz_warn = format_qt_schedule_report(
+        sat_utc, preset=None, provider="mt5", local_tz="Asia/Jakarta"
+    )
+    assert tz_warn is None
+    assert "Akhir Pekan — Pasar Tutup" in report_wknd
+
+
+def test_cli_stderr_qt_info_ideal_custom_warn_and_dry_run(tmp_path: Path) -> None:
+    # 1. IDEAL window (09:15 EST = 14:15 UTC) untuk sniper -> stderr memuat QT [IDEAL] & Jam pas, tanpa WARN
+    ideal_utc = datetime(2026, 12, 8, 14, 15, tzinfo=timezone.utc)
+    cfg_sniper = cfg.build_config(
+        "XAUUSD",
+        preset="sniper",
+        htf_interval="4h",
+        mtf_interval="1h",
+        ltf_interval="5m",
+        output_dir=str(tmp_path / "ideal"),
+        provider="mt5",
+    )
+    snap_ideal = MarketSnapshot(
+        mode="prompt",
+        fetcher=None,
+        active_config=cfg_sniper,
+        server_time=ideal_utc,
+        generated_at=ideal_utc,
+        warnings=(),
+        htf_raw=tuple(_synthetic_candles(80, 14400, ideal_utc)),
+        mtf_raw=tuple(_synthetic_candles(120, 3600, ideal_utc)),
+        ltf_raw=tuple(_synthetic_candles(150, 300, ideal_utc)),
+        current_price=Decimal("3651.00"),
+    )
+    runner = CliRunner()
+    with patch("smc_prompt.cli.acquire_market_snapshot", return_value=snap_ideal):
+        res_ideal = runner.invoke(
+            cli.main,
+            [
+                "XAUUSD",
+                "--provider",
+                "mt5",
+                "--preset",
+                "sniper",
+                "--tz",
+                "Asia/Jakarta",
+                "--output-dir",
+                str(tmp_path / "ideal"),
+                "--no-dotenv",
+            ],
+        )
+    assert res_ideal.exit_code == 0, res_ideal.output
+    assert "QT [IDEAL]" in res_ideal.output
+    assert "Jam pas SNIPER (WIB): 13:31, 19:31, 21:01" in res_ideal.output
+    assert "WARN: [Quarterly Theory" not in res_ideal.output
+
+    # Isi file .md identik antara emit_qt_warning=True dan False
+    with patch("smc_prompt.cli.acquire_market_snapshot", return_value=snap_ideal):
+        r_true = cli.run(
+            "XAUUSD",
+            preset="sniper",
+            provider="mt5",
+            htf_interval="4h",
+            mtf_interval="1h",
+            ltf_interval="5m",
+            output_dir=str(tmp_path / "cmp_true"),
+            emit_qt_warning=True,
+        )
+        r_false = cli.run(
+            "XAUUSD",
+            preset="sniper",
+            provider="mt5",
+            htf_interval="4h",
+            mtf_interval="1h",
+            ltf_interval="5m",
+            output_dir=str(tmp_path / "cmp_false"),
+            emit_qt_warning=False,
+        )
+    assert r_true.prompt == r_false.prompt
+
+    # 2. Auto-detect preset tanpa --preset (4h / 1h / 5m -> SNIPER)
+    with patch("smc_prompt.cli.acquire_market_snapshot", return_value=snap_ideal):
+        res_auto = runner.invoke(
+            cli.main,
+            [
+                "XAUUSD",
+                "--provider",
+                "mt5",
+                "--htf-interval",
+                "4h",
+                "--mtf-interval",
+                "1h",
+                "--ltf-interval",
+                "5m",
+                "--output-dir",
+                str(tmp_path / "auto"),
+                "--no-dotenv",
+            ],
+        )
+    assert res_auto.exit_code == 0, res_auto.output
+    assert "Jam pas SNIPER" in res_auto.output
+
+    # 3. Custom intervals (1w / 1d / 4h) -> QT [CUSTOM] tanpa jadwal intraday
+    cfg_custom = cfg.build_config(
+        "BTCUSDT",
+        htf_interval="1w",
+        mtf_interval="1d",
+        ltf_interval="4h",
+        output_dir=str(tmp_path / "custom"),
+        provider="binance",
+    )
+    snap_custom = MarketSnapshot(
+        mode="prompt",
+        fetcher=None,
+        active_config=cfg_custom,
+        server_time=ideal_utc,
+        generated_at=ideal_utc,
+        warnings=(),
+        htf_raw=tuple(_synthetic_candles(80, 604800, ideal_utc)),
+        mtf_raw=tuple(_synthetic_candles(120, 86400, ideal_utc)),
+        ltf_raw=tuple(_synthetic_candles(150, 14400, ideal_utc)),
+        current_price=Decimal("3651.00"),
+    )
+    with patch("smc_prompt.cli.acquire_market_snapshot", return_value=snap_custom):
+        res_custom = runner.invoke(
+            cli.main,
+            [
+                "BTCUSDT",
+                "--htf-interval",
+                "1w",
+                "--mtf-interval",
+                "1d",
+                "--ltf-interval",
+                "4h",
+                "--output-dir",
+                str(tmp_path / "custom"),
+                "--no-dotenv",
+            ],
+        )
+    assert res_custom.exit_code == 0, res_custom.output
+    assert "QT [CUSTOM]" in res_custom.output
+    assert "Jam pas INTRADAY" not in res_custom.output
+
+    # 4. WARN message memuat Jam pas, terdekat:, dan Alternatif saat ini
+    q1_utc = datetime(2026, 12, 7, 4, 0, tzinfo=timezone.utc)
+    ass_warn, _ = evaluate_qt_timing(q1_utc, preset="sniper", provider="mt5", local_tz="Asia/Jakarta")
+    warn_msg = format_qt_cli_warning(ass_warn)
+    assert "Jam pas SNIPER (WIB): 13:31, 19:31, 21:01" in warn_msg
+    assert "terdekat:" in warn_msg
+    assert "Alternatif saat ini" in warn_msg
+
+    # 5. --dry-run memuat qt_timing=, qt_recommended_hours, dan saat WARN memuat qt_next_slot & qt_alternatives
+    q1_dry_utc = datetime(2026, 12, 7, 4, 0, tzinfo=timezone.utc)
+
+    class _DryWarnDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return q1_dry_utc if tz is None else q1_dry_utc.astimezone(tz)
+
+    with patch("smc_prompt.cli.datetime", _DryWarnDatetime):
+        res_dry = runner.invoke(
+            cli.main,
+            ["XAUUSD", "--provider", "mt5", "--preset", "sniper", "--dry-run", "--no-dotenv"],
+        )
+    assert res_dry.exit_code == 0, res_dry.output
+    assert "qt_timing=[WARN]" in res_dry.output
+    assert "qt_recommended_hours" in res_dry.output
+    assert "qt_next_slot=" in res_dry.output
+    assert "qt_alternatives" in res_dry.output
+
+
+def test_cli_stdout_stderr_isolation_and_silence_for_wizard_and_csv(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ideal_utc = datetime(2026, 12, 8, 14, 15, tzinfo=timezone.utc)
+    cfg_sniper = cfg.build_config(
+        "XAUUSD",
+        preset="sniper",
+        htf_interval="4h",
+        mtf_interval="1h",
+        ltf_interval="5m",
+        output_dir=str(tmp_path / "iso"),
+        provider="mt5",
+    )
+    snap_ideal = MarketSnapshot(
+        mode="prompt",
+        fetcher=None,
+        active_config=cfg_sniper,
+        server_time=ideal_utc,
+        generated_at=ideal_utc,
+        warnings=(),
+        htf_raw=tuple(_synthetic_candles(80, 14400, ideal_utc)),
+        mtf_raw=tuple(_synthetic_candles(120, 3600, ideal_utc)),
+        ltf_raw=tuple(_synthetic_candles(150, 300, ideal_utc)),
+        current_price=Decimal("3651.00"),
+    )
+
+    # 1. --stdout + emit_qt_warning=True: info QT hanya di stderr, stdout bersih berisi prompt
+    with patch("smc_prompt.cli.acquire_market_snapshot", return_value=snap_ideal):
+        cli.run(
+            "XAUUSD",
+            preset="sniper",
+            provider="mt5",
+            htf_interval="4h",
+            mtf_interval="1h",
+            ltf_interval="5m",
+            output_dir=str(tmp_path / "iso"),
+            print_stdout=True,
+            emit_qt_warning=True,
+        )
+    captured = capsys.readouterr()
+    assert "QT [IDEAL]" not in captured.out
+    assert "QT [IDEAL]" in captured.err
+    assert "Jam pas SNIPER" in captured.err
+
+    # 2. emit_qt_warning=False (jalur Wizard): stderr senyap dari info/warning QT
+    with patch("smc_prompt.cli.acquire_market_snapshot", return_value=snap_ideal):
+        cli.run(
+            "XAUUSD",
+            preset="sniper",
+            provider="mt5",
+            htf_interval="4h",
+            mtf_interval="1h",
+            ltf_interval="5m",
+            output_dir=str(tmp_path / "iso_off"),
+            emit_qt_warning=False,
+        )
+    captured_off = capsys.readouterr()
+    assert "QT [" not in captured_off.err
+    assert "WARN: [Quarterly Theory" not in captured_off.err
+
+    # 3. Mode offline CSV: stderr senyap dari info/warning QT
+    cli.run(
+        "BTCUSDT",
+        input_csv=str(LTF_CSV),
+        htf_file=str(HTF_CSV),
+        mtf_file=str(MTF_CSV),
+        ltf_file=str(LTF_CSV),
+        output_dir=str(tmp_path / "iso_csv"),
+    )
+    captured_csv = capsys.readouterr()
+    assert "QT [" not in captured_csv.err
+    assert "WARN: [Quarterly Theory" not in captured_csv.err

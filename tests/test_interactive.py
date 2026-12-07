@@ -621,4 +621,88 @@ def test_cli_preset_flags_dry_run() -> None:
     assert "ltf_interval=15m" in res_style.output
 
 
+def _make_fixed_datetime(fixed_utc):
+    """Bangun kelas ``datetime`` tiruan yang mengembalikan waktu tetap untuk test Wizard."""
+    from datetime import datetime
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return fixed_utc if tz is None else fixed_utc.astimezone(tz)
+
+    return _FixedDatetime
+
+
+def test_interactive_wizard_shows_qt_badges_and_hours_in_menu(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from datetime import datetime, timezone
+
+    # Q1 Asia Senin (23:00 EST / 11:00 WIB -> 12:00 WITA): sniper WARN, intraday INFO
+    fixed_utc = datetime(2026, 12, 7, 4, 0, tzinfo=timezone.utc)
+
+    with patch("smc_prompt.interactive.datetime", _make_fixed_datetime(fixed_utc)), \
+         patch("smc_prompt.cli.run") as mock_run, \
+         patch("click.prompt") as mock_prompt, \
+         patch("click.confirm") as mock_confirm:
+        mock_prompt.side_effect = [
+            "1",        # Provider: Binance
+            "BTCUSDT",  # Symbol
+            "1",        # Action: prompt
+            "2",        # Preset: sniper (WARN saat Q1 Asia)
+        ]
+        mock_confirm.side_effect = [False, False]  # stdout=False, abort execute
+        interactive.run_interactive_wizard(local_tz="Asia/Makassar")
+        mock_run.assert_not_called()
+
+    captured = capsys.readouterr().out
+    # Menu sebelum memilih memuat badge live dan jam WITA
+    assert "[INFO]" in captured
+    assert "[WARN]" in captured
+    assert "Jam pas (WITA): 14:31, 20:31, 22:01" in captured
+    # Kotak assessment sesudah memilih sniper memuat jam pas, terdekat, dan alternatif
+    assert "Jam pas SNIPER (WITA): 14:31, 20:31, 22:01" in captured
+    assert "Terdekat:" in captured
+    assert "Alternatif saat ini" in captured
+
+
+def test_interactive_wizard_csv_hides_live_badges_and_custom_stays_plain(
+    tmp_path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from datetime import datetime, timezone
+
+    csv_file = tmp_path / "sample.csv"
+    csv_file.write_text("open_time,open,high,low,close,volume\n", encoding="utf-8")
+    fixed_utc = datetime(2026, 12, 7, 4, 0, tzinfo=timezone.utc)
+
+    with patch("smc_prompt.interactive.datetime", _make_fixed_datetime(fixed_utc)), \
+         patch("smc_prompt.cli.run") as mock_run, \
+         patch("click.prompt") as mock_prompt, \
+         patch("click.confirm") as mock_confirm:
+        mock_prompt.side_effect = [
+            "8",              # Provider: csv
+            str(csv_file),    # Path CSV
+            "BTCUSDT",        # Symbol label
+            "1",              # Action: prompt
+            "6",              # Preset: custom
+            "1w",             # HTF
+            "1d",             # MTF
+            "4h",             # LTF
+            "5",              # Swing lookback
+        ]
+        mock_confirm.side_effect = [False, False]  # stdout=False, abort execute
+        interactive.run_interactive_wizard(local_tz="Asia/Jakarta")
+        mock_run.assert_not_called()
+
+    captured = capsys.readouterr().out
+    # Mode CSV tetap tampilkan jam pas referensi, tanpa badge live [IDEAL]/[INFO]/[WARN]
+    assert "Jam pas (WIB): 13:31, 19:31, 21:01" in captured
+    assert "[IDEAL]" not in captured
+    assert "[WARN]" not in captured
+    assert "[INFO]" not in captured
+    assert "6. custom - Kustom Timeframe - Tentukan HTF, MTF, dan LTF sendiri" in captured
+
+
+
 

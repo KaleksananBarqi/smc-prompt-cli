@@ -46,11 +46,19 @@ from .oanda_source import OandaSource
 from .output import deliver
 from .provider_base import price_sanity_warning
 from .quarterly_theory import (
+    QuarterlyAssessment,
     QuarterlyPriceContext,
+    QuarterlySnapshot,
+    describe_qt_moment,
     evaluate_qt_timing,
     extract_qt_price_context,
+    format_alternative_presets_label,
+    format_qt_cli_custom_info,
+    format_qt_cli_info,
     format_qt_cli_warning,
     format_qt_context_block,
+    format_qt_schedule_report,
+    infer_preset_from_intervals,
 )
 from .qt_bridge import (
     QtBridgeState,
@@ -127,6 +135,46 @@ def _ensure_utf8_streams() -> None:
 
 def _warn(message: str) -> None:
     click.echo(f"[{PROG}] WARN: {message}", err=True)
+
+
+def _info(message: str) -> None:
+    """Cetak pesan informasi non-peringatan ke stderr tanpa mengotori stdout."""
+    click.echo(f"[{PROG}] {message}", err=True)
+
+
+def _resolve_effective_qt_preset(
+    preset: str | None,
+    config: cfg.Config,
+) -> str | None:
+    """Tentukan preset QT aktif dari flag ``--preset`` atau cocokkan trio interval."""
+    if preset:
+        return preset.strip().lower()
+    return infer_preset_from_intervals(
+        config.htf_interval,
+        config.mtf_interval,
+        config.ltf_interval,
+    )
+
+
+def _evaluate_cli_qt(
+    moment_utc: datetime,
+    *,
+    preset: str | None,
+    config: cfg.Config,
+    local_tz: str | None,
+) -> tuple[QuarterlyAssessment | None, QuarterlySnapshot, str | None]:
+    """Evaluasi konteks QT untuk ``run()`` dan ``--dry-run`` tanpa duplikasi."""
+    eff_qt_preset = _resolve_effective_qt_preset(preset, config)
+    if eff_qt_preset is None:
+        qt_snap, tz_warn = describe_qt_moment(moment_utc, local_tz=local_tz)
+        return None, qt_snap, tz_warn
+    qt_a, tz_warn = evaluate_qt_timing(
+        moment_utc,
+        preset=eff_qt_preset,
+        provider=config.provider,
+        local_tz=local_tz,
+    )
+    return qt_a, qt_a.snapshot, tz_warn
 
 
 def _status(message: str) -> None:
@@ -352,6 +400,8 @@ def _print_resolved_settings(
     tp1: float | None = None,
     tp2: float | None = None,
     no_structure: bool = False,
+    preset: str | None = None,
+    local_tz: str | None = None,
 ) -> None:
     """Print the resolved run settings for ``--dry-run`` (Phase 5, #16).
 
@@ -442,6 +492,33 @@ def _print_resolved_settings(
         f"[{PROG}] prompt_bytes_warn={config.prompt_bytes_warn} "
         f"max_prompt_bytes={max_prompt_bytes}",
     ]
+    if not offline_mode:
+        qt_a, qt_snap, tz_warn = _evaluate_cli_qt(
+            datetime.now(timezone.utc),
+            preset=preset,
+            config=config,
+            local_tz=local_tz,
+        )
+        if tz_warn:
+            lines.append(f"[{PROG}] WARN: {tz_warn}")
+        if qt_a is not None:
+            lines.append(f"[{PROG}] qt_timing=[{qt_a.level}] {qt_a.headline}")
+            if qt_a.recommended_hours_local:
+                lines.append(
+                    f"[{PROG}] qt_recommended_hours ({qt_a.snapshot.local_tz_abbr})="
+                    f"{qt_a.recommended_hours_local}"
+                )
+            if qt_a.level == "WARN":
+                if qt_a.next_slot_hint:
+                    lines.append(f"[{PROG}] qt_next_slot={qt_a.next_slot_hint}")
+                if qt_a.alternative_presets:
+                    alt_lbl = format_alternative_presets_label(qt_a.alternative_level)
+                    lines.append(
+                        f"[{PROG}] qt_alternatives ({alt_lbl})="
+                        f"{', '.join(qt_a.alternative_presets)}"
+                    )
+        else:
+            lines.append(f"[{PROG}] qt_timing={format_qt_cli_custom_info(qt_snap)}")
     for line in lines:
         click.echo(line, err=True)
 
@@ -761,6 +838,8 @@ def run(
             tp1=resolved_tp1,
             tp2=tp2,
             no_structure=no_structure,
+            preset=preset,
+            local_tz=local_tz,
         )
         return RunResult("", "", False, False, (), dry_run=True)
 
@@ -1061,23 +1140,30 @@ def run(
     warnings.extend(reference_sanity_warnings(mtf_result, config))
     warnings.extend(reference_sanity_warnings(ltf_result, config))
 
+    qt_info_line: str | None = None
     if emit_qt_warning and not offline_mode:
-        qt_assessment, tz_warn = evaluate_qt_timing(
+        qt_assessment, qt_snap, tz_warn = _evaluate_cli_qt(
             generated_at,
             preset=preset,
-            provider=config.provider,
+            config=config,
             local_tz=local_tz,
         )
         if tz_warn:
             warnings.append(tz_warn)
-        if qt_assessment.level == "WARN":
+        if qt_assessment is None:
+            qt_info_line = format_qt_cli_custom_info(qt_snap)
+        elif qt_assessment.level == "WARN":
             warnings.append(format_qt_cli_warning(qt_assessment))
-        elif qt_assessment.extra_notes:
-            for extra in qt_assessment.extra_notes:
-                warnings.append(f"[Quarterly Theory] {extra}")
+        else:
+            qt_info_line = format_qt_cli_info(qt_assessment)
+            if qt_assessment.extra_notes:
+                for extra in qt_assessment.extra_notes:
+                    warnings.append(f"[Quarterly Theory] {extra}")
 
     for message in warnings:
         _warn(message)
+    if qt_info_line:
+        _info(qt_info_line)
 
     htf_closed_full = [c for c in htf_raw if c.is_closed]
     mtf_closed_full = [c for c in mtf_raw if c.is_closed]
@@ -1302,7 +1388,8 @@ def run(
     default=None,
     help=(
         "Preset gaya trading multi-timeframe: intraday (1d/1h/15m, default), "
-        "sniper (4h/1h/5m), balanced (4h/1h/15m), swing (1d/4h/1h), scalp (1h/15m/5m)."
+        "sniper (4h/1h/5m), balanced (4h/1h/15m), swing (1d/4h/1h), scalp (1h/15m/5m). "
+        "Lihat jadwal jam saran QT tiap preset lewat --qt-schedule."
     ),
 )
 @click.option(
@@ -1688,6 +1775,13 @@ def run(
     default=None,
     help="Ekspor state Quarterly Theory hasil kalkulasi CLI ke file JSON berskema smc_qt_state.v1.",
 )
+@click.option(
+    "--qt-schedule",
+    "qt_schedule",
+    is_flag=True,
+    default=False,
+    help="Tampilkan jadwal jam saran Quarterly Theory per preset gaya trading (tanpa fetch data) lalu keluar.",
+)
 @click.option("--debug", is_flag=True, default=False, help="Print stack traces.")
 @click.version_option(version=__version__, prog_name=PROG)
 def main(
@@ -1753,6 +1847,7 @@ def main(
     no_smt: bool = False,
     qt_json: str | None = None,
     export_qt_json: str | None = None,
+    qt_schedule: bool = False,
 ) -> None:
     """CLI entrypoint. Parses args, then delegates to :func:`run` or :func:`run_interactive_wizard`."""
 
@@ -1762,6 +1857,24 @@ def main(
     # CREDENTIAL_PRECEDENCE): pemuatan dilakukan di sini sebelum run() dan wizard,
     # agar kredensial selalu siap digunakan pada seluruh jalur eksekusi CLI.
     _load_dotenv_or_warn(env_file, no_dotenv=no_dotenv)
+
+    if qt_schedule:
+        try:
+            report, tz_warn = format_qt_schedule_report(
+                datetime.now(timezone.utc),
+                preset=preset,
+                provider=provider,
+                local_tz=local_tz,
+            )
+            if tz_warn:
+                _warn(tz_warn)
+            click.echo(report)
+        except SmcPromptError as exc:
+            _error(str(exc))
+            if debug:
+                traceback.print_exc()
+            sys.exit(exit_code_for(exc))
+        return
 
     # If --interactive is requested or no symbol is provided (and not in dry-run mode),
     # launch the interactive wizard.

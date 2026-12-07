@@ -280,6 +280,7 @@ dan [`smc_prompt/config.py`](smc_prompt/config.py).
 | `--smt-csv` | `path` | - | CSV pasangan pembanding untuk SSMT **offline**; wajib dipakai bersama `--input-csv` (nol akses jaringan). |
 | `--qt-json` | `path` | - | Muat state Quarterly Theory (`smc_qt_state.v1`) dari `QuarterlyTheory.pine` untuk *backfill* True Opens / range sesi yang kosong dan audit paritas `QT Bridge Parity: OK/DIFF`. Berlaku di mode prompt, `--validate-setup`, dan `--candles-only`. |
 | `--export-qt-json` | `path` | - | Ekspor state QT hasil hitung CLI ke JSON `smc_qt_state.v1` (atomik; bisa dipakai bersama `--input-csv`). Bila konteks QT kosong (data kurang dari 2 candle), muncul warning dan ekspor dilewati. |
+| `--qt-schedule` | flag | off | Tampilkan cheat-sheet jadwal jam saran Quarterly Theory per preset gaya trading & jendela kunci harian (DST-aware, sesuai `--tz`/`SMC_LOCAL_TZ`, nol panggilan jaringan) lalu keluar. Dapat digabung dengan `--preset` dan `--provider`. |
 | `--no-smt` | flag | off | Nonaktifkan penarikan simbol pasangan kedua untuk kalkulasi Sequential SMT (termasuk benchmark BTC pada altcoin — menjamin 0 panggilan jaringan ekstra) agar eksekusi lebih cepat atau hemat kuota API. |
 | `--debug` | flag | off | Cetak stack trace saat error. |
 | `--version` | flag | — | Tampilkan versi program lalu keluar. |
@@ -1109,9 +1110,13 @@ CLI mengintegrasikan fakta **Quarterly Theory** pada dua lapisan:
       - `smc-prompt XAUUSD --provider mt5 --no-smt` *(matikan tarikan simbol pasangan kedua)*
   - **Konteks QT Lengkap:** selain 4 True Open inti, blok QT memuat `TAO 19:30`, `NY 08:30/09:30`, `TPMO 13:30`, `TMO`, `TYO`, siklus `Yearly/Monthly/Micro`, `PDH/PDL`, `PWH/PWL`, serta range `London Q2` / `NY AM Q3`. Blok yang sama kini juga disuntikkan ke mode `--validate-setup` dan `--candles-only`.
   - Template prompt membedakan tegas **Manipulation (*Judas Swing* berlawanan HTF Bias → Reversal)** vs **Expansion (tembus TDO searah HTF DOL dengan displacement → ikuti tren)**.
-- **Soft Warning CLI & Wizard (`stderr`):**
-  - **Wizard Interaktif:** Menampilkan status waktu lokal, waktu NY (`EST` Winter vs `EDT` Summer), fase Daily/90m/Weekly Quarter, serta penilaian non-blocking (`IDEAL`, `INFO`, atau `SOFT WARNING`) lengkap dengan jam jendela ideal berikutnya.
-  - **One-Liner CLI:** Memunculkan pesan `WARN:` non-blocking di `stderr` apabila kamu men-generate prompt di jam kurang ideal untuk preset yang dipilih (mis. `--preset sniper` saat Q1 Asia atau Q4 NY PM). Status `emit_qt_warning` hanya mengontrol `stderr`, sehingga isi berkas `.md` tetap identik.
+- **Jadwal Jam Saran QT per Preset di Wizard & CLI (`--qt-schedule`, `stderr`, `--dry-run`):**
+  - **Cheat-Sheet Cepat (`--qt-schedule`):** Jalankan tanpa `SYMBOL` dan tanpa panggilan jaringan untuk melihat jadwal jam saran seluruh preset beserta status live-nya dan jendela kunci QT harian (otomatis menyesuaikan musim Winter `EST` vs Summer `EDT` serta zona waktu `--tz` / `SMC_LOCAL_TZ`):
+    - `smc-prompt --qt-schedule` *(tabel 5 preset + jendela kunci Daily Q1–Q4, True Opens, Best NY 90m, Macro)*
+    - `smc-prompt --qt-schedule --preset sniper` *(fokus detail preset tertentu)*
+    - `smc-prompt --qt-schedule --tz Asia/Makassar --provider mt5` *(konversi ke WITA + status pasar FX/Logam)*
+  - **Wizard Interaktif (Langkah 4/5):** Sebelum memilih template gaya trading, tiap preset langsung menampilkan badge status live (`[IDEAL]`, `[INFO]`, `[WARN]`) dan baris **`Jam pas (<TZ>):`** dalam zona waktu lokal aktif (khusus `csv`, badge live disembunyikan dan `custom` tetap polos 1 baris). Setelah memilih preset, kotak evaluasi menampilkan jam saran preset, slot terdekat, dan alternatif preset yang lebih cocok bila statusnya `WARN`.
+  - **One-Liner CLI (`stderr` & `--dry-run`):** Pada run normal (non-offline), `stderr` selalu menginformasikan konteks QT agar cepat dihafal: baris ringkas `QT [IDEAL]` / `QT [INFO]` (atau `QT [CUSTOM]` jika interval kustom tidak cocok preset mana pun) saat kondisi aman, serta `WARN:` lengkap (alasan, jam pas preset, slot terdekat, dan saran alternatif) saat `WARN`. Status `emit_qt_warning` hanya mengontrol `stderr`, sehingga isi berkas `.md` tetap identik. Info `qt_timing` & `qt_recommended_hours` juga tampil pada `--dry-run`.
 - **Mengubah Zona Waktu Lokal:** Default adalah **`Asia/Jakarta` (WIB)**. Kamu bisa menggantinya lewat:
   - `.env` atau shell: `SMC_LOCAL_TZ=Asia/Makassar` (WITA) / `Asia/Jayapura` (WIT) / `UTC`
   - Flag CLI per perintah: `smc-prompt XAUUSD --provider mt5 --preset sniper --tz Asia/Makassar`

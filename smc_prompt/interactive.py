@@ -23,9 +23,14 @@ from .mt5_source import (
     HEARTBEAT_MAX_AGE_SECONDS,
 )
 from .quarterly_theory import (
+    QuarterlyAssessment,
+    QuarterlySnapshot,
     describe_qt_moment,
     evaluate_qt_timing,
+    format_alternative_presets_label,
+    format_preset_schedule_local,
     format_qt_status_line,
+    infer_preset_from_intervals,
 )
 
 
@@ -39,16 +44,11 @@ def _banner() -> None:
     click.echo("")
 
 
-def _prompt_choice(
-    title: str,
+def _read_choice_index(
     options: list[tuple[str, str]],
-    default_index: int = 0,
+    default_index: int,
 ) -> str:
-    """Prompt user to select one option from a numbered list."""
-    click.secho(title, fg="yellow", bold=True)
-    for idx, (label, desc) in enumerate(options, 1):
-        suffix = click.style(" [Default]", fg="green", bold=True) if idx - 1 == default_index else ""
-        click.echo(f"  {click.style(str(idx), fg='cyan', bold=True)}. {label} - {desc}{suffix}")
+    """Baca input angka pilihan ``1..len(options)`` dan kembalikan label opsi terpilih."""
 
     while True:
         default_val = str(default_index + 1)
@@ -65,6 +65,20 @@ def _prompt_choice(
         except ValueError:
             pass
         click.secho(f"Input tidak valid. Masukkan angka antara 1 dan {len(options)}.", fg="red")
+
+
+def _prompt_choice(
+    title: str,
+    options: list[tuple[str, str]],
+    default_index: int = 0,
+) -> str:
+    """Prompt user to select one option from a numbered list."""
+    click.secho(title, fg="yellow", bold=True)
+    for idx, (label, desc) in enumerate(options, 1):
+        suffix = click.style(" [Default]", fg="green", bold=True) if idx - 1 == default_index else ""
+        click.echo(f"  {click.style(str(idx), fg='cyan', bold=True)}. {label} - {desc}{suffix}")
+
+    return _read_choice_index(options, default_index)
 
 
 def _parse_dual_float_input(raw: str) -> tuple[float | None, float | None]:
@@ -229,14 +243,78 @@ _QT_LEVEL_STYLES: dict[str, tuple[str, str]] = {
     "WARN": ("SOFT WARNING", "bright_yellow"),
 }
 
+_QT_MENU_BADGES: dict[str, tuple[str, str]] = {
+    "IDEAL": ("IDEAL", "bright_green"),
+    "INFO": ("INFO", "bright_cyan"),
+    "WARN": ("WARN", "bright_yellow"),
+}
 
-def _print_qt_assessment_box(assessment) -> None:
+
+def _prompt_preset_choice(
+    title: str,
+    options: list[tuple[str, str]],
+    *,
+    default_index: int = 0,
+    snap: QuarterlySnapshot,
+    provider: str,
+    assessments: dict[str, QuarterlyAssessment],
+) -> str:
+    """Tampilkan pilihan preset gaya trading beserta badge status QT & jam saran lokal."""
+
+    click.secho(title, fg="yellow", bold=True)
+    show_live_badge = provider != "csv"
+    for idx, (label, desc) in enumerate(options, 1):
+        default_suffix = (
+            click.style(" [Default]", fg="green", bold=True)
+            if idx - 1 == default_index
+            else ""
+        )
+        badge_suffix = ""
+        if label != "custom" and show_live_badge and label in assessments:
+            level = assessments[label].level
+            badge_text, badge_color = _QT_MENU_BADGES.get(level, (level, "cyan"))
+            badge_suffix = " " + click.style(f"[{badge_text}]", fg=badge_color, bold=True)
+
+        click.echo(
+            f"  {click.style(str(idx), fg='cyan', bold=True)}. "
+            f"{label} - {desc}{default_suffix}{badge_suffix}"
+        )
+        if label != "custom":
+            rec_hours = format_preset_schedule_local(label, snap)
+            if rec_hours:
+                click.echo(
+                    f"     {click.style(f'Jam pas ({snap.local_tz_abbr}):', fg='bright_black')} "
+                    f"{click.style(rec_hours, fg='white')}"
+                )
+
+    return _read_choice_index(options, default_index)
+
+
+def _print_qt_assessment_box(assessment: QuarterlyAssessment) -> None:
     """Cetak evaluasi timing Quarterly Theory non-blocking di Wizard."""
 
     badge, color = _QT_LEVEL_STYLES.get(assessment.level, ("INFO", "cyan"))
     click.secho(f"  [{badge} QT] {assessment.headline}", fg=color, bold=True)
     click.echo(f"    {assessment.detail}")
+    if assessment.recommended_hours_local:
+        slot_part = f" · Terdekat: {assessment.next_slot_hint}" if assessment.next_slot_hint else ""
+        click.echo(
+            f"    Jam pas {assessment.preset.upper()} ({assessment.snapshot.local_tz_abbr}): "
+            f"{assessment.recommended_hours_local}{slot_part}"
+        )
     click.secho(f"    -> {assessment.next_ideal_hint}", fg="cyan")
+    if assessment.alternative_presets:
+        label_text = format_alternative_presets_label(assessment.alternative_level)
+        if assessment.alternative_level == "IDEAL":
+            alt_label = f"Alternatif saat ini [{label_text}]"
+            alt_color = "bright_green"
+        else:
+            alt_label = f"Alternatif saat ini ({label_text})"
+            alt_color = "cyan"
+        click.secho(
+            f"    -> {alt_label}: {', '.join(assessment.alternative_presets)}",
+            fg=alt_color,
+        )
     for note in assessment.extra_notes:
         click.secho(f"    * {note}", fg="yellow")
 
@@ -427,7 +505,9 @@ def run_interactive_wizard(*, local_tz: str | None = None) -> None:
 
         if action == "prompt":
             click.secho("[Langkah 4/5] Pengaturan Timeframe & Template Gaya Trading:", fg="yellow", bold=True)
-            click.secho(f"  Konteks QT saat ini: {format_qt_status_line(qt_snap)}", fg="cyan")
+            step_now = datetime.now(timezone.utc)
+            step_snap, _ = describe_qt_moment(step_now, local_tz=local_tz)
+            click.secho(f"  Konteks QT saat ini: {format_qt_status_line(step_snap)}", fg="cyan")
             preset_options = [
                 ("intraday", "Intraday Konservatif (1d / 1h / 15m) - Target PDH/PDL, filter noise"),
                 ("sniper", "Intraday Sniper / Killzone (4h / 1h / 5m) - Cepat tanggap 4H, entry presisi 5m tight SL"),
@@ -436,26 +516,57 @@ def run_interactive_wizard(*, local_tz: str | None = None) -> None:
                 ("scalp", "Scalping Cepat (1h / 15m / 5m) - Eksekusi menit, session extremes"),
                 ("custom", "Kustom Timeframe - Tentukan HTF, MTF, dan LTF sendiri"),
             ]
-            chosen_style = _prompt_choice("Pilih Template Gaya Trading:", preset_options, default_index=0)
+            preset_assessments: dict[str, QuarterlyAssessment] = {}
+            if provider != "csv":
+                for p_key in cfg.TIMEFRAME_PRESETS:
+                    p_ass, _ = evaluate_qt_timing(
+                        step_now,
+                        preset=p_key,
+                        provider=provider,
+                        local_tz=local_tz,
+                    )
+                    preset_assessments[p_key] = p_ass
+
+            chosen_style = _prompt_preset_choice(
+                "Pilih Template Gaya Trading:",
+                preset_options,
+                default_index=0,
+                snap=step_snap,
+                provider=provider,
+                assessments=preset_assessments,
+            )
             if chosen_style != "custom":
                 selected_preset = chosen_style
                 htf_interval, mtf_interval, ltf_interval = cfg.TIMEFRAME_PRESETS[chosen_style]
                 click.echo(f"  * Template aktif: {click.style(chosen_style.upper(), fg='cyan', bold=True)} ({htf_interval} / {mtf_interval} / {ltf_interval})")
+                if provider != "csv":
+                    qt_assessment = preset_assessments.get(chosen_style)
+                    if qt_assessment is None:
+                        qt_assessment, _ = evaluate_qt_timing(
+                            step_now,
+                            preset=selected_preset,
+                            provider=provider,
+                            local_tz=local_tz,
+                        )
+                    _print_qt_assessment_box(qt_assessment)
             else:
                 selected_preset = None
                 htf_interval = click.prompt("HTF interval (e.g. 1d, 4h)", default=htf_interval)
                 mtf_interval = click.prompt("MTF interval (e.g. 4h, 2h)", default=mtf_interval)
                 ltf_interval = click.prompt("LTF interval (e.g. 1h, 15m)", default=ltf_interval)
                 swing_lookback = int(click.prompt("Swing lookback N (ganjil >= 3)", type=int, default=swing_lookback))
-
-            if provider != "csv":
-                qt_assessment, _ = evaluate_qt_timing(
-                    datetime.now(timezone.utc),
-                    preset=selected_preset,
-                    provider=provider,
-                    local_tz=local_tz,
-                )
-                _print_qt_assessment_box(qt_assessment)
+                if provider != "csv":
+                    inferred = infer_preset_from_intervals(
+                        htf_interval, mtf_interval, ltf_interval
+                    )
+                    if inferred is not None:
+                        qt_assessment, _ = evaluate_qt_timing(
+                            step_now,
+                            preset=inferred,
+                            provider=provider,
+                            local_tz=local_tz,
+                        )
+                        _print_qt_assessment_box(qt_assessment)
 
         elif action == "review":
             candles_only = True
