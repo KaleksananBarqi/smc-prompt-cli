@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from . import config as cfg
 from .errors import ConfigError
@@ -314,6 +314,24 @@ class LocalCsvSource:
         """
 
         return self
+
+    def with_config(
+        self,
+        config: cfg.Config,
+        *,
+        session: Any = None,
+        sleep: Any = None,
+    ) -> "LocalCsvSource":
+        """Kembalikan salinan sumber CSV lokal untuk ``config`` baru."""
+
+        clone = LocalCsvSource(
+            config,
+            htf_file=self._htf_file,
+            mtf_file=self._mtf_file,
+            ltf_file=self._ltf_file,
+        )
+        clone._now = self._now
+        return clone
 
     def validate_symbol(self) -> SymbolMetadata:
         """Return a structured :class:`SymbolMetadata` for offline CSV mode."""

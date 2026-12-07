@@ -344,7 +344,7 @@ def test_cli_run_wires_derivatives_context_in_live_crypto_mode(
             }
 
     monkeypatch.setattr(
-        "smc_prompt.cli._build_fetcher",
+        "smc_prompt.cli.build_provider_fetcher",
         lambda provider_name, active_cfg, **kw: _EnrichedFetcher(active_cfg),
     )
 
@@ -846,7 +846,7 @@ def test_cli_run_wires_btc_benchmark_for_altcoin_and_skips_for_btcusdt(
             }
 
     monkeypatch.setattr(
-        "smc_prompt.cli._build_fetcher",
+        "smc_prompt.cli.build_provider_fetcher",
         lambda provider_name, active_cfg, **kw: _AltcoinEnrichedFetcher(active_cfg),
     )
 
@@ -998,7 +998,7 @@ def test_btc_benchmark_line_includes_ssmt_summary_when_present() -> None:
 
 def test_build_btc_benchmark_detects_ssmt_and_fails_open_on_ltf_error() -> None:
     from datetime import datetime, timedelta, timezone
-    from smc_prompt.market_context import _build_btc_benchmark_from_fetcher
+    from smc_prompt.market_context import build_btc_benchmark_from_fetcher
     from tests.conftest import HTF_CSV, MTF_CSV, make_candle
     from smc_prompt.csv_source import load_csv_series
 
@@ -1038,7 +1038,7 @@ def test_build_btc_benchmark_detects_ssmt_and_fails_open_on_ltf_error() -> None:
 
     cfg_bal = cfg.build_config("ETHUSDT", preset="balanced", provider=cfg.PROVIDER_BINANCE)
 
-    line_ok = _build_btc_benchmark_from_fetcher(
+    line_ok = build_btc_benchmark_from_fetcher(
         cfg_bal,
         _MockBtcFetcher(fail_ltf=False),
         source_label="Binance",
@@ -1047,7 +1047,7 @@ def test_build_btc_benchmark_detects_ssmt_and_fails_open_on_ltf_error() -> None:
     )
     assert "SSMT: Bullish Normal Daily SSMT (15m" in line_ok
 
-    line_fail_open = _build_btc_benchmark_from_fetcher(
+    line_fail_open = build_btc_benchmark_from_fetcher(
         cfg_bal,
         _MockBtcFetcher(fail_ltf=True),
         source_label="Binance",
@@ -1234,7 +1234,7 @@ def test_enrich_crypto_context_no_smt_skips_btc_network_calls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from smc_prompt.data_fetcher import DataFetcher
-    from smc_prompt.market_acquisition import _enrich_crypto_context
+    from smc_prompt.market_acquisition import enrich_crypto_context
 
     sol_cfg = cfg.build_config("SOLUSDT", preset="sniper", provider=cfg.PROVIDER_BINANCE)
     fetcher = DataFetcher(sol_cfg)
@@ -1249,7 +1249,7 @@ def test_enrich_crypto_context_no_smt_skips_btc_network_calls(
     monkeypatch.setattr("smc_prompt.market_acquisition.fetch_derivatives_context", lambda *a, **kw: "")
     monkeypatch.setattr("smc_prompt.market_acquisition.fetch_btc_benchmark_context", _fail_if_called)
 
-    deriv_line, btc_line = _enrich_crypto_context(
+    deriv_line, btc_line = enrich_crypto_context(
         sol_cfg,
         fetcher,
         offline_mode=False,
@@ -1264,8 +1264,8 @@ def test_p2_derivatives_basis_taker_top_ls_and_triad_smt() -> None:
     from datetime import datetime, timedelta, timezone
     from smc_prompt.data_fetcher import DataFetcher
     from smc_prompt.market_context import (
-        _format_adapter_derivatives_info,
         fetch_smt_correlation_context,
+        format_adapter_derivatives_info,
         resolve_smt_peers,
     )
     from tests.conftest import make_candle
@@ -1307,7 +1307,7 @@ def test_p2_derivatives_basis_taker_top_ls_and_triad_smt() -> None:
     assert info["taker_buy_sell_ratio"] == "1.24"
     assert info["top_ls_ratio"] == "1.55"
 
-    line = _format_adapter_derivatives_info(info, default_label="Binance")
+    line = format_adapter_derivatives_info(info, default_label="Binance")
     assert "Basis: +0.050%" in line
     assert "Taker B/S: 1.24" in line
     assert "Top L/S: 1.55" in line
@@ -1422,8 +1422,8 @@ def test_local_oi_snapshot_cache_delta_for_fallback_exchanges(
     pre_dt = datetime.now(timezone.utc) - timedelta(hours=4)
     resolve_cached_oi_delta("mexc", "ETHUSDT", "200000", now_utc=pre_dt)
 
-    monkeypatch.setattr("smc_prompt.market_context.DataFetcher", _FailBinance)
-    monkeypatch.setattr("smc_prompt.market_context.MexcSource", _StubMexc)
+    monkeypatch.setattr("smc_prompt.provider_factory.DataFetcher", _FailBinance)
+    monkeypatch.setattr("smc_prompt.provider_factory.MexcSource", _StubMexc)
 
     eth_cfg = cfg.build_config("ETHUSDT", provider=cfg.PROVIDER_MEXC)
     line = fetch_derivatives_context(eth_cfg)

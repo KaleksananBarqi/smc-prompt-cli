@@ -20,6 +20,7 @@ from typing import Sequence
 from . import config as cfg
 from .errors import ConfigError
 from .models import Candle
+from .ny_session import fmt_session_killzone
 
 
 @dataclass(frozen=True)
@@ -510,7 +511,7 @@ def compute_excursion(
         first_fill_time = e2_fill_time
 
     first_fill_kz = (
-        cfg.fmt_session_killzone(first_fill_time) if first_fill_time else None
+        fmt_session_killzone(first_fill_time) if first_fill_time else None
     )
 
     first_c = e1_fill_candle if norm_status == "partial" else (e1_fill_candle or e2_fill_candle)

@@ -75,6 +75,19 @@ def _next_month_utc(moment: datetime, utc_offset_seconds: int = 0) -> datetime:
     return next_server - timedelta(seconds=utc_offset_seconds)
 
 
+def check_mt5_heartbeat(files_dir: str | Path) -> tuple[bool, Path, float | None]:
+    """Periksa status file heartbeat Service ``SmcPromptBridge`` di direktori MT5.
+
+    Mengembalikan tuple ``(is_active, heartbeat_path, age_seconds)``.
+    """
+
+    hb_path = Path(files_dir).expanduser() / BRIDGE_SUBDIR / HEARTBEAT_FILENAME
+    if not hb_path.exists():
+        return False, hb_path, None
+    age = time.time() - hb_path.stat().st_mtime
+    return age <= HEARTBEAT_MAX_AGE_SECONDS, hb_path, age
+
+
 class Mt5Source:
     """Mengambil dan menormalisasi data candlestick & kuotasi dari MT5 lokal."""
 
@@ -158,6 +171,26 @@ class Mt5Source:
         clone._volume_note = self._volume_note
         clone._price_notes = list(self._price_notes)
         return clone
+
+    def with_config(
+        self,
+        config: cfg.Config,
+        *,
+        session: Any = None,
+        sleep: Callable[[float], None] | None = None,
+    ) -> "Mt5Source":
+        """Kembalikan salinan adapter MT5 untuk ``config`` baru (simbol pair korelasi)."""
+
+        return Mt5Source(
+            config,
+            files_dir=str(self._files_dir),
+            symbol_suffix=self._symbol_suffix,
+            timeout_seconds=self._timeout_seconds,
+            status_callback=self._status_callback,
+            now=self._now,
+            poll_interval=self._poll_interval,
+            sleep=sleep if sleep is not None else self._sleep,
+        )
 
     def _emit_status(self, message: str) -> None:
         if self._status_callback is not None:

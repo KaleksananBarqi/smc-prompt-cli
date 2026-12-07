@@ -71,7 +71,7 @@ def test_offline_mode_never_uses_network(tmp_path: Path, monkeypatch: pytest.Mon
     def _boom(*args: object, **kwargs: object) -> None:
         raise NetworkError("network access is forbidden in offline mode")
 
-    monkeypatch.setattr("smc_prompt.cli.DataFetcher", _boom)
+    monkeypatch.setattr("smc_prompt.provider_factory.DataFetcher", _boom)
 
     text = _run_offline(tmp_path)
     assert hashlib.sha256(text.encode("utf-8")).hexdigest() == GOLDEN_SHA256

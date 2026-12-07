@@ -21,7 +21,9 @@ from jinja2 import Environment, StrictUndefined, TemplateError
 
 from . import config as cfg
 from .errors import SmcPromptError
+from .ny_session import fmt_session_killzone, format_fvg_session_tags
 from .models import (
+    AuxiliaryContext,
     Candle,
     EqualLevel,
     FVG,
@@ -30,12 +32,24 @@ from .models import (
     OrderBlock,
     REQUIRED_PLACEHOLDERS,
     RangeBox,
+    RefLevelFact,
     RenderedPrompt,
     SwingPoint,
     SwingType,
     TimeframeAnalysis,
 )
-from .structure_analyzer import format_dealing_range_summary
+from .structure_analyzer import (
+    atr_pct_of_price,
+    compute_level_status_with_age,
+    compute_ote_levels,
+    compute_sd_projections,
+    label_swings,
+    select_manipulation_leg,
+    select_relevant_fvgs,
+    select_relevant_obs,
+    volume_relative,
+    volume_spike,
+)
 
 TEMPLATE_PACKAGE = "smc_prompt"
 TEMPLATE_DIR = "templates"
@@ -166,49 +180,7 @@ def render_csv_table(
     return "\n".join(rows)
 
 
-def _swing_labels(
-    swings: Sequence[SwingPoint], *, tol: Decimal
-) -> list[str]:
-    """Derive HH/HL/LH/LL (or EQH/EQL) labels per swing (full sequence).
-
-    Each swing is compared to the previous swing of the SAME type. A higher high
-    beyond ``tol`` -> ``HH``, a lower high beyond ``tol`` -> ``LH`` and anything
-    within ``tol`` -> ``EQH`` (equal highs). Lows mirror this with ``HL`` / ``LL``
-    / ``EQL``. The first swing of a given type has no predecessor and gets ``-``
-    (single ASCII token). ``tol = equal_levels_atr_mult × ATR`` matches the
-    Equal-Highs/Lows fact so labels and facts always agree.
-    """
-
-    labels: list[str] = []
-    prev_high: Decimal | None = None
-    prev_low: Decimal | None = None
-
-    for swing in swings:
-        if swing.type is SwingType.HIGH:
-            if prev_high is None:
-                labels.append("-")
-            elif swing.price > prev_high + tol:
-                labels.append("HH")
-            elif swing.price < prev_high - tol:
-                labels.append("LH")
-            else:
-                labels.append("EQH")
-            prev_high = swing.price
-        else:
-            if prev_low is None:
-                labels.append("-")
-            elif swing.price > prev_low + tol:
-                labels.append("HL")
-            elif swing.price < prev_low - tol:
-                labels.append("LL")
-            else:
-                labels.append("EQL")
-            prev_low = swing.price
-
-    return labels
-
-
-def _render_swings(
+def render_swings_table(
     swings: Sequence[SwingPoint],
     *,
     htf: bool,
@@ -217,15 +189,7 @@ def _render_swings(
     equal_mult: Decimal = cfg.DEFAULT_EQUAL_LEVELS_ATR_MULT,
     price_format: cfg.PriceFormat | None = None,
 ) -> str:
-    """Render the detected swing sequence (oldest -> newest, capped to ``limit``).
-
-    Row format: ``<stamp>,<SWING_HIGH|SWING_LOW>,<price>,<LABEL>`` where
-    ``<stamp>`` is ``%Y-%m-%d`` for HTF and ``%Y-%m-%d %H:%M`` for LTF, and
-    ``<LABEL>`` is one of ``HH`` / ``HL`` / ``LH`` / ``LL`` / ``EQH`` / ``EQL``
-    / ``-`` (see :func:`_swing_labels`). Labels are computed over the FULL swing
-    sequence and only the last ``limit`` rows are emitted, so the leftmost
-    rendered row still carries its true relative label.
-    """
+    """Render sekuens swing (oldest -> newest, dibatasi ``limit`` baris)."""
 
     seq = list(swings)
     if not seq:
@@ -233,7 +197,7 @@ def _render_swings(
 
     fmt = (price_format or cfg.PriceFormat()).fmt
     tol = equal_mult * atr if atr is not None else Decimal("0")
-    labelled = list(zip(seq, _swing_labels(seq, tol=tol)))
+    labelled = list(zip(seq, label_swings(seq, tol=tol)))
 
     start = max(0, len(labelled) - limit)
     rows: list[str] = []
@@ -276,47 +240,7 @@ def _render_equal_levels(
     )
 
 
-def _is_within_poi_distance(
-    lower: Decimal,
-    upper: Decimal,
-    current_price: Decimal | None,
-    atr: Decimal | None,
-    max_atr_mult: Decimal | None,
-) -> bool:
-    """Periksa apakah rentang zona [lower, upper] berada dalam radius max_atr_mult × ATR dari current_price."""
-    if (
-        current_price is None
-        or atr is None
-        or atr <= 0
-        or max_atr_mult is None
-    ):
-        return True
-    if lower <= current_price <= upper:
-        dist = Decimal("0")
-    else:
-        dist = min(abs(current_price - lower), abs(current_price - upper))
-    return dist <= (max_atr_mult * atr)
-
-
-def _is_relevant_fvg(
-    fvg: FVG,
-    total_candles: int | None,
-    *,
-    htf: bool = False,
-) -> bool:
-    if fvg.inverted:
-        if total_candles is None or fvg.inverted_index is None:
-            return True
-        max_age = 5 if htf else 8
-        return (total_candles - 1 - fvg.inverted_index) <= max_age
-    if not fvg.filled:
-        return True
-    if total_candles is not None and fvg.mitigated_index is not None:
-        return fvg.mitigated_index >= (total_candles - 3)
-    return False
-
-
-def _render_fvg_table(
+def render_fvg_table(
     fvgs: Sequence[FVG],
     *,
     htf: bool,
@@ -328,24 +252,16 @@ def _render_fvg_table(
     max_atr_mult: Decimal | None = None,
     timeframe: str | None = None,
 ) -> str:
-    """Render the newest mechanical FVGs (oldest -> newest within the window).
+    """Render tabel FVG mekanis terbaru (oldest -> newest dalam batas ``limit``)."""
 
-    Row format: ``<stamp>,<BULL|BEAR>,<lower>,<upper>,<ce>,<status>`` where
-    ``<stamp>`` is ``%m-%d`` (HTF) / ``%m-%d %H:%M`` (LTF), ``<ce>`` is the 50%
-    Consequent Encroachment midpoint, and ``<status>`` is ``filled`` or
-    ``unfilled``. Only unfilled gaps (or filled within the last 3 closed
-    candles) within the optional ATR distance threshold are emitted, up to
-    ``limit`` rows.
-    """
-
-    relevant = [
-        fvg
-        for fvg in fvgs
-        if _is_relevant_fvg(fvg, total_candles, htf=htf)
-        and _is_within_poi_distance(
-            fvg.lower, fvg.upper, current_price, atr, max_atr_mult
-        )
-    ]
+    relevant = select_relevant_fvgs(
+        fvgs,
+        total_candles=total_candles,
+        htf=htf,
+        current_price=current_price,
+        atr=atr,
+        max_atr_mult=max_atr_mult,
+    )
     if not relevant:
         return "NONE"
 
@@ -376,7 +292,7 @@ def _render_fvg_table(
         else:
             status = "filled" if fvg.filled else "unfilled"
         if timeframe in ("1m", "3m", "5m", "15m", "30m"):
-            session_tags = cfg.format_fvg_session_tags(fvg.birth_time)
+            session_tags = format_fvg_session_tags(fvg.birth_time)
             if session_tags:
                 status = f"{status}{session_tags}"
         ce_val = (
@@ -399,22 +315,7 @@ def _render_fvg_table(
     return "\n".join(rows)
 
 
-def _is_relevant_ob(
-    ob: OrderBlock, total_candles: int | None = None, *, htf: bool = False
-) -> bool:
-    """Filter Order Block: kembalikan OB aktif (unmitigated/tapped) atau Breaker/Mitigation Block segar."""
-
-    if ob.status in ("unmitigated", "tapped"):
-        return True
-    if (ob.is_breaker or ob.is_mitigation) and not ob.breaker_mitigated:
-        if total_candles is None or ob.invalidated_index is None:
-            return True
-        max_age = 5 if htf else 8
-        return (total_candles - 1 - ob.invalidated_index) <= max_age
-    return False
-
-
-def _render_ob_table(
+def render_ob_table(
     obs: Sequence[OrderBlock],
     *,
     htf: bool,
@@ -425,16 +326,16 @@ def _render_ob_table(
     atr: Decimal | None = None,
     max_atr_mult: Decimal | None = None,
 ) -> str:
-    """Render active Order Blocks & fresh Breaker/Mitigation Blocks (oldest -> newest)."""
+    """Render tabel Order Block aktif & Breaker/Mitigation Block segar (oldest -> newest)."""
 
-    relevant = [
-        ob
-        for ob in obs
-        if _is_relevant_ob(ob, total_candles, htf=htf)
-        and _is_within_poi_distance(
-            ob.lower, ob.upper, current_price, atr, max_atr_mult
-        )
-    ]
+    relevant = select_relevant_obs(
+        obs,
+        total_candles=total_candles,
+        htf=htf,
+        current_price=current_price,
+        atr=atr,
+        max_atr_mult=max_atr_mult,
+    )
     if not relevant:
         return "NONE"
 
@@ -518,48 +419,165 @@ def _format_extra_structure_signals(
     return "- Sinyal Struktur & Imbalance: " + " | ".join(parts)
 
 
-def _atr_normalized_distance(
-    current: Decimal, reference: Decimal, atr: Decimal | None
+def format_ref_summary(
+    current_price: Decimal,
+    recent: SwingPoint,
+    nearest: SwingPoint,
+    extreme: SwingPoint | None,
+    swing_type: SwingType,
+    candles: Sequence[Candle],
+    *,
+    htf: bool,
+    atr: Decimal | None = None,
+    price_format: cfg.PriceFormat | None = None,
+    precomputed_facts: tuple[RefLevelFact, RefLevelFact, RefLevelFact | None] | None = None,
 ) -> str:
-    """Return ``x{abs_distance/atr:.2f}`` guarding ``atr in (None, 0)``.
+    """Format baris ringkasan referensi swing terdeduplikasi untuk HIGH atau LOW."""
 
-    Pre-formatted to a string to preserve byte-stability; ``n/a`` (non-empty)
-    is emitted when ATR is unavailable or zero, so the placeholder contract
-    still holds.
-    """
+    pf = price_format or cfg.PriceFormat()
+    fmt = pf.fmt
+    type_label = "HIGH" if swing_type is SwingType.HIGH else "LOW"
+    fact_map: dict[str, RefLevelFact] = {}
+    if precomputed_facts is not None:
+        fact_map["recent"] = precomputed_facts[0]
+        fact_map["nearest"] = precomputed_facts[1]
+        if precomputed_facts[2] is not None:
+            fact_map["extreme"] = precomputed_facts[2]
 
-    if atr is None or atr == 0:
-        return ATR_NA
-    return cfg.fmt_atr_distance(current, reference, atr)
+    def _details(s: SwingPoint, role: str, include_distance: bool = True) -> str:
+        stamp = (
+            cfg.fmt_htf_date(s.open_time)
+            if htf
+            else cfg.fmt_ltf_datetime(s.open_time)
+        )
+        if role in fact_map:
+            raw_status = fact_map[role].status
+            sweep_age = fact_map[role].sweep_age_candles
+        else:
+            raw_status, sweep_age = compute_level_status_with_age(candles, s, swing_type)
+        status = cfg.fmt_status_with_recency(raw_status, sweep_age)
+        if not include_distance:
+            return f"({stamp}, {status})"
+
+        diff = current_price - s.price
+        pct = (diff / s.price) * Decimal("100")
+        sign = "+" if diff >= 0 else "-"
+        pct_str = f"{sign}{abs(pct):.2f}%"
+        atr_str = ""
+        if atr is not None and atr > Decimal("0"):
+            mult = (abs(diff) / atr).quantize(Decimal("0.01"))
+            atr_str = f", {mult:.2f}xATR"
+        return f"({stamp}, {pct_str}{atr_str}, {status})"
+
+    p_rec = recent.price
+    p_near = nearest.price
+    p_ext = extreme.price if extreme is not None else None
+
+    if p_ext is not None and p_rec == p_near == p_ext:
+        return f"- Ref {type_label}: Recent/Nearest/Extreme={fmt(p_rec)} {_details(recent, 'recent', True)}"
+
+    if p_rec == p_near:
+        rec_part = f"Recent/Nearest={fmt(p_rec)} {_details(recent, 'recent', True)}"
+        if p_ext is not None and extreme is not None:
+            return f"- Ref {type_label}: {rec_part} | Extreme={fmt(p_ext)} {_details(extreme, 'extreme', False)}"
+        return f"- Ref {type_label}: {rec_part}"
+
+    if p_ext is not None and extreme is not None and p_rec == p_ext:
+        return (
+            f"- Ref {type_label}: Recent/Extreme={fmt(p_rec)} {_details(recent, 'recent', True)}"
+            f" | Nearest={fmt(p_near)} {_details(nearest, 'nearest', True)}"
+        )
+
+    if p_ext is not None and extreme is not None and p_near == p_ext:
+        return (
+            f"- Ref {type_label}: Recent={fmt(p_rec)} {_details(recent, 'recent', True)}"
+            f" | Nearest/Extreme={fmt(p_near)} {_details(nearest, 'nearest', True)}"
+        )
+
+    parts = [
+        f"Recent={fmt(p_rec)} {_details(recent, 'recent', True)}",
+        f"Nearest={fmt(p_near)} {_details(nearest, 'nearest', True)}",
+    ]
+    if p_ext is not None and extreme is not None:
+        parts.append(f"Extreme={fmt(p_ext)} {_details(extreme, 'extreme', False)}")
+    return f"- Ref {type_label}: " + " | ".join(parts)
 
 
-def _atr_pct_of_price(analysis: TimeframeAnalysis, current_price: Decimal) -> str:
-    """Render ``ATR`` as a percent of ``current_price`` (Phase 5, #6).
+def format_dealing_range_summary(
+    current_price: Decimal,
+    recent_low: SwingPoint,
+    recent_high: SwingPoint,
+    *,
+    price_format: cfg.PriceFormat | None = None,
+) -> str:
+    """Format baris ringkasan Dealing Range mekanis beserta Equilibrium (EQ) 50% dan zona valuasi harga."""
 
-    Guards against a non-positive price or an unavailable/zero ATR by returning
-    the non-empty literal ``n/a``.
-    """
-
-    atr = analysis.atr
-    if atr is None or atr == 0 or current_price <= 0:
-        return ATR_NA
-    return cfg.fmt_atr_pct(atr, current_price)
-
-
-def _volume_relative(analysis: TimeframeAnalysis) -> str:
-    """Render relative volume (``last / mean``) or ``n/a`` when unavailable."""
-
-    if analysis.volume is None:
-        return VOLUME_NA
-    return cfg.fmt_relative_volume(analysis.volume.relative)
+    pf = price_format or cfg.PriceFormat()
+    fmt = pf.fmt
+    eq = (recent_low.price + recent_high.price) / Decimal("2")
+    if current_price < eq:
+        zone = "DISCOUNT"
+    elif current_price > eq:
+        zone = "PREMIUM"
+    else:
+        zone = "AT EQ"
+    return (
+        f"- Dealing Range (Recent): {fmt(recent_low.price)}–{fmt(recent_high.price)} "
+        f"| EQ (50%): {fmt(eq)} (posisi harga: {zone})"
+    )
 
 
-def _volume_spike(analysis: TimeframeAnalysis) -> str:
-    """Render the volume-spike flag token or ``unknown`` when unavailable."""
+def format_ote_and_sd_summary(
+    current_price: Decimal,
+    recent_low: SwingPoint,
+    recent_high: SwingPoint,
+    *,
+    swings: Sequence[SwingPoint] = (),
+    price_format: cfg.PriceFormat | None = None,
+) -> str:
+    """Format ringkasan OTE (0.618/0.705/0.786) dari Dealing Range & proyeksi SD dari manipulation leg."""
 
-    if analysis.volume is None:
-        return VOLUME_SPIKE_UNKNOWN
-    return VOLUME_SPIKE_YES if analysis.volume.is_spike else VOLUME_SPIKE_NO
+    pf = price_format or cfg.PriceFormat()
+    fmt = pf.fmt
+    ote = compute_ote_levels(recent_low.price, recent_high.price)
+    if ote is None:
+        return ""
+
+    eq = (recent_low.price + recent_high.price) / Decimal("2")
+    in_disc_ote = ote.discount_786 <= current_price <= ote.discount_618
+    in_prem_ote = ote.premium_618 <= current_price <= ote.premium_786
+
+    if current_price <= eq:
+        ote_tag = " [IN_OTE]" if in_disc_ote else ""
+        ote_part = (
+            f"OTE Discount (0.618/0.705/0.786): "
+            f"{fmt(ote.discount_618)}/{fmt(ote.discount_705)}/{fmt(ote.discount_786)}{ote_tag}"
+        )
+    else:
+        ote_tag = " [IN_OTE]" if in_prem_ote else ""
+        ote_part = (
+            f"OTE Premium (0.618/0.705/0.786): "
+            f"{fmt(ote.premium_618)}/{fmt(ote.premium_705)}/{fmt(ote.premium_786)}{ote_tag}"
+        )
+
+    manip_leg = select_manipulation_leg(swings)
+    sd_part = ""
+    if manip_leg is not None:
+        leg_lo, leg_hi, manip_dir = manip_leg
+        sd = compute_sd_projections(leg_lo, leg_hi)
+        if sd is not None:
+            if manip_dir is FVGDirection.BULLISH:
+                sd_part = (
+                    f" | SD Manip Leg Atas (-1/-2/-2.5/-4): "
+                    f"{fmt(sd.up_1)}/{fmt(sd.up_2)}/{fmt(sd.up_25)}/{fmt(sd.up_4)}"
+                )
+            else:
+                sd_part = (
+                    f" | SD Manip Leg Bawah (-1/-2/-2.5/-4): "
+                    f"{fmt(sd.down_1)}/{fmt(sd.down_2)}/{fmt(sd.down_25)}/{fmt(sd.down_4)}"
+                )
+
+    return f"- {ote_part}{sd_part}"
 
 
 def _volatility_ratio(analysis: TimeframeAnalysis) -> str:
@@ -622,8 +640,16 @@ def _resolve_dealing_range(
     price_format: cfg.PriceFormat | None = None,
 ) -> str:
     """Ambil ringkasan dealing range dari analysis facts atau fallback berbasis swing high/low."""
-    if analysis.reference_facts and analysis.reference_facts.dealing_range_summary:
-        return analysis.reference_facts.dealing_range_summary
+    facts = analysis.reference_facts
+    if facts is not None and facts.dealing_range_summary:
+        return facts.dealing_range_summary
+    if facts is not None and facts.range_low_point is not None and facts.range_high_point is not None:
+        return format_dealing_range_summary(
+            current_price,
+            facts.range_low_point,
+            facts.range_high_point,
+            price_format=price_format,
+        )
     return format_dealing_range_summary(
         current_price,
         analysis.swing_low,
@@ -642,7 +668,7 @@ def _render_timeframe_tables(
 ) -> tuple[str, str, str, str, str]:
     """Render tabel swings, equal highs, equal lows, FVG table, dan Order Block table."""
     price_format = config.price_format
-    swings_table = _render_swings(
+    swings_table = render_swings_table(
         analysis.swings if analysis.swings else (analysis.swing_high, analysis.swing_low),
         htf=is_daily,
         limit=config.swings_table_rows,
@@ -656,7 +682,7 @@ def _render_timeframe_tables(
     filter_price = current_price if filter_poi_distance else None
     filter_mult = config.max_poi_atr_mult if filter_poi_distance else None
 
-    fvg_table = _render_fvg_table(
+    fvg_table = render_fvg_table(
         analysis.fvgs,
         htf=is_daily,
         limit=config.fvg_table_rows,
@@ -667,7 +693,7 @@ def _render_timeframe_tables(
         max_atr_mult=filter_mult,
         timeframe=analysis.timeframe,
     )
-    ob_table = _render_ob_table(
+    ob_table = render_ob_table(
         analysis.order_blocks,
         htf=is_daily,
         limit=config.ob_table_rows,
@@ -689,20 +715,86 @@ def _build_dealing_range_block(
     """Rakit blok Dealing Range, OTE/SD, dan sinyal struktur tambahan tanpa duplikasi."""
 
     facts = analysis.reference_facts
-    dealing_range = (
-        facts.dealing_range_summary
-        if facts is not None and facts.dealing_range_summary
-        else _resolve_dealing_range(current_price, analysis, price_format=price_format)
+    dealing_range = _resolve_dealing_range(
+        current_price, analysis, price_format=price_format
     )
     dr_lines = [dealing_range]
     if facts is not None and facts.ote_sd_summary:
         dr_lines.append(facts.ote_sd_summary)
+    elif facts is not None and facts.range_low_point is not None and facts.range_high_point is not None:
+        ote_sd_summary = format_ote_and_sd_summary(
+            current_price,
+            facts.range_low_point,
+            facts.range_high_point,
+            swings=analysis.swings,
+            price_format=price_format,
+        )
+        if ote_sd_summary:
+            dr_lines.append(ote_sd_summary)
     extra_signals = _format_extra_structure_signals(
         analysis, price_format=price_format
     )
     if extra_signals:
         dr_lines.append(extra_signals)
     return "\n".join(dr_lines)
+
+
+def _format_ref_summary_for_tier(
+    facts: Any,
+    swing_type: SwingType,
+    *,
+    current_price: Decimal,
+    candles: Sequence[Candle],
+    is_daily: bool,
+    atr: Decimal | None,
+    price_format: cfg.PriceFormat,
+) -> str:
+    """Format ringkasan Ref HIGH atau Ref LOW dari ``ReferenceFacts`` terstruktur."""
+
+    if facts is None:
+        return ""
+    if swing_type is SwingType.HIGH:
+        if facts.ref_high_summary:
+            return facts.ref_high_summary
+        if facts.recent_high_fact is not None and facts.nearest_high_fact is not None:
+            return format_ref_summary(
+                current_price,
+                facts.recent_high_fact.point,
+                facts.nearest_high_fact.point,
+                facts.window_high_fact.point if facts.window_high_fact is not None else None,
+                SwingType.HIGH,
+                candles,
+                htf=is_daily,
+                atr=atr,
+                price_format=price_format,
+                precomputed_facts=(
+                    facts.recent_high_fact,
+                    facts.nearest_high_fact,
+                    facts.window_high_fact,
+                ),
+            )
+        return f"- Ref HIGH: {facts.recent_high}"
+
+    if facts.ref_low_summary:
+        return facts.ref_low_summary
+    if facts.recent_low_fact is not None and facts.nearest_low_fact is not None:
+        return format_ref_summary(
+            current_price,
+            facts.recent_low_fact.point,
+            facts.nearest_low_fact.point,
+            facts.window_low_fact.point if facts.window_low_fact is not None else None,
+            SwingType.LOW,
+            candles,
+            htf=is_daily,
+            atr=atr,
+            price_format=price_format,
+            precomputed_facts=(
+                facts.recent_low_fact,
+                facts.nearest_low_fact,
+                facts.window_low_fact,
+            ),
+        )
+    return f"- Ref LOW: {facts.recent_low}"
 
 
 def _build_timeframe_payload(
@@ -734,15 +826,23 @@ def _build_timeframe_payload(
     )
 
     facts = analysis.reference_facts
-    ref_high = (
-        facts.ref_high_summary or f"- Ref HIGH: {facts.recent_high}"
-        if facts is not None
-        else ""
+    ref_high = _format_ref_summary_for_tier(
+        facts,
+        SwingType.HIGH,
+        current_price=current_price,
+        candles=candles,
+        is_daily=is_daily,
+        atr=analysis.atr,
+        price_format=price_format,
     )
-    ref_low = (
-        facts.ref_low_summary or f"- Ref LOW: {facts.recent_low}"
-        if facts is not None
-        else ""
+    ref_low = _format_ref_summary_for_tier(
+        facts,
+        SwingType.LOW,
+        current_price=current_price,
+        candles=candles,
+        is_daily=is_daily,
+        atr=analysis.atr,
+        price_format=price_format,
     )
     dealing_range_block = _build_dealing_range_block(
         current_price, analysis, price_format=price_format
@@ -760,8 +860,8 @@ def _build_timeframe_payload(
             exhaustion_touches=config.range_exhaustion_touches,
         ),
         f"{prefix}_VOLATILITY_RATIO": _volatility_ratio(analysis),
-        f"{prefix}_VOLUME_RELATIVE": _volume_relative(analysis),
-        f"{prefix}_VOLUME_SPIKE": _volume_spike(analysis),
+        f"{prefix}_VOLUME_RELATIVE": volume_relative(analysis),
+        f"{prefix}_VOLUME_SPIKE": volume_spike(analysis),
         f"{prefix}_INTERVAL_LABEL": interval_label,
         f"{prefix}_CANDLE_COUNT": str(len(rendered_candles)),
         f"{prefix}_CANDLE_TABLE_CSV": render_csv_table(
@@ -863,9 +963,9 @@ def build_payload(
     payload: dict[str, str] = {
         "PAIR": symbol.upper(),
         "GENERATED_AT_UTC": cfg.fmt_generated_at(generated_at),
-        "SESSION_KILLZONE_UTC": cfg.fmt_session_killzone(generated_at),
+        "SESSION_KILLZONE_UTC": fmt_session_killzone(generated_at),
         "CURRENT_PRICE": fmt(current_price),
-        "ATR_PCT_OF_PRICE": _atr_pct_of_price(htf, current_price),
+        "ATR_PCT_OF_PRICE": atr_pct_of_price(htf, current_price),
     }
 
     payload.update(
@@ -975,6 +1075,7 @@ def render(
     *,
     include_atr: bool = True,
     provider_name: str = "Binance",
+    auxiliary_context: AuxiliaryContext | None = None,
     derivatives_context_line: str = "",
     btc_benchmark_line: str = "",
     smt_context_line: str = "",
@@ -993,6 +1094,14 @@ def render(
     reproduces the original Binance wording byte for byte.
     """
 
+    aux = AuxiliaryContext.resolve(
+        auxiliary_context,
+        derivatives_context_line=derivatives_context_line,
+        btc_benchmark_line=btc_benchmark_line,
+        smt_context_line=smt_context_line,
+        qt_context_block=qt_context_block,
+    )
+
     env = _template_env()
     try:
         template = env.from_string(template_source())
@@ -1004,10 +1113,10 @@ def render(
                 # template is autoescape=False; escaping here is what keeps a
                 # provider label from ever being read as a Jinja tag.
                 PROVIDER_NAME_VAR: html.escape(provider_name, quote=False),
-                DERIVATIVES_CONTEXT_VAR: derivatives_context_line,
-                BTC_BENCHMARK_VAR: btc_benchmark_line,
-                SMT_CONTEXT_VAR: smt_context_line,
-                QT_CONTEXT_VAR: qt_context_block,
+                DERIVATIVES_CONTEXT_VAR: aux.derivatives_line,
+                BTC_BENCHMARK_VAR: aux.btc_benchmark_line,
+                SMT_CONTEXT_VAR: aux.smt_context_line,
+                QT_CONTEXT_VAR: aux.qt_context_block,
             }
         )
     except TemplateError as exc:

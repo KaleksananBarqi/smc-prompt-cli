@@ -73,7 +73,7 @@ def test_failover_binance_to_bitunix(monkeypatch: pytest.MonkeyPatch, tmp_path) 
             return _DummySuccessfulFetcher(active_cfg)
         raise AssertionError(f"Unexpected provider {provider_name}")
 
-    monkeypatch.setattr("smc_prompt.cli._build_fetcher", mock_build_fetcher)
+    monkeypatch.setattr("smc_prompt.cli.build_provider_fetcher", mock_build_fetcher)
 
     result = cli.run(
         "BTCUSDT",
@@ -100,7 +100,7 @@ def test_failover_binance_and_bitunix_to_mexc(monkeypatch: pytest.MonkeyPatch, t
             return _DummySuccessfulFetcher(active_cfg)
         raise AssertionError(f"Unexpected provider {provider_name}")
 
-    monkeypatch.setattr("smc_prompt.cli._build_fetcher", mock_build_fetcher)
+    monkeypatch.setattr("smc_prompt.cli.build_provider_fetcher", mock_build_fetcher)
 
     result = cli.run(
         "BTCUSDT",
@@ -122,7 +122,7 @@ def test_failover_chain_exhausted(monkeypatch: pytest.MonkeyPatch, tmp_path) -> 
         attempts.append(provider_name)
         return _NetworkFailingFetcher(active_cfg)
 
-    monkeypatch.setattr("smc_prompt.cli._build_fetcher", mock_build_fetcher)
+    monkeypatch.setattr("smc_prompt.cli.build_provider_fetcher", mock_build_fetcher)
 
     with pytest.raises(NetworkError, match="connection timed out"):
         cli.run(
@@ -144,7 +144,7 @@ def test_no_fallback_flag_disables_failover(monkeypatch: pytest.MonkeyPatch, tmp
         attempts.append(provider_name)
         return _NetworkFailingFetcher(active_cfg)
 
-    monkeypatch.setattr("smc_prompt.cli._build_fetcher", mock_build_fetcher)
+    monkeypatch.setattr("smc_prompt.cli.build_provider_fetcher", mock_build_fetcher)
 
     with pytest.raises(NetworkError, match="connection timed out"):
         cli.run(
@@ -167,7 +167,7 @@ def test_symbol_not_found_does_not_failover(monkeypatch: pytest.MonkeyPatch, tmp
         attempts.append(provider_name)
         return _SymbolNotFoundFetcher(active_cfg)
 
-    monkeypatch.setattr("smc_prompt.cli._build_fetcher", mock_build_fetcher)
+    monkeypatch.setattr("smc_prompt.cli.build_provider_fetcher", mock_build_fetcher)
 
     with pytest.raises(SymbolNotFoundError, match="symbol not found"):
         cli.run(
@@ -193,7 +193,7 @@ def test_explicit_provider_fails_down_chain(monkeypatch: pytest.MonkeyPatch, tmp
             return _DummySuccessfulFetcher(active_cfg)
         raise AssertionError(f"Unexpected provider {provider_name}")
 
-    monkeypatch.setattr("smc_prompt.cli._build_fetcher", mock_build_fetcher)
+    monkeypatch.setattr("smc_prompt.cli.build_provider_fetcher", mock_build_fetcher)
 
     result = cli.run(
         "BTCUSDT",
@@ -223,7 +223,7 @@ def test_failover_skips_incompatible_interval_provider(
             return _DummySuccessfulFetcher(active_cfg)
         raise AssertionError(f"Unexpected provider {provider_name}")
 
-    monkeypatch.setattr("smc_prompt.cli._build_fetcher", mock_build_fetcher)
+    monkeypatch.setattr("smc_prompt.cli.build_provider_fetcher", mock_build_fetcher)
 
     result = cli.run(
         "BTCUSDT",
@@ -265,7 +265,7 @@ def test_mexc_code_500_triggers_failover_to_gate(
             return _DummySuccessfulFetcher(active_cfg)
         raise AssertionError(f"Unexpected provider {provider_name}")
 
-    monkeypatch.setattr("smc_prompt.cli._build_fetcher", mock_build_fetcher)
+    monkeypatch.setattr("smc_prompt.cli.build_provider_fetcher", mock_build_fetcher)
 
     result = cli.run(
         "BTCUSDT",

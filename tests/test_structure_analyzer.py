@@ -24,11 +24,11 @@ from smc_prompt.structure_analyzer import (
     detect_equal_levels,
     detect_fvg,
     enforce_alternation,
-    format_dealing_range_summary,
     minimum_required,
     prepare_series,
     select_dealing_range_bounds,
 )
+from smc_prompt.template_renderer import format_dealing_range_summary
 
 from .conftest import make_candle, make_swing
 
@@ -569,7 +569,7 @@ def test_detect_equal_levels_ignores_broken_swings_and_wrong_side_pools() -> Non
 
 def test_detect_fvg_inversion_and_render_table() -> None:
     from smc_prompt.structure_analyzer import detect_fvg
-    from smc_prompt.template_renderer import _render_fvg_table
+    from smc_prompt.template_renderer import render_fvg_table
 
     # Bearish FVG di [95..98] (candle 0 low=98, candle 2 high=95) lalu ditembus body close > 98
     candles = [
@@ -589,7 +589,7 @@ def test_detect_fvg_inversion_and_render_table() -> None:
     assert fvg.inverted is True
     assert fvg.inverted_index == 4
 
-    table = _render_fvg_table(
+    table = render_fvg_table(
         fvgs,
         htf=False,
         limit=5,
@@ -647,7 +647,7 @@ def test_p1_breaker_block_after_extension_and_render() -> None:
         detect_order_blocks,
         detect_rejection_blocks,
     )
-    from smc_prompt.template_renderer import _render_ob_table
+    from smc_prompt.template_renderer import render_ob_table
 
     # 1) Breaker Block: ada swing high terdahulu (116 di idx 1) yang disapu di idx 5 (122 > 116)
     # sebelum Bull OB (idx 2: 95..102) ditembus penuh oleh close 90 di idx 6 -> BEAR_BREAKER
@@ -669,7 +669,7 @@ def test_p1_breaker_block_after_extension_and_render() -> None:
     assert obs[0].breaker_mitigated is False
 
     pf = cfg.PriceFormat(tick_decimals=1)
-    rendered = _render_ob_table(obs, htf=False, total_candles=7, price_format=pf)
+    rendered = render_ob_table(obs, htf=False, total_candles=7, price_format=pf)
     assert "BEAR_BREAKER" in rendered
     assert "breaker(0c)" in rendered
 
@@ -686,7 +686,7 @@ def test_p1_breaker_block_after_extension_and_render() -> None:
     assert len(mit_obs) == 1
     assert mit_obs[0].is_breaker is False
     assert mit_obs[0].is_mitigation is True
-    assert "BEAR_MITIGATION" in _render_ob_table(mit_obs, htf=False, total_candles=6, price_format=pf)
+    assert "BEAR_MITIGATION" in render_ob_table(mit_obs, htf=False, total_candles=6, price_format=pf)
 
     # 3) Rejection Block: wick >= 50% range candle pada swing aktif
     rb_candles = [
@@ -711,8 +711,8 @@ def test_p1_bpr_ote_sd_cisd_mss_and_opening_gaps() -> None:
         detect_mss_events,
         detect_opening_gaps,
         detect_volume_imbalance,
-        format_ote_and_sd_summary,
     )
+    from smc_prompt.template_renderer import format_ote_and_sd_summary
 
     # 1) BPR: Bull FVG [102..108] lalu Bear FVG [104..107] -> irisan [104..107]
     bpr_candles = [

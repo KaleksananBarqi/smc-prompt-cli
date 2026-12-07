@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import config as cfg
 from .models import Candle, FVGDirection, SwingPoint, SwingType
+from .ny_session import NY_TZ_NAME, qt_silver_bullet_tag
 from .structure_analyzer import (
     compute_level_status_with_age,
     compute_sd_projections,
@@ -89,12 +90,6 @@ class QuarterlySnapshot:
     quarterly_quarter: QTQuarter = "Q1"
     monthly_quarter: str = "Q1"
     micro_quarter: QTQuarter = "Q1"
-
-
-def qt_silver_bullet_tag(moment_utc: datetime) -> str | None:
-    """Kembalikan tag singkat jendela ICT Silver Bullet (``SB-LDN``, ``SB-AM``, ``SB-PM``) atau ``None``."""
-
-    return cfg.qt_silver_bullet_tag(moment_utc)
 
 
 def _describe_silver_bullet_window(ny_dt: datetime) -> str | None:
@@ -271,7 +266,7 @@ def _next_ny_window(
 ) -> tuple[datetime, datetime]:
     """Hitung kemunculan terdekat berikutnya dari suatu jendela waktu NY."""
 
-    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
+    ny_tz = ZoneInfo(NY_TZ_NAME)
     candidate_start = datetime.combine(
         ny_now.date(), time(start_hour, start_min), tzinfo=ny_tz
     )
@@ -294,7 +289,7 @@ def _next_ny_weekday_window(
 ) -> tuple[datetime, datetime]:
     """Hitung kemunculan berikutnya pada hari tertentu (0=Senin..6=Minggu) di zona NY."""
 
-    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
+    ny_tz = ZoneInfo(NY_TZ_NAME)
     days_ahead = (target_weekday - ny_now.weekday()) % 7
     candidate_start = datetime.combine(
         ny_now.date() + timedelta(days=days_ahead),
@@ -318,7 +313,7 @@ def describe_qt_moment(
     else:
         utc_dt = moment_utc.astimezone(timezone.utc)
 
-    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
+    ny_tz = ZoneInfo(NY_TZ_NAME)
     local_zone, local_tz_name, tz_warn = resolve_local_timezone(local_tz)
 
     ny_dt = utc_dt.astimezone(ny_tz)
@@ -448,7 +443,7 @@ def _season_anchor_date(ny_dt: datetime) -> date:
     if ny_dt.weekday() != 6:
         return ny_dt.date()
 
-    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
+    ny_tz = ZoneInfo(NY_TZ_NAME)
     next_mon = ny_dt.date() + timedelta(days=1)
     if datetime.combine(next_mon, time(12, 0), tzinfo=ny_tz).utcoffset() == ny_dt.utcoffset():
         return next_mon
@@ -483,7 +478,7 @@ def _slot_datetimes_ny(
 ) -> tuple[datetime, datetime | None]:
     """Konversi satu slot jadwal NY ke pasangan ``(start_ny, end_ny)`` DST-aware."""
 
-    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
+    ny_tz = ZoneInfo(NY_TZ_NAME)
     if slot.weekday is not None:
         monday_ny = ref_date - timedelta(days=ref_date.weekday())
         slot_date = monday_ny + timedelta(days=slot.weekday + offset * 7)
@@ -953,7 +948,7 @@ def _format_ny_point_pair(
     hour: int,
     minute: int,
 ) -> str:
-    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
+    ny_tz = ZoneInfo(NY_TZ_NAME)
     anchor_date = _season_anchor_date(snap.ny_time)
     ny_dt = datetime.combine(anchor_date, time(hour, minute), tzinfo=ny_tz)
     loc_dt = ny_dt.astimezone(snap.local_time.tzinfo)
@@ -969,7 +964,7 @@ def _format_ny_span_pair(
     end_h: int,
     end_m: int,
 ) -> str:
-    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
+    ny_tz = ZoneInfo(NY_TZ_NAME)
     anchor_date = _season_anchor_date(snap.ny_time)
     start_ny = datetime.combine(anchor_date, time(start_h, start_m), tzinfo=ny_tz)
     end_date = anchor_date + timedelta(days=1 if (end_h, end_m) <= (start_h, start_m) else 0)
@@ -1184,7 +1179,7 @@ class SSMTResult:
     detail: str
 
 
-def _interval_minutes(interval: str) -> int:
+def interval_minutes(interval: str) -> int:
     return _INTERVAL_MINUTES.get(interval, 10080)
 
 
@@ -1283,7 +1278,7 @@ def _build_true_open_level(
     eligible = [
         (iv, candles)
         for iv, candles in ordered_series
-        if _interval_minutes(iv) <= max_interval_min and candles
+        if interval_minutes(iv) <= max_interval_min and candles
     ]
     if not eligible:
         return TrueOpenLevel(
@@ -1304,7 +1299,7 @@ def _build_true_open_level(
         found = _find_open_candle(
             candles,
             target_ny,
-            _interval_minutes(iv),
+            interval_minutes(iv),
             ny_tz,
             allow_wide_tol=allow_wide_tol,
         )
@@ -1394,7 +1389,7 @@ def _extract_ny_session_range(
     eligible = [
         (iv, candles)
         for iv, candles in ordered_series
-        if _interval_minutes(iv) <= 60 and candles
+        if interval_minutes(iv) <= 60 and candles
     ]
     if not eligible:
         return None
@@ -1403,7 +1398,7 @@ def _extract_ny_session_range(
     chosen_window: list[Candle] = []
 
     for iv, candles in eligible:
-        iv_min = _interval_minutes(iv)
+        iv_min = interval_minutes(iv)
         in_window = [
             c
             for c in candles
@@ -1503,7 +1498,7 @@ def _extract_prev_period_liquidity(
     period_candles: list[Candle] = []
     # Pilih seri terhalus yang punya cakupan cukup untuk periode target
     for iv, candles in ordered_series:
-        iv_min = _interval_minutes(iv)
+        iv_min = interval_minutes(iv)
         if not candles or iv_min > 1440:
             continue
         in_win = [
@@ -1586,7 +1581,7 @@ def extract_qt_price_context(
     """Ekstrak fakta level True Opens, Asia Q1 Range, dan sinyal Turtle Soup QT."""
 
     snap, _ = describe_qt_moment(moment_utc, local_tz=local_tz)
-    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
+    ny_tz = ZoneInfo(NY_TZ_NAME)
     ny_now = snap.ny_time
 
     if ny_now.hour >= 18:
@@ -1631,7 +1626,7 @@ def extract_qt_price_context(
             (mtf_interval, mtf_candles),
             (htf_interval, htf_candles),
         ],
-        key=lambda item: _interval_minutes(item[0]),
+        key=lambda item: interval_minutes(item[0]),
     )
 
     two_lvl = _build_true_open_level(
@@ -1931,7 +1926,7 @@ def format_qt_context_block(
     return "\n".join(lines)
 
 
-def _quarter_bucket_key(
+def quarter_bucket_key(
     open_time_utc: datetime,
     cycle: Literal["90m", "Daily", "Weekly", "Monthly"],
     ny_tz: ZoneInfo,
@@ -1979,14 +1974,14 @@ def detect_sequential_smt(
     if not asset_candles or not benchmark_candles:
         return []
 
-    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
+    ny_tz = ZoneInfo(NY_TZ_NAME)
     asset_buckets: dict[tuple[date, int], list[Candle]] = {}
     bench_buckets: dict[tuple[date, int], list[Candle]] = {}
 
     for c in asset_candles:
         if not c.is_closed:
             continue
-        k = _quarter_bucket_key(c.open_time, cycle, ny_tz)
+        k = quarter_bucket_key(c.open_time, cycle, ny_tz)
         if cycle == "Weekly" and k[1] > 4:
             continue
         if cycle == "Monthly" and k[1] > 4:
@@ -1996,7 +1991,7 @@ def detect_sequential_smt(
     for c in benchmark_candles:
         if not c.is_closed:
             continue
-        k = _quarter_bucket_key(c.open_time, cycle, ny_tz)
+        k = quarter_bucket_key(c.open_time, cycle, ny_tz)
         if cycle == "Weekly" and k[1] > 4:
             continue
         if cycle == "Monthly" and k[1] > 4:

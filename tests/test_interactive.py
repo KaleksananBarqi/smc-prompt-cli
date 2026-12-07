@@ -6,6 +6,19 @@ import pytest
 from click.testing import CliRunner
 
 from smc_prompt import cli, config as cfg, interactive
+from smc_prompt.request import RunRequest, RunResult
+
+
+def _make_capture_runner() -> tuple[list[RunRequest], object]:
+    """Bangun runner tiruan untuk menangkap objek ``RunRequest`` dari wizard tanpa monkeypatch CLI."""
+
+    captured: list[RunRequest] = []
+
+    def _runner(req: RunRequest) -> RunResult:
+        captured.append(req)
+        return RunResult("", "", False, req.print_stdout, ())
+
+    return captured, _runner
 
 
 def test_cli_launches_interactive_when_no_symbol() -> None:
@@ -24,9 +37,19 @@ def test_cli_launches_interactive_with_flag() -> None:
         mock_wizard.assert_called_once()
 
 
+def test_interactive_wizard_requires_runner_fail_fast() -> None:
+    """Memanggil wizard tanpa runner harus gagal seketika sebelum berinteraksi dengan user."""
+    from smc_prompt.errors import ConfigError
+
+    with patch("click.prompt") as mock_prompt:
+        with pytest.raises(ConfigError, match="Runner eksekusi wizard tidak tersedia"):
+            interactive.run_interactive_wizard()
+        mock_prompt.assert_not_called()
+
+
 def test_interactive_wizard_default_run() -> None:
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         # Step 1: Provider choice (1 -> binance)
@@ -45,19 +68,19 @@ def test_interactive_wizard_default_run() -> None:
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        assert args[0] == "BTCUSDT"
-        assert kwargs["provider"] == "binance"
-        assert kwargs["htf_interval"] == cfg.HTF_INTERVAL
-        assert kwargs["mtf_interval"] == cfg.MTF_INTERVAL
-        assert kwargs["ltf_interval"] == cfg.LTF_INTERVAL
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        req = captured[0]
+        assert req.symbol == "BTCUSDT"
+        assert req.provider == "binance"
+        assert req.htf_interval == cfg.HTF_INTERVAL
+        assert req.mtf_interval == cfg.MTF_INTERVAL
+        assert req.ltf_interval == cfg.LTF_INTERVAL
 
 
 def test_interactive_wizard_review_with_journal() -> None:
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -79,23 +102,23 @@ def test_interactive_wizard_review_with_journal() -> None:
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        assert args[0] == "BTCUSDT"
-        assert kwargs["candles_only"] is True
-        assert kwargs["direction"] == "long"
-        assert kwargs["entry"] == 65000.0
-        assert kwargs["sl"] == 64500.0
-        assert kwargs["tp"] == 66500.0
-        assert kwargs["outcome"] == "Hit TP"
-        assert kwargs["exit_price"] == 66500.0
-        assert kwargs["notes"] == "Reaksi FVG mantap"
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        req = captured[0]
+        assert req.symbol == "BTCUSDT"
+        assert req.candles_only is True
+        assert req.direction == "long"
+        assert req.entry == 65000.0
+        assert req.sl == 64500.0
+        assert req.tp == 66500.0
+        assert req.outcome == "Hit TP"
+        assert req.exit_price == 66500.0
+        assert req.notes == "Reaksi FVG mantap"
 
 
 def test_interactive_wizard_review_skip_journal() -> None:
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -110,22 +133,22 @@ def test_interactive_wizard_review_skip_journal() -> None:
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        assert args[0] == "BTCUSDT"
-        assert kwargs["candles_only"] is True
-        assert kwargs["direction"] is None
-        assert kwargs["entry"] is None
-        assert kwargs["sl"] is None
-        assert kwargs["tp"] is None
-        assert kwargs["outcome"] is None
-        assert kwargs["notes"] is None
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        req = captured[0]
+        assert req.symbol == "BTCUSDT"
+        assert req.candles_only is True
+        assert req.direction is None
+        assert req.entry is None
+        assert req.sl is None
+        assert req.tp is None
+        assert req.outcome is None
+        assert req.notes is None
 
 
 def test_interactive_wizard_bitunix_selection() -> None:
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -139,16 +162,16 @@ def test_interactive_wizard_bitunix_selection() -> None:
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        assert args[0] == "ETHUSDT"
-        assert kwargs["provider"] == "bitunix"
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        req = captured[0]
+        assert req.symbol == "ETHUSDT"
+        assert req.provider == "bitunix"
 
 
 def test_interactive_wizard_abort_before_execution() -> None:
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -162,8 +185,8 @@ def test_interactive_wizard_abort_before_execution() -> None:
             False,  # Abort execute!
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_not_called()
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert captured == []
 
 
 def test_cli_dry_run_with_bitunix() -> None:
@@ -184,8 +207,8 @@ def test_cli_loads_dotenv_before_interactive() -> None:
 
 
 def test_interactive_wizard_mexc_selection() -> None:
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -199,16 +222,15 @@ def test_interactive_wizard_mexc_selection() -> None:
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        assert args[0] == "SOLUSDT"
-        assert kwargs["provider"] == "mexc"
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        assert captured[0].symbol == "SOLUSDT"
+        assert captured[0].provider == "mexc"
 
 
 def test_interactive_wizard_gate_selection() -> None:
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -222,17 +244,16 @@ def test_interactive_wizard_gate_selection() -> None:
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        assert args[0] == "DOGEUSDT"
-        assert kwargs["provider"] == "gate"
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        assert captured[0].symbol == "DOGEUSDT"
+        assert captured[0].provider == "gate"
 
 
 def test_interactive_wizard_twelvedata_with_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TWELVEDATA_API_KEY", "mock-env-key")
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -246,18 +267,17 @@ def test_interactive_wizard_twelvedata_with_env(monkeypatch: pytest.MonkeyPatch)
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        assert args[0] == "XAUUSD"
-        assert kwargs["provider"] == "twelvedata"
-        assert kwargs["twelvedata_key"] is None
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        assert captured[0].symbol == "XAUUSD"
+        assert captured[0].provider == "twelvedata"
+        assert captured[0].credentials.twelvedata_key is None
 
 
 def test_interactive_wizard_twelvedata_prompts_when_missing_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TWELVEDATA_API_KEY", raising=False)
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -272,17 +292,16 @@ def test_interactive_wizard_twelvedata_prompts_when_missing_key(monkeypatch: pyt
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        assert args[0] == "XAUUSD"
-        assert kwargs["provider"] == "twelvedata"
-        assert kwargs["twelvedata_key"] == "manual-td-key"
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        assert captured[0].symbol == "XAUUSD"
+        assert captured[0].provider == "twelvedata"
+        assert captured[0].credentials.twelvedata_key == "manual-td-key"
 
 
 def test_interactive_wizard_validate_mode_successful() -> None:
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -302,22 +321,22 @@ def test_interactive_wizard_validate_mode_successful() -> None:
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        assert args[0] == "BTCUSDT"
-        assert kwargs["validate_setup"] is True
-        assert kwargs["entry"] == 75993.8
-        assert kwargs["entry2"] == 76173.5
-        assert kwargs["tp"] == 75158.5
-        assert kwargs["tp2"] == 74909.4
-        assert kwargs["sl"] == 76330.0
-        assert kwargs["order_status"] == "unfilled"
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        req = captured[0]
+        assert req.symbol == "BTCUSDT"
+        assert req.validate_setup is True
+        assert req.entry == 75993.8
+        assert req.entry2 == 76173.5
+        assert req.tp == 75158.5
+        assert req.tp2 == 74909.4
+        assert req.sl == 76330.0
+        assert req.order_status == "unfilled"
 
 
 def test_interactive_wizard_validate_mode_retries_on_invalid_setup() -> None:
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -345,19 +364,20 @@ def test_interactive_wizard_validate_mode_retries_on_invalid_setup() -> None:
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        assert kwargs["entry"] == 75993.8
-        assert kwargs["tp"] == 75158.5
-        assert kwargs["sl"] == 76330.0
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        assert captured[0].entry == 75993.8
+        assert captured[0].tp == 75158.5
+        assert captured[0].sl == 76330.0
 
 
 def test_interactive_wizard_handles_smc_prompt_error() -> None:
     from smc_prompt.errors import ConfigError
 
-    with patch("smc_prompt.cli.run", side_effect=ConfigError("Invalid test config")), \
-         patch("click.prompt") as mock_prompt, \
+    def _failing_runner(req: RunRequest) -> RunResult:
+        raise ConfigError("Invalid test config")
+
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -372,7 +392,7 @@ def test_interactive_wizard_handles_smc_prompt_error() -> None:
         ]
 
         with pytest.raises(SystemExit) as exc_info:
-            interactive.run_interactive_wizard()
+            interactive.run_interactive_wizard(runner=_failing_runner)
         assert exc_info.value.code == 2
 
 
@@ -456,8 +476,8 @@ def test_format_cli_command_scenarios() -> None:
 
 
 def test_interactive_wizard_review_dual_entry_support() -> None:
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -479,20 +499,20 @@ def test_interactive_wizard_review_dual_entry_support() -> None:
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        _, kwargs = mock_run.call_args
-        assert kwargs["entry"] == 65000.0
-        assert kwargs["entry2"] == 64800.0
-        assert kwargs["tp"] == 67000.0
-        assert kwargs["tp2"] == 68000.0
-        assert kwargs["sl"] == 64000.0
-        assert kwargs["direction"] == "long"
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        req = captured[0]
+        assert req.entry == 65000.0
+        assert req.entry2 == 64800.0
+        assert req.tp == 67000.0
+        assert req.tp2 == 68000.0
+        assert req.sl == 64000.0
+        assert req.direction == "long"
 
 
 def test_interactive_wizard_preset_sniper_selection() -> None:
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -506,19 +526,19 @@ def test_interactive_wizard_preset_sniper_selection() -> None:
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        assert args[0] == "BTCUSDT"
-        assert kwargs["preset"] == "sniper"
-        assert kwargs["htf_interval"] == "4h"
-        assert kwargs["mtf_interval"] == "1h"
-        assert kwargs["ltf_interval"] == "5m"
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        req = captured[0]
+        assert req.symbol == "BTCUSDT"
+        assert req.preset == "sniper"
+        assert req.htf_interval == "4h"
+        assert req.mtf_interval == "1h"
+        assert req.ltf_interval == "5m"
 
 
 def test_interactive_wizard_custom_timeframe_selection() -> None:
-    with patch("smc_prompt.cli.run") as mock_run, \
-         patch("click.prompt") as mock_prompt, \
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
 
         mock_prompt.side_effect = [
@@ -536,15 +556,15 @@ def test_interactive_wizard_custom_timeframe_selection() -> None:
             True,   # execute run
         ]
 
-        interactive.run_interactive_wizard()
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        assert args[0] == "BTCUSDT"
-        assert kwargs["preset"] is None
-        assert kwargs["htf_interval"] == "1w"
-        assert kwargs["mtf_interval"] == "1d"
-        assert kwargs["ltf_interval"] == "4h"
-        assert kwargs["swing_lookback"] == 7
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+        assert len(captured) == 1
+        req = captured[0]
+        assert req.symbol == "BTCUSDT"
+        assert req.preset is None
+        assert req.htf_interval == "1w"
+        assert req.mtf_interval == "1d"
+        assert req.ltf_interval == "4h"
+        assert req.swing_lookback == 7
 
 
 def test_format_cli_command_with_presets() -> None:
@@ -640,9 +660,9 @@ def test_interactive_wizard_shows_qt_badges_and_hours_in_menu(
 
     # Q1 Asia Senin (23:00 EST / 11:00 WIB -> 12:00 WITA): sniper WARN, intraday INFO
     fixed_utc = datetime(2026, 12, 7, 4, 0, tzinfo=timezone.utc)
+    captured, fake_runner = _make_capture_runner()
 
     with patch("smc_prompt.interactive.datetime", _make_fixed_datetime(fixed_utc)), \
-         patch("smc_prompt.cli.run") as mock_run, \
          patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
         mock_prompt.side_effect = [
@@ -652,8 +672,8 @@ def test_interactive_wizard_shows_qt_badges_and_hours_in_menu(
             "2",        # Preset: sniper (WARN saat Q1 Asia)
         ]
         mock_confirm.side_effect = [False, False]  # stdout=False, abort execute
-        interactive.run_interactive_wizard(local_tz="Asia/Makassar")
-        mock_run.assert_not_called()
+        interactive.run_interactive_wizard(local_tz="Asia/Makassar", runner=fake_runner)  # type: ignore[arg-type]
+        assert captured == []
 
     captured = capsys.readouterr().out
     # Menu sebelum memilih memuat badge live dan jam WITA
@@ -675,9 +695,9 @@ def test_interactive_wizard_csv_hides_live_badges_and_custom_stays_plain(
     csv_file = tmp_path / "sample.csv"
     csv_file.write_text("open_time,open,high,low,close,volume\n", encoding="utf-8")
     fixed_utc = datetime(2026, 12, 7, 4, 0, tzinfo=timezone.utc)
+    captured, fake_runner = _make_capture_runner()
 
     with patch("smc_prompt.interactive.datetime", _make_fixed_datetime(fixed_utc)), \
-         patch("smc_prompt.cli.run") as mock_run, \
          patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
         mock_prompt.side_effect = [
@@ -692,8 +712,8 @@ def test_interactive_wizard_csv_hides_live_badges_and_custom_stays_plain(
             "5",              # Swing lookback
         ]
         mock_confirm.side_effect = [False, False]  # stdout=False, abort execute
-        interactive.run_interactive_wizard(local_tz="Asia/Jakarta")
-        mock_run.assert_not_called()
+        interactive.run_interactive_wizard(local_tz="Asia/Jakarta", runner=fake_runner)  # type: ignore[arg-type]
+        assert captured == []
 
     captured = capsys.readouterr().out
     # Mode CSV tetap tampilkan jam pas referensi, tanpa badge live [IDEAL]/[INFO]/[WARN]

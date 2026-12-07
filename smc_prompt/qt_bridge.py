@@ -12,7 +12,7 @@ import os
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from . import config as cfg
 from .errors import ConfigError
@@ -22,6 +22,7 @@ from .quarterly_theory import (
     QuarterlySnapshot,
     TrueOpenLevel,
     classify_asia_q1_barometer,
+    format_qt_context_block,
 )
 
 SCHEMA_VERSION = "smc_qt_state.v1"
@@ -113,7 +114,7 @@ def _decimal_str(value: Decimal | None) -> str | None:
     return text or "0"
 
 
-def _normalize_cycle_token(value: str | None) -> str:
+def normalize_cycle_token(value: str | None) -> str:
     """Normalkan label siklus ("Q2 (Selasa)", "Jumat (Non-Q)", "Q0") menjadi ``Q1..Q4`` atau ``NON-Q``."""
 
     raw = (value or "").strip().upper()
@@ -410,8 +411,8 @@ def _collect_parity_diffs(
         b_raw = bridge.cycles.get(key)
         if not b_raw:
             continue
-        b_tok = _normalize_cycle_token(b_raw)
-        p_tok = _normalize_cycle_token(py_cycles[key])
+        b_tok = normalize_cycle_token(b_raw)
+        p_tok = normalize_cycle_token(py_cycles[key])
         if b_tok and p_tok and b_tok != p_tok:
             diffs.append(f"{key}: Pine={b_tok} vs CLI={p_tok}")
 
@@ -523,3 +524,59 @@ def merge_qt_context_with_bridge(
         bridge_notes=(*ctx.bridge_notes, " | ".join(notes)),
     )
     return merged, warnings
+
+
+def resolve_qt_context_and_bridge(
+    qt_ctx: QuarterlyPriceContext | None,
+    *,
+    qt_json: str | None = None,
+    loaded_bridge: QtBridgeState | None = None,
+    load_warnings: Sequence[str] = (),
+    export_qt_json: str | None = None,
+    symbol: str,
+    timeframe: str,
+    current_price: Decimal,
+    price_format: cfg.PriceFormat,
+    htf_atr: Decimal | None = None,
+) -> tuple[QuarterlyPriceContext | None, str, tuple[str, ...], Path | None]:
+    """Ekspor, muat/gabungkan bridge Pine, dan format blok konteks Quarterly Theory terpadu."""
+
+    bridge = loaded_bridge
+    collected_load_warns = list(load_warnings)
+    if bridge is None and qt_json:
+        bridge, loaded_warns = load_qt_state_json(qt_json, expected_symbol=symbol)
+        collected_load_warns.extend(loaded_warns)
+
+    if qt_ctx is None:
+        if bridge is not None or qt_json or export_qt_json:
+            msg = (
+                "[QT Bridge] Konteks Quarterly Theory tidak tersedia (data kurang dari 2 candle "
+                "atau kalkulasi QT gagal); --qt-json / --export-qt-json dilewati."
+            )
+            return None, "", (msg,), None
+        return None, "", (), None
+
+    exported_path: Path | None = None
+    if export_qt_json:
+        exported_path = write_qt_state_json(
+            export_qt_json,
+            qt_ctx,
+            symbol=symbol,
+            timeframe=timeframe,
+        )
+
+    active_ctx = qt_ctx
+    warnings_out: list[str] = []
+    if bridge is not None:
+        active_ctx, merge_warns = merge_qt_context_with_bridge(
+            qt_ctx,
+            bridge,
+            current_price=current_price,
+            htf_atr=htf_atr,
+            price_format=price_format,
+        )
+        warnings_out.extend(collected_load_warns)
+        warnings_out.extend(merge_warns)
+
+    qt_block = format_qt_context_block(active_ctx, price_format=price_format)
+    return active_ctx, qt_block, tuple(warnings_out), exported_path

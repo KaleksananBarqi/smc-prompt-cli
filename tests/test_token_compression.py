@@ -21,16 +21,16 @@ from smc_prompt.models import (
     TimeframeAnalysis,
 )
 from smc_prompt.structure_analyzer import (
-    _fvg_mitigation,
     detect_fvg,
-    format_ref_summary,
+    fvg_mitigation,
 )
 from smc_prompt.template_renderer import (
-    _render_fvg_table,
-    _render_swings,
     build_payload,
+    format_ref_summary,
     render,
     render_csv_table,
+    render_fvg_table,
+    render_swings_table,
 )
 from .conftest import HTF_CSV, LTF_CSV, MTF_CSV
 
@@ -105,19 +105,23 @@ def test_is_intraday_interval_false_for_daily_and_above(interval: str) -> None:
     ],
 )
 def test_fmt_session_killzone_all_windows_winter(hour: int, expected: str) -> None:
+    from smc_prompt.ny_session import fmt_session_killzone
+
     dt = datetime(2026, 11, 3, hour, 45, tzinfo=timezone.utc)
-    assert cfg.fmt_session_killzone(dt) == expected
+    assert fmt_session_killzone(dt) == expected
 
 
 def test_fmt_session_killzone_summer_edt_shift() -> None:
+    from smc_prompt.ny_session import fmt_session_killzone
+
     # Pada musim panas (EDT, UTC-4), London Open (02:00-05:00 EDT) = 06:00-09:00 UTC
     assert (
-        cfg.fmt_session_killzone(datetime(2026, 7, 15, 6, 30, tzinfo=timezone.utc))
+        fmt_session_killzone(datetime(2026, 7, 15, 6, 30, tzinfo=timezone.utc))
         == "London Open Killzone (02:00-05:00 EDT / 06:00-09:00 UTC)"
     )
     # NY Open (07:00-10:00 EDT) = 11:00-14:00 UTC
     assert (
-        cfg.fmt_session_killzone(datetime(2026, 7, 15, 11, 30, tzinfo=timezone.utc))
+        fmt_session_killzone(datetime(2026, 7, 15, 11, 30, tzinfo=timezone.utc))
         == "New York Open Killzone (07:00-10:00 EDT / 11:00-14:00 UTC)"
     )
 
@@ -133,10 +137,8 @@ def test_fmt_session_killzone_summer_edt_shift() -> None:
 def test_dealing_range_and_equilibrium_zones(
     current_price: Decimal, expected_zone: str
 ) -> None:
-    from smc_prompt.structure_analyzer import (
-        build_reference_facts,
-        format_dealing_range_summary,
-    )
+    from smc_prompt.structure_analyzer import build_reference_facts
+    from smc_prompt.template_renderer import format_dealing_range_summary
 
     dt_l = datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc)
     dt_h = datetime(2026, 11, 2, 0, 0, tzinfo=timezone.utc)
@@ -168,7 +170,17 @@ def test_dealing_range_and_equilibrium_zones(
         recent_low=recent_low,
         price_format=pf,
     )
-    assert facts.dealing_range_summary == expected_line
+    assert facts.range_low_point == recent_low
+    assert facts.range_high_point == recent_high
+    assert (
+        format_dealing_range_summary(
+            current_price,
+            facts.range_low_point,
+            facts.range_high_point,
+            price_format=pf,
+        )
+        == expected_line
+    )
 
 
 def test_killzone_and_dealing_range_in_payload_and_rendered_prompt() -> None:
@@ -443,7 +455,7 @@ def test_short_labels_in_swings_and_fvg() -> None:
         SwingPoint(index=1, open_time=dt, price=Decimal("90"), type=SwingType.LOW),
     ]
     pf = cfg.PriceFormat(tick_decimals=2)
-    rendered_swings = _render_swings(swings, htf=True, limit=5, price_format=pf)
+    rendered_swings = render_swings_table(swings, htf=True, limit=5, price_format=pf)
     assert "10-29,SH,100.00,-,untested" in rendered_swings
     assert "10-29,SL,90.00,-,untested" in rendered_swings
 
@@ -468,12 +480,12 @@ def test_short_labels_in_swings_and_fvg() -> None:
         ),
     ]
     # Total candles = 5 -> mitigated_index 4 is in the last 3 candles (4 >= 5 - 3 = 2)
-    rendered_fvg = _render_fvg_table(fvgs, htf=True, limit=5, total_candles=5, price_format=pf)
+    rendered_fvg = render_fvg_table(fvgs, htf=True, limit=5, total_candles=5, price_format=pf)
     assert "10-29,BULL,95.00,98.00,96.50,unfilled" in rendered_fvg
     assert "10-29,BEAR,80.00,85.00,82.50,filled" in rendered_fvg
 
     # If total candles = 10 -> mitigated_index 4 is old (4 < 10 - 3 = 7), so filled is filtered out
-    rendered_filtered = _render_fvg_table(fvgs, htf=True, limit=5, total_candles=10, price_format=pf)
+    rendered_filtered = render_fvg_table(fvgs, htf=True, limit=5, total_candles=10, price_format=pf)
     assert "BULL" in rendered_filtered
     assert "BEAR" not in rendered_filtered
 
@@ -613,7 +625,7 @@ def test_compute_level_status_sweep_vs_bos() -> None:
 
 def test_order_block_detection_and_mitigation() -> None:
     from smc_prompt.structure_analyzer import detect_fvg, detect_order_blocks
-    from smc_prompt.template_renderer import _render_ob_table
+    from smc_prompt.template_renderer import render_ob_table
 
     # Construct candles forming a Bullish FVG:
     # Candle 0: Bearish candle (base) [open=100, high=102, low=95, close=96]
@@ -660,10 +672,10 @@ def test_order_block_detection_and_mitigation() -> None:
     # Check rendering filter: OB berstatus invalidated harus selalu disaring keluar
     # (tidak boleh tampil di tabel Order Block Aktif meskipun baru batal di candle terakhir)
     pf = cfg.PriceFormat(tick_decimals=2)
-    rendered = _render_ob_table(obs_invalidated, htf=True, total_candles=5, price_format=pf)
+    rendered = render_ob_table(obs_invalidated, htf=True, total_candles=5, price_format=pf)
     assert rendered == "NONE"
 
-    rendered_filtered = _render_ob_table(obs_invalidated, htf=True, total_candles=10, price_format=pf)
+    rendered_filtered = render_ob_table(obs_invalidated, htf=True, total_candles=10, price_format=pf)
     assert rendered_filtered == "NONE"
 
 
@@ -765,10 +777,8 @@ def test_smc_v2_prompt_instructions_restructuring(tmp_path: Path) -> None:
 def test_adr0003_fvg_ce_and_poi_proximity_filter() -> None:
     """Uji fitur ADR-0003: Consequent Encroachment (ce) dan filter jarak POI 5.0x ATR."""
     from smc_prompt.models import OrderBlock
-    from smc_prompt.template_renderer import (
-        _is_within_poi_distance,
-        _render_ob_table,
-    )
+    from smc_prompt.structure_analyzer import is_within_poi_distance
+    from smc_prompt.template_renderer import render_ob_table
 
     dt = datetime(2026, 11, 4, 12, 0, tzinfo=timezone.utc)
     pf = cfg.PriceFormat(tick_decimals=2)
@@ -783,22 +793,22 @@ def test_adr0003_fvg_ce_and_poi_proximity_filter() -> None:
     )
     assert fvg.ce == Decimal("105.00")
 
-    # 2. Uji fungsi _is_within_poi_distance
+    # 2. Uji fungsi is_within_poi_distance
     # Harga di dalam zona: dist = 0 <= 5.0 * 10
-    assert _is_within_poi_distance(Decimal("100"), Decimal("110"), Decimal("105"), Decimal("10"), Decimal("5.0")) is True
+    assert is_within_poi_distance(Decimal("100"), Decimal("110"), Decimal("105"), Decimal("10"), Decimal("5.0")) is True
     # Harga di 150: dist = 150 - 110 = 40 <= 50 (5.0 * 10) -> True
-    assert _is_within_poi_distance(Decimal("100"), Decimal("110"), Decimal("150"), Decimal("10"), Decimal("5.0")) is True
+    assert is_within_poi_distance(Decimal("100"), Decimal("110"), Decimal("150"), Decimal("10"), Decimal("5.0")) is True
     # Harga di 170: dist = 170 - 110 = 60 > 50 (5.0 * 10) -> False
-    assert _is_within_poi_distance(Decimal("100"), Decimal("110"), Decimal("170"), Decimal("10"), Decimal("5.0")) is False
+    assert is_within_poi_distance(Decimal("100"), Decimal("110"), Decimal("170"), Decimal("10"), Decimal("5.0")) is False
 
-    # 3. Uji filter pada _render_fvg_table
+    # 3. Uji filter pada render_fvg_table
     fvgs = [
         # Jauh: lower 10, upper 20, dist ke 100 adalah 80 > 50
         FVG(direction=FVGDirection.BULLISH, lower=Decimal("10"), upper=Decimal("20"), birth_time=dt, filled=False),
         # Dekat: lower 90, upper 95, dist ke 100 adalah 5 <= 50
         FVG(direction=FVGDirection.BULLISH, lower=Decimal("90"), upper=Decimal("95"), birth_time=dt, filled=False),
     ]
-    rendered = _render_fvg_table(
+    rendered = render_fvg_table(
         fvgs,
         htf=False,
         limit=5,
@@ -810,12 +820,12 @@ def test_adr0003_fvg_ce_and_poi_proximity_filter() -> None:
     assert "90.00,95.00,92.50" in rendered
     assert "10.00,20.00" not in rendered
 
-    # 4. Uji filter pada _render_ob_table
+    # 4. Uji filter pada render_ob_table
     obs = [
         OrderBlock(direction=FVGDirection.BULLISH, lower=Decimal("10"), upper=Decimal("20"), mt=Decimal("15"), birth_time=dt, status="unmitigated"),
         OrderBlock(direction=FVGDirection.BULLISH, lower=Decimal("90"), upper=Decimal("95"), mt=Decimal("92.5"), birth_time=dt, status="unmitigated"),
     ]
-    rendered_obs = _render_ob_table(
+    rendered_obs = render_ob_table(
         obs,
         htf=False,
         limit=5,

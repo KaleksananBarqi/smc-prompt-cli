@@ -449,15 +449,15 @@ def test_range_mode_prompt_and_trawangan_compatibility(tmp_path: Path) -> None:
     assert no_atr_prompt.count("ATR(14): ") == 0
     assert no_atr_prompt.count("Kompresi volatilitas (rasio ATR vs rata-rata 50 bar):") == 3
 
-    # _render_swings menyertakan (Nc) saat sweep_age_candles tersedia tanpa memecah 5 kolom CSV
-    from smc_prompt.template_renderer import _render_swings
+    # render_swings_table menyertakan (Nc) saat sweep_age_candles tersedia tanpa memecah 5 kolom CSV
+    from smc_prompt.template_renderer import render_swings_table
 
     dt = datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc)
     swings_with_age = [
         SwingPoint(0, dt, Decimal("120"), SwingType.HIGH, "wick_sweep", sweep_age_candles=2),
         SwingPoint(1, dt + timedelta(hours=1), Decimal("100"), SwingType.LOW, "reclaim_sweep", sweep_age_candles=4),
     ]
-    rendered_swings = _render_swings(
+    rendered_swings = render_swings_table(
         swings_with_age, htf=False, limit=5, price_format=cfg.PriceFormat(tick_decimals=2)
     )
     rows = rendered_swings.splitlines()

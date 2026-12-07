@@ -10,18 +10,15 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 from datetime import datetime, timezone
+from typing import Callable
 
 import click
 
 from . import config as cfg
-from .errors import SmcPromptError, exit_code_for
-from .mt5_source import (
-    BRIDGE_SUBDIR,
-    HEARTBEAT_FILENAME,
-    HEARTBEAT_MAX_AGE_SECONDS,
-)
+from .errors import ConfigError, SmcPromptError, exit_code_for
+from .mt5_source import check_mt5_heartbeat
+from .provider_factory import ProviderCredentials
 from .quarterly_theory import (
     QuarterlyAssessment,
     QuarterlySnapshot,
@@ -32,6 +29,7 @@ from .quarterly_theory import (
     format_qt_status_line,
     infer_preset_from_intervals,
 )
+from .request import RunRequest, RunResult
 
 
 def _banner() -> None:
@@ -103,7 +101,7 @@ def _parse_dual_float_input(raw: str) -> tuple[float | None, float | None]:
 
 
 def format_cli_command(
-    symbol: str,
+    request_or_symbol: RunRequest | str,
     *,
     provider: str = cfg.PROVIDER_BINANCE,
     input_csv: str | None = None,
@@ -141,98 +139,142 @@ def format_cli_command(
     print_stdout: bool = False,
     local_tz: str | None = None,
 ) -> str:
-    """Rakit perintah CLI satu baris (one-liner) smc-prompt murni dari kumpulan konfigurasi."""
-    formatted_symbol = symbol.strip() if provider == cfg.PROVIDER_MT5 else symbol.upper()
-    cli_parts = [f"smc-prompt {formatted_symbol}"]
-    if provider != cfg.PROVIDER_BINANCE and provider != "csv":
-        cli_parts.append(f"--provider {provider}")
-    if provider == "csv" and input_csv:
-        cli_parts.append(f"--input-csv {input_csv}")
-    if twelvedata_key:
-        cli_parts.append(f"--twelvedata-key {twelvedata_key}")
-    if oanda_token:
-        cli_parts.append(f"--oanda-token {oanda_token}")
-    if mt5_files_dir:
-        cli_parts.append(f'--mt5-files-dir "{mt5_files_dir}"')
-    if mt5_symbol_suffix:
-        cli_parts.append(f"--mt5-symbol-suffix {mt5_symbol_suffix}")
+    """Rakit perintah CLI satu baris (one-liner) ``smc-prompt`` dari :class:`RunRequest`."""
 
-    is_review = action == "review" or candles_only
-    is_validate = action == "validate" or validate_setup
-
-    if is_review:
-        cli_parts.append("--candles-only")
-        if review_interval != cfg.DEFAULT_REVIEW_INTERVAL:
-            cli_parts.append(f"--review-interval {review_interval}")
-        if review_candles != cfg.DEFAULT_REVIEW_CANDLES:
-            cli_parts.append(f"--review-candles {review_candles}")
-        if review_direction:
-            cli_parts.append(f"--direction {review_direction}")
-        if review_entry is not None:
-            cli_parts.append(f"--entry {review_entry}")
-        if review_entry2 is not None:
-            cli_parts.append(f"--entry2 {review_entry2}")
-        if review_sl is not None:
-            cli_parts.append(f"--sl {review_sl}")
-        if review_tp is not None:
-            cli_parts.append(f"--tp {review_tp}")
-        if review_tp2 is not None:
-            cli_parts.append(f"--tp2 {review_tp2}")
-        if review_outcome:
-            cli_parts.append(f'--outcome "{review_outcome}"')
-        if review_exit is not None:
-            cli_parts.append(f"--exit {review_exit}")
-        if review_notes:
-            clean_notes = review_notes.replace('"', '\\"')
-            cli_parts.append(f'--notes "{clean_notes}"')
-    elif is_validate:
-        cli_parts.append("--validate-setup")
-        if entry_price is not None:
-            cli_parts.append(f"--entry {entry_price}")
-        if entry2_price is not None:
-            cli_parts.append(f"--entry2 {entry2_price}")
-        if tp_price is not None:
-            cli_parts.append(f"--tp {tp_price}")
-        if tp2_price is not None:
-            cli_parts.append(f"--tp2 {tp2_price}")
-        if sl_price is not None:
-            cli_parts.append(f"--sl {sl_price}")
-        if order_status == "unfilled":
-            cli_parts.append("--unfilled")
-        elif order_status == "partial":
-            cli_parts.append("--partial")
-        elif order_status == "filled":
-            cli_parts.append("--filled")
-        elif order_status:
-            cli_parts.append(f"--order-status {order_status}")
-        if validate_interval != cfg.DEFAULT_VALIDATE_INTERVAL:
-            cli_parts.append(f"--validate-interval {validate_interval}")
-        if validate_candles != cfg.DEFAULT_VALIDATE_CANDLES:
-            cli_parts.append(f"--validate-candles {validate_candles}")
+    if isinstance(request_or_symbol, RunRequest):
+        req = request_or_symbol
     else:
-        if preset and preset != cfg.DEFAULT_PRESET:
-            cli_parts.append(f"--preset {preset}")
-            p_htf, p_mtf, p_ltf = cfg.TIMEFRAME_PRESETS[preset]
-            if htf_interval != p_htf:
-                cli_parts.append(f"--htf-interval {htf_interval}")
-            if mtf_interval != p_mtf:
-                cli_parts.append(f"--mtf-interval {mtf_interval}")
-            if ltf_interval != p_ltf:
-                cli_parts.append(f"--ltf-interval {ltf_interval}")
-        else:
-            if htf_interval != cfg.HTF_INTERVAL:
-                cli_parts.append(f"--htf-interval {htf_interval}")
-            if mtf_interval != cfg.MTF_INTERVAL:
-                cli_parts.append(f"--mtf-interval {mtf_interval}")
-            if ltf_interval != cfg.LTF_INTERVAL:
-                cli_parts.append(f"--ltf-interval {ltf_interval}")
-        if swing_lookback != cfg.DEFAULT_SWING_LOOKBACK:
-            cli_parts.append(f"--swing-lookback {swing_lookback}")
+        is_rev = action == "review" or candles_only
+        is_val = action == "validate" or validate_setup
+        actual_provider = cfg.PROVIDER_BINANCE if provider == "csv" else provider
+        req = RunRequest(
+            symbol=request_or_symbol,
+            preset=preset,
+            htf_interval=htf_interval,
+            mtf_interval=mtf_interval,
+            ltf_interval=ltf_interval,
+            swing_lookback=swing_lookback,
+            print_stdout=print_stdout,
+            input_csv=input_csv,
+            provider=actual_provider,
+            credentials=ProviderCredentials(
+                twelvedata_key=twelvedata_key,
+                oanda_token=oanda_token,
+                mt5_files_dir=mt5_files_dir,
+                mt5_symbol_suffix=mt5_symbol_suffix,
+            ),
+            candles_only=is_rev,
+            review_interval=review_interval,
+            review_candles=review_candles,
+            validate_setup=is_val,
+            entry=review_entry if is_rev else entry_price,
+            entry2=review_entry2 if is_rev else entry2_price,
+            tp=review_tp if is_rev else tp_price,
+            tp2=review_tp2 if is_rev else tp2_price,
+            sl=review_sl if is_rev else sl_price,
+            direction=review_direction if is_rev else None,
+            order_status=order_status,
+            outcome=review_outcome,
+            notes=review_notes,
+            exit_price=review_exit,
+            validate_interval=validate_interval,
+            validate_candles=validate_candles,
+            local_tz=local_tz,
+        )
 
-    if print_stdout:
+    formatted_symbol = (
+        req.symbol.strip() if req.provider == cfg.PROVIDER_MT5 else req.symbol.upper()
+    )
+    cli_parts = [f"smc-prompt {formatted_symbol}"]
+    if req.input_csv:
+        cli_parts.append(f"--input-csv {req.input_csv}")
+    elif req.provider != cfg.PROVIDER_BINANCE:
+        cli_parts.append(f"--provider {req.provider}")
+    if req.credentials.twelvedata_key:
+        cli_parts.append(f"--twelvedata-key {req.credentials.twelvedata_key}")
+    if req.credentials.oanda_token:
+        cli_parts.append(f"--oanda-token {req.credentials.oanda_token}")
+    if req.credentials.mt5_files_dir:
+        cli_parts.append(f'--mt5-files-dir "{req.credentials.mt5_files_dir}"')
+    if req.credentials.mt5_symbol_suffix:
+        cli_parts.append(f"--mt5-symbol-suffix {req.credentials.mt5_symbol_suffix}")
+
+    if req.candles_only:
+        cli_parts.append("--candles-only")
+        if req.review_interval != cfg.DEFAULT_REVIEW_INTERVAL:
+            cli_parts.append(f"--review-interval {req.review_interval}")
+        if req.review_candles != cfg.DEFAULT_REVIEW_CANDLES:
+            cli_parts.append(f"--review-candles {req.review_candles}")
+        if req.direction:
+            cli_parts.append(f"--direction {req.direction}")
+        if req.resolved_entry1 is not None:
+            cli_parts.append(f"--entry {req.resolved_entry1}")
+        if req.entry2 is not None:
+            cli_parts.append(f"--entry2 {req.entry2}")
+        if req.sl is not None:
+            cli_parts.append(f"--sl {req.sl}")
+        if req.resolved_tp1 is not None:
+            cli_parts.append(f"--tp {req.resolved_tp1}")
+        if req.tp2 is not None:
+            cli_parts.append(f"--tp2 {req.tp2}")
+        if req.outcome:
+            cli_parts.append(f'--outcome "{req.outcome}"')
+        if req.exit_price is not None:
+            cli_parts.append(f"--exit {req.exit_price}")
+        if req.notes:
+            clean_notes = req.notes.replace('"', '\\"')
+            cli_parts.append(f'--notes "{clean_notes}"')
+    elif req.validate_setup:
+        cli_parts.append("--validate-setup")
+        if req.resolved_entry1 is not None:
+            cli_parts.append(f"--entry {req.resolved_entry1}")
+        if req.entry2 is not None:
+            cli_parts.append(f"--entry2 {req.entry2}")
+        if req.resolved_tp1 is not None:
+            cli_parts.append(f"--tp {req.resolved_tp1}")
+        if req.tp2 is not None:
+            cli_parts.append(f"--tp2 {req.tp2}")
+        if req.sl is not None:
+            cli_parts.append(f"--sl {req.sl}")
+        if req.order_status == "unfilled":
+            cli_parts.append("--unfilled")
+        elif req.order_status == "partial":
+            cli_parts.append("--partial")
+        elif req.order_status == "filled":
+            cli_parts.append("--filled")
+        elif req.order_status:
+            cli_parts.append(f"--order-status {req.order_status}")
+        if req.validate_interval != cfg.DEFAULT_VALIDATE_INTERVAL:
+            cli_parts.append(f"--validate-interval {req.validate_interval}")
+        if req.validate_candles != cfg.DEFAULT_VALIDATE_CANDLES:
+            cli_parts.append(f"--validate-candles {req.validate_candles}")
+    else:
+        htf_iv = cfg.HTF_INTERVAL if req.htf_interval is cfg.UNSET else str(req.htf_interval)
+        mtf_iv = cfg.MTF_INTERVAL if req.mtf_interval is cfg.UNSET else str(req.mtf_interval)
+        ltf_iv = cfg.LTF_INTERVAL if req.ltf_interval is cfg.UNSET else str(req.ltf_interval)
+        if req.preset and req.preset != cfg.DEFAULT_PRESET:
+            cli_parts.append(f"--preset {req.preset}")
+            p_htf, p_mtf, p_ltf = cfg.TIMEFRAME_PRESETS[req.preset]
+            if htf_iv != p_htf:
+                cli_parts.append(f"--htf-interval {htf_iv}")
+            if mtf_iv != p_mtf:
+                cli_parts.append(f"--mtf-interval {mtf_iv}")
+            if ltf_iv != p_ltf:
+                cli_parts.append(f"--ltf-interval {ltf_iv}")
+        else:
+            if htf_iv != cfg.HTF_INTERVAL:
+                cli_parts.append(f"--htf-interval {htf_iv}")
+            if mtf_iv != cfg.MTF_INTERVAL:
+                cli_parts.append(f"--mtf-interval {mtf_iv}")
+            if ltf_iv != cfg.LTF_INTERVAL:
+                cli_parts.append(f"--ltf-interval {ltf_iv}")
+        if req.swing_lookback != cfg.DEFAULT_SWING_LOOKBACK:
+            cli_parts.append(f"--swing-lookback {req.swing_lookback}")
+
+    if req.print_stdout:
         cli_parts.append("--stdout")
-    if local_tz:
-        cli_parts.append(f"--tz {local_tz}")
+    if req.local_tz:
+        cli_parts.append(f"--tz {req.local_tz}")
 
     return " ".join(cli_parts)
 
@@ -319,9 +361,14 @@ def _print_qt_assessment_box(assessment: QuarterlyAssessment) -> None:
         click.secho(f"    * {note}", fg="yellow")
 
 
-def run_interactive_wizard(*, local_tz: str | None = None) -> None:
-    """Run the guided interactive CLI wizard and execute the analysis."""
-    _ensure_clean_exit = True
+def run_interactive_wizard(
+    *,
+    local_tz: str | None = None,
+    runner: Callable[[RunRequest], RunResult] | None = None,
+) -> None:
+    """Jalankan wizard terminal interaktif lalu eksekusi :class:`RunRequest` melalui ``runner``."""
+    if runner is None:
+        raise ConfigError("Runner eksekusi wizard tidak tersedia.")
     try:
         _banner()
         wizard_now = datetime.now(timezone.utc)
@@ -429,17 +476,15 @@ def run_interactive_wizard(*, local_tz: str | None = None) -> None:
                 mt5_files_dir = env_mt5_dir or None
 
             active_dir = mt5_files_dir or candidate_dir
-            hb_path = os.path.join(active_dir, BRIDGE_SUBDIR, HEARTBEAT_FILENAME)
-            if os.path.exists(hb_path):
-                hb_age = time.time() - os.path.getmtime(hb_path)
-                if hb_age <= HEARTBEAT_MAX_AGE_SECONDS:
-                    click.secho(f"  [+] Bridge MT5 terdeteksi aktif di: {active_dir}", fg="green")
-                else:
-                    click.secho(
-                        f"  [!] Heartbeat Service SmcPromptBridge sudah kedaluwarsa ({hb_age:.0f}s lalu).\n"
-                        f"      Pastikan MT5 aktif dan Service SmcPromptBridge berjalan.",
-                        fg="yellow",
-                    )
+            hb_active, hb_path, hb_age = check_mt5_heartbeat(active_dir)
+            if hb_active:
+                click.secho(f"  [+] Bridge MT5 terdeteksi aktif di: {active_dir}", fg="green")
+            elif hb_age is not None:
+                click.secho(
+                    f"  [!] Heartbeat Service SmcPromptBridge sudah kedaluwarsa ({hb_age:.0f}s lalu).\n"
+                    f"      Pastikan MT5 aktif dan Service SmcPromptBridge berjalan.",
+                    fg="yellow",
+                )
             else:
                 click.secho(
                     f"  [!] Heartbeat Service SmcPromptBridge belum ditemukan di '{hb_path}'.\n"
@@ -762,45 +807,61 @@ def run_interactive_wizard(*, local_tz: str | None = None) -> None:
         )
         click.echo("")
 
-        # Build one-liner CLI command string via pure formatter function
-        one_liner = format_cli_command(
-            symbol,
-            provider=provider,
-            input_csv=input_csv,
-            twelvedata_key=twelvedata_key,
-            oanda_token=oanda_token,
-            mt5_files_dir=mt5_files_dir,
-            mt5_symbol_suffix=mt5_symbol_suffix,
-            action=action,
+        actual_provider = cfg.PROVIDER_BINANCE if provider == "csv" else provider
+        resolved_entry = review_entry if action == "review" else entry_price
+        resolved_entry2 = review_entry2 if action == "review" else entry2_price
+        resolved_tp = review_tp if action == "review" else tp_price
+        resolved_tp2 = review_tp2 if action == "review" else tp2_price
+        resolved_sl = review_sl if action == "review" else sl_price
+        resolved_direction = review_direction if action == "review" else None
+
+        request = RunRequest(
+            symbol=symbol,
             preset=selected_preset,
+            htf_candles=htf_candles,
+            mtf_candles=mtf_candles,
+            ltf_candles=ltf_candles,
             htf_interval=htf_interval,
             mtf_interval=mtf_interval,
             ltf_interval=ltf_interval,
             swing_lookback=swing_lookback,
+            distance_reference=cfg.DISTANCE_REFERENCE_NEAREST,
+            include_atr=True,
+            output_dir=cfg.DEFAULT_OUTPUT_DIR,
+            print_stdout=print_stdout,
+            base_urls=cfg.DEFAULT_BASE_URLS,
+            input_csv=input_csv,
+            provider=actual_provider,
+            credentials=ProviderCredentials(
+                twelvedata_key=twelvedata_key,
+                oanda_token=oanda_token,
+                oanda_account_id=oanda_account_id,
+                oanda_env=oanda_env,
+                mt5_files_dir=mt5_files_dir,
+                mt5_symbol_suffix=mt5_symbol_suffix,
+            ),
             candles_only=candles_only,
             review_interval=review_interval,
             review_candles=review_candles,
-            review_direction=review_direction,
-            review_entry=review_entry,
-            review_entry2=review_entry2,
-            review_sl=review_sl,
-            review_tp=review_tp,
-            review_tp2=review_tp2,
-            review_outcome=review_outcome,
-            review_exit=review_exit,
-            review_notes=review_notes,
             validate_setup=validate_setup,
-            entry_price=entry_price,
-            entry2_price=entry2_price,
-            tp_price=tp_price,
-            tp2_price=tp2_price,
-            sl_price=sl_price,
+            entry=resolved_entry,
+            entry2=resolved_entry2,
+            tp=resolved_tp,
+            tp2=resolved_tp2,
+            sl=resolved_sl,
+            direction=resolved_direction,
+            outcome=review_outcome,
+            notes=review_notes,
+            exit_price=review_exit,
             order_status=order_status,
             validate_interval=validate_interval,
             validate_candles=validate_candles,
-            print_stdout=print_stdout,
             local_tz=local_tz,
+            emit_qt_warning=False,
         )
+
+        # Rakit perintah CLI satu baris langsung dari RunRequest
+        one_liner = format_cli_command(request)
 
         # Summary box
         click.secho("=" * 70, fg="cyan", bold=True)
@@ -871,60 +932,7 @@ def run_interactive_wizard(*, local_tz: str | None = None) -> None:
         click.echo("")
         click.secho(f"[*] Menjalankan analisis untuk {symbol} via {cfg.provider_label(provider) if provider != 'csv' else 'Offline CSV'}...", fg="green", bold=True)
 
-        # Import lazily to avoid circular dependency
-        from .cli import run
-
-        actual_provider = cfg.PROVIDER_BINANCE if provider == "csv" else provider
-
-        resolved_entry = review_entry if action == "review" else entry_price
-        resolved_entry2 = review_entry2 if action == "review" else entry2_price
-        resolved_tp = review_tp if action == "review" else tp_price
-        resolved_tp2 = review_tp2 if action == "review" else tp2_price
-        resolved_sl = review_sl if action == "review" else sl_price
-        resolved_direction = review_direction if action == "review" else None
-
-        run(
-            symbol,
-            preset=selected_preset,
-            htf_candles=htf_candles,
-            mtf_candles=mtf_candles,
-            ltf_candles=ltf_candles,
-            htf_interval=htf_interval,
-            mtf_interval=mtf_interval,
-            ltf_interval=ltf_interval,
-            swing_lookback=swing_lookback,
-            distance_reference=cfg.DISTANCE_REFERENCE_NEAREST,
-            include_atr=True,
-            output_dir=cfg.DEFAULT_OUTPUT_DIR,
-            print_stdout=print_stdout,
-            base_urls=cfg.DEFAULT_BASE_URLS,
-            input_csv=input_csv,
-            provider=actual_provider,
-            twelvedata_key=twelvedata_key,
-            oanda_token=oanda_token,
-            oanda_account_id=oanda_account_id,
-            oanda_env=oanda_env,
-            mt5_files_dir=mt5_files_dir,
-            mt5_symbol_suffix=mt5_symbol_suffix,
-            candles_only=candles_only,
-            review_interval=review_interval,
-            review_candles=review_candles,
-            validate_setup=validate_setup,
-            entry=resolved_entry,
-            tp=resolved_tp,
-            sl=resolved_sl,
-            direction=resolved_direction,
-            outcome=review_outcome,
-            notes=review_notes,
-            exit_price=review_exit,
-            order_status=order_status,
-            validate_interval=validate_interval,
-            validate_candles=validate_candles,
-            entry2=resolved_entry2,
-            tp2=resolved_tp2,
-            local_tz=local_tz,
-            emit_qt_warning=False,
-        )
+        runner(request)
         click.secho("\n[+] Selesai! Prompt siap dipaste (Ctrl+V) ke AI kesayangan Anda.", fg="bright_green", bold=True)
 
     except (click.Abort, KeyboardInterrupt):

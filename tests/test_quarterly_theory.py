@@ -565,16 +565,16 @@ def test_detect_sequential_smt_90m_cycle_and_custom_benchmark_label() -> None:
 def test_p0_silver_bullet_pdh_pdl_session_ranges_and_extended_opens() -> None:
     from datetime import timedelta
     from smc_prompt.models import FVG, FVGDirection
+    from smc_prompt.ny_session import qt_silver_bullet_tag
     from smc_prompt.quarterly_theory import (
-        _interval_minutes,
         describe_qt_moment,
         extract_qt_price_context,
         format_qt_context_block,
-        qt_silver_bullet_tag,
+        interval_minutes,
     )
-    from smc_prompt.template_renderer import _render_fvg_table
+    from smc_prompt.template_renderer import render_fvg_table
 
-    assert _interval_minutes("1M") == 43200
+    assert interval_minutes("1M") == 43200
 
     # 10:15 EST pada 2026-12-08 = 15:15 UTC -> NY AM Silver Bullet
     now_utc = datetime(2026, 12, 8, 15, 15, tzinfo=timezone.utc)
@@ -584,7 +584,7 @@ def test_p0_silver_bullet_pdh_pdl_session_ranges_and_extended_opens() -> None:
     assert qt_silver_bullet_tag(datetime(2026, 12, 8, 8, 30, tzinfo=timezone.utc)) == "SB-LDN"  # 03:30 EST
     assert qt_silver_bullet_tag(datetime(2026, 12, 8, 19, 30, tzinfo=timezone.utc)) == "SB-PM"  # 14:30 EST
 
-    # Tagging Silver Bullet di _render_fvg_table hanya aktif pada timeframe <= 30m
+    # Tagging Silver Bullet di render_fvg_table hanya aktif pada timeframe <= 30m
     sb_fvg = FVG(
         direction=FVGDirection.BULLISH,
         lower=Decimal("100.0"),
@@ -593,8 +593,8 @@ def test_p0_silver_bullet_pdh_pdl_session_ranges_and_extended_opens() -> None:
         filled=False,
     )
     pf = cfg.PriceFormat(tick_decimals=1)
-    assert "[SB-AM]" in _render_fvg_table([sb_fvg], htf=False, limit=5, price_format=pf, timeframe="15m")
-    assert "[SB-AM]" not in _render_fvg_table([sb_fvg], htf=False, limit=5, price_format=pf, timeframe="1h")
+    assert "[SB-AM]" in render_fvg_table([sb_fvg], htf=False, limit=5, price_format=pf, timeframe="15m")
+    assert "[SB-AM]" not in render_fvg_table([sb_fvg], htf=False, limit=5, price_format=pf, timeframe="1h")
 
     # Data 15m dari 2 hari lalu (hari trading 2026-12-06 18:00 EST s/d 2026-12-08 10:15 EST)
     # untuk menguji PDH/PDL, London Q2, NY AM Q3, TAO (19:30), NY 08:30, NY 09:30
@@ -655,14 +655,14 @@ def test_p0_silver_bullet_pdh_pdl_session_ranges_and_extended_opens() -> None:
 def test_p1_seven_qt_cycles_monthly_ssmt_and_inverse_dxy() -> None:
     from datetime import timedelta
     from smc_prompt.market_context import (
-        _ssmt_cycle_for_interval,
         compute_offline_smt_context,
         is_inverse_smt_symbol,
+        ssmt_cycle_for_interval,
     )
     from smc_prompt.quarterly_theory import describe_qt_moment, detect_sequential_smt
 
-    assert _ssmt_cycle_for_interval("4h") == "Monthly"
-    assert _ssmt_cycle_for_interval("1h") == "Weekly"
+    assert ssmt_cycle_for_interval("4h") == "Monthly"
+    assert ssmt_cycle_for_interval("1h") == "Weekly"
     assert is_inverse_smt_symbol("DXY") is True
     assert is_inverse_smt_symbol("XAGUSD") is False
 
@@ -677,14 +677,15 @@ def test_p1_seven_qt_cycles_monthly_ssmt_and_inverse_dxy() -> None:
     # Bug-fix test: minggu lintas-bulan (Senin 30 Nov -> Kamis 3 Des 2026) harus tetap di Nov minggu ke-5, bukan Q4 Desember!
     from datetime import date
     from zoneinfo import ZoneInfo
-    from smc_prompt.quarterly_theory import _quarter_bucket_key
+    from smc_prompt.quarterly_theory import quarter_bucket_key
 
-    ny_tz = ZoneInfo(cfg.NY_TZ_NAME)
+    from smc_prompt import ny_session
+    ny_tz = ZoneInfo(ny_session.NY_TZ_NAME)
     cross_month_dt = datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc)  # Kamis 3 Des (Senin = 30 Nov)
     snap_cm, _ = describe_qt_moment(cross_month_dt)
     assert snap_cm.monthly_quarter == "Minggu ke-5 (Non-Q)"
-    assert _quarter_bucket_key(cross_month_dt, "Monthly", ny_tz) == (date(2026, 11, 1), 5)
-    assert _quarter_bucket_key(dt, "Monthly", ny_tz) == (date(2026, 12, 1), 1)
+    assert quarter_bucket_key(cross_month_dt, "Monthly", ny_tz) == (date(2026, 11, 1), 5)
+    assert quarter_bucket_key(dt, "Monthly", ny_tz) == (date(2026, 12, 1), 1)
 
     # Monthly SSMT di 4h: Minggu Q1 (Sen 2026-12-07) vs Minggu Q2 (Sen 2026-12-14)
     w1 = datetime(2026, 12, 7, 1, 0, tzinfo=timezone.utc)
@@ -848,47 +849,49 @@ def test_fvg_killzone_and_silver_bullet_tags_dst_aware() -> None:
 
     from decimal import Decimal
     from smc_prompt.models import FVG, FVGDirection
-    from smc_prompt.template_renderer import _render_fvg_table
+    from smc_prompt.template_renderer import render_fvg_table
+
+    from smc_prompt import ny_session
 
     # Winter (EST, UTC-5): 2026-12-08
     # 03:30 EST (08:30 UTC) -> KZ-LDN + SB-LDN
     ldn_sb = datetime(2026, 12, 8, 8, 30, tzinfo=timezone.utc)
-    assert cfg.qt_killzone_tag(ldn_sb) == "KZ-LDN"
-    assert cfg.qt_silver_bullet_tag(ldn_sb) == "SB-LDN"
-    assert cfg.format_fvg_session_tags(ldn_sb) == "[KZ-LDN][SB-LDN]"
+    assert ny_session.qt_killzone_tag(ldn_sb) == "KZ-LDN"
+    assert ny_session.qt_silver_bullet_tag(ldn_sb) == "SB-LDN"
+    assert ny_session.format_fvg_session_tags(ldn_sb) == "[KZ-LDN][SB-LDN]"
 
     # 08:45 EST (13:45 UTC) -> KZ-NYO saja (belum SB-AM)
     nyo_only = datetime(2026, 12, 8, 13, 45, tzinfo=timezone.utc)
-    assert cfg.qt_killzone_tag(nyo_only) == "KZ-NYO"
-    assert cfg.format_fvg_session_tags(nyo_only) == "[KZ-NYO]"
+    assert ny_session.qt_killzone_tag(nyo_only) == "KZ-NYO"
+    assert ny_session.format_fvg_session_tags(nyo_only) == "[KZ-NYO]"
 
     # 10:15 EST (15:15 UTC) -> KZ-LC + SB-AM
     lc_sb = datetime(2026, 12, 8, 15, 15, tzinfo=timezone.utc)
-    assert cfg.format_fvg_session_tags(lc_sb) == "[KZ-LC][SB-AM]"
+    assert ny_session.format_fvg_session_tags(lc_sb) == "[KZ-LC][SB-AM]"
 
     # 14:15 EST (19:15 UTC) -> SB-PM saja
     pm_sb = datetime(2026, 12, 8, 19, 15, tzinfo=timezone.utc)
-    assert cfg.qt_killzone_tag(pm_sb) is None
-    assert cfg.format_fvg_session_tags(pm_sb) == "[SB-PM]"
+    assert ny_session.qt_killzone_tag(pm_sb) is None
+    assert ny_session.format_fvg_session_tags(pm_sb) == "[SB-PM]"
 
     # 20:30 EST (01:30 UTC hari berikutnya) -> Asia Session (tidak di-tag agar hemat token)
     asia = datetime(2026, 12, 9, 1, 30, tzinfo=timezone.utc)
-    assert cfg.format_fvg_session_tags(asia) == ""
+    assert ny_session.format_fvg_session_tags(asia) == ""
 
     # Summer (EDT, UTC-4): 2026-07-08 02:30 EDT = 06:30 UTC -> KZ-LDN
     edt_ldn = datetime(2026, 7, 8, 6, 30, tzinfo=timezone.utc)
-    assert cfg.qt_killzone_tag(edt_ldn) == "KZ-LDN"
+    assert ny_session.qt_killzone_tag(edt_ldn) == "KZ-LDN"
 
     pf = cfg.PriceFormat(tick_decimals=1)
     fvgs = [
         FVG(direction=FVGDirection.BULLISH, lower=Decimal("100.0"), upper=Decimal("102.0"), birth_time=ldn_sb, filled=False),
         FVG(direction=FVGDirection.BEARISH, lower=Decimal("105.0"), upper=Decimal("107.0"), birth_time=nyo_only, filled=False),
     ]
-    rendered_5m = _render_fvg_table(fvgs, htf=False, limit=5, price_format=pf, timeframe="5m")
+    rendered_5m = render_fvg_table(fvgs, htf=False, limit=5, price_format=pf, timeframe="5m")
     assert "unfilled[KZ-LDN][SB-LDN]" in rendered_5m
     assert "unfilled[KZ-NYO]" in rendered_5m
 
-    rendered_1h = _render_fvg_table(fvgs, htf=False, limit=5, price_format=pf, timeframe="1h")
+    rendered_1h = render_fvg_table(fvgs, htf=False, limit=5, price_format=pf, timeframe="1h")
     assert "[KZ-LDN]" not in rendered_1h
     assert "[KZ-NYO]" not in rendered_1h
 

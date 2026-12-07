@@ -21,30 +21,17 @@ from typing import Any, Literal, Sequence
 import requests
 
 from . import config as cfg
-from .bitunix_source import BitunixSource
-from .data_fetcher import DataFetcher
-from .gate_source import GateSource
-from .mexc_source import MexcSource
 from .models import Candle, SwingType
-from .mt5_source import Mt5Source
-from .oanda_source import OandaSource
+from .provider_factory import build_crypto_source, is_standard_crypto_adapter
 from .quarterly_theory import (
     SSMTResult,
     detect_advanced_smt_cracks,
     detect_sequential_smt,
 )
 from .structure_analyzer import analyze
-from .twelvedata_source import TwelveDataSource
 
 _BTC_SYMBOLS: frozenset[str] = frozenset({"BTCUSDT", "BTCUSDC", "BTCUSD", "BTCBUSD"})
 _INVERSE_SMT_SYMBOLS: frozenset[str] = frozenset({"DXY", "USDX", "USDOLLAR", "DXYUSD"})
-_STANDARD_CRYPTO_ADAPTERS = (DataFetcher, BitunixSource, MexcSource, GateSource)
-_CRYPTO_SOURCE_CLASSES: dict[str, type[Any]] = {
-    cfg.PROVIDER_BINANCE: DataFetcher,
-    cfg.PROVIDER_BITUNIX: BitunixSource,
-    cfg.PROVIDER_MEXC: MexcSource,
-    cfg.PROVIDER_GATE: GateSource,
-}
 
 _DEFAULT_SMT_PAIRS: dict[str, str] = {
     "XAUUSD": "XAGUSD",
@@ -368,7 +355,7 @@ def format_btc_benchmark_line(
     )
 
 
-def _format_adapter_derivatives_info(
+def format_adapter_derivatives_info(
     info: Any,
     *,
     default_label: str,
@@ -415,11 +402,9 @@ def _resolve_http_session(
     if session is not None:
         return session
     if active_fetcher is not None:
-        extracted = getattr(active_fetcher, "_session", None) or getattr(
-            getattr(active_fetcher, "_http", None), "session", None
-        )
-        if extracted is not None:
-            return extracted
+        public_session = getattr(active_fetcher, "http_session", None)
+        if public_session is not None:
+            return public_session
     return requests.Session()
 
 
@@ -439,10 +424,10 @@ def fetch_derivatives_context(
         # Jika active_fetcher adalah test double kustom yang menyediakan fetch_derivatives_info()
         if (
             active_fetcher is not None
-            and not isinstance(active_fetcher, _STANDARD_CRYPTO_ADAPTERS)
+            and not is_standard_crypto_adapter(active_fetcher)
             and hasattr(active_fetcher, "fetch_derivatives_info")
         ):
-            line = _format_adapter_derivatives_info(
+            line = format_adapter_derivatives_info(
                 active_fetcher.fetch_derivatives_info(),
                 default_label=config.provider_label,
             )
@@ -454,54 +439,52 @@ def fetch_derivatives_context(
         # 1. Coba Binance terlebih dahulu (Binance-First) via DataFetcher adapter
         binance_fetcher = (
             active_fetcher
-            if isinstance(active_fetcher, DataFetcher) and session is None
-            else DataFetcher(
+            if active_fetcher is not None
+            and config.provider == cfg.PROVIDER_BINANCE
+            and session is None
+            and is_standard_crypto_adapter(active_fetcher)
+            else build_crypto_source(
+                cfg.PROVIDER_BINANCE,
                 replace(config, provider=cfg.PROVIDER_BINANCE),
                 session=http_session,
                 sleep=lambda _: None,
             )
         )
-        binance_line = _format_adapter_derivatives_info(
-            binance_fetcher.fetch_derivatives_info(),
-            default_label=cfg.provider_label(cfg.PROVIDER_BINANCE),
-        )
-        if binance_line:
-            return binance_line
+        if binance_fetcher is not None:
+            binance_line = format_adapter_derivatives_info(
+                binance_fetcher.fetch_derivatives_info(),
+                default_label=cfg.provider_label(cfg.PROVIDER_BINANCE),
+            )
+            if binance_line:
+                return binance_line
 
         # 2. Fallback ke adapter bursa kripto aktif apabila bukan Binance
-        fallback_adapter: Any = None
-        if config.provider == cfg.PROVIDER_BITUNIX:
+        if config.provider != cfg.PROVIDER_BINANCE:
             fallback_adapter = (
                 active_fetcher
-                if isinstance(active_fetcher, BitunixSource) and session is None
-                else BitunixSource(config, session=http_session, sleep=lambda _: None)
+                if active_fetcher is not None
+                and session is None
+                and is_standard_crypto_adapter(active_fetcher)
+                else build_crypto_source(
+                    config.provider,
+                    config,
+                    session=http_session,
+                    sleep=lambda _: None,
+                )
             )
-        elif config.provider == cfg.PROVIDER_MEXC:
-            fallback_adapter = (
-                active_fetcher
-                if isinstance(active_fetcher, MexcSource) and session is None
-                else MexcSource(config, session=http_session, sleep=lambda _: None)
-            )
-        elif config.provider == cfg.PROVIDER_GATE:
-            fallback_adapter = (
-                active_fetcher
-                if isinstance(active_fetcher, GateSource) and session is None
-                else GateSource(config, session=http_session, sleep=lambda _: None)
-            )
-
-        if fallback_adapter is not None:
-            return _format_adapter_derivatives_info(
-                fallback_adapter.fetch_derivatives_info(),
-                default_label=config.provider_label,
-                oi_cache_key=(config.provider, config.symbol),
-            )
+            if fallback_adapter is not None:
+                return format_adapter_derivatives_info(
+                    fallback_adapter.fetch_derivatives_info(),
+                    default_label=config.provider_label,
+                    oi_cache_key=(config.provider, config.symbol),
+                )
     except (Exception, AssertionError):
         return ""
 
     return ""
 
 
-def _is_btc_symbol(symbol: str) -> bool:
+def is_btc_symbol(symbol: str) -> bool:
     """Kembalikan True jika simbol ternormalisasi sudah merupakan pasangan BTC."""
 
     return _normalize_symbol_key(symbol) in _BTC_SYMBOLS
@@ -553,7 +536,7 @@ def is_inverse_smt_symbol(symbol: str, *, explicit_inverse: bool = False) -> boo
     return any(norm.startswith(inv) for inv in _INVERSE_SMT_SYMBOLS)
 
 
-def _ssmt_cycle_for_interval(
+def ssmt_cycle_for_interval(
     interval: str,
 ) -> Literal["90m", "Daily", "Weekly", "Monthly"] | None:
     if interval == "5m":
@@ -648,7 +631,7 @@ def compute_offline_smt_context(
 ) -> str:
     """Hitung ringkasan SSMT & Cracks Lanjutan deterministik dari dua deret candle offline."""
 
-    cycle = _ssmt_cycle_for_interval(interval)
+    cycle = ssmt_cycle_for_interval(interval)
     if cycle is None or not asset_candles or not pair_candles:
         return ""
     results = detect_sequential_smt(
@@ -692,7 +675,7 @@ def _compute_ssmt_summary(
     checked = False
 
     if asset_htf_raw is not None and btc_htf_raw is not None:
-        htf_cycle = _ssmt_cycle_for_interval(btc_config.htf_interval)
+        htf_cycle = ssmt_cycle_for_interval(btc_config.htf_interval)
         if htf_cycle is not None:
             try:
                 checked = True
@@ -717,7 +700,7 @@ def _compute_ssmt_summary(
                 pass
 
     if asset_mtf_raw is not None:
-        mtf_cycle = _ssmt_cycle_for_interval(btc_config.mtf_interval)
+        mtf_cycle = ssmt_cycle_for_interval(btc_config.mtf_interval)
         if mtf_cycle is not None:
             try:
                 checked = True
@@ -742,7 +725,7 @@ def _compute_ssmt_summary(
                 pass
 
     if asset_ltf_raw is not None:
-        ltf_cycle = _ssmt_cycle_for_interval(btc_config.ltf_interval)
+        ltf_cycle = ssmt_cycle_for_interval(btc_config.ltf_interval)
         if ltf_cycle is not None:
             try:
                 btc_ltf_raw = btc_fetcher.fetch_klines(
@@ -772,7 +755,7 @@ def _compute_ssmt_summary(
     return _summarize_ssmt_results(results, checked=checked)
 
 
-def _build_btc_benchmark_from_fetcher(
+def build_btc_benchmark_from_fetcher(
     btc_config: cfg.Config,
     btc_fetcher: Any,
     *,
@@ -854,7 +837,7 @@ def fetch_btc_benchmark_context(
     if (
         offline_mode
         or config.provider not in cfg.CRYPTO_FAILOVER_CHAIN
-        or _is_btc_symbol(config.symbol)
+        or is_btc_symbol(config.symbol)
     ):
         return ""
 
@@ -910,37 +893,59 @@ def fetch_btc_benchmark_context(
         # 1. Coba Binance terlebih dahulu (Binance-First)
         try:
             binance_cfg = replace(btc_config, provider=cfg.PROVIDER_BINANCE)
-            binance_fetcher = DataFetcher(
-                binance_cfg,
-                session=http_session,
-                sleep=lambda _: None,
-                now=now_fn,
-            )
-            line = _build_btc_benchmark_from_fetcher(
-                binance_cfg,
-                binance_fetcher,
-                source_label=cfg.provider_label(cfg.PROVIDER_BINANCE),
-                asset_htf_raw=asset_htf_raw,
-                asset_mtf_raw=asset_mtf_raw,
-                asset_ltf_raw=asset_ltf_raw,
-            )
-            if line:
-                return line
+            if (
+                active_fetcher is not None
+                and config.provider == cfg.PROVIDER_BINANCE
+                and hasattr(active_fetcher, "with_config")
+            ):
+                binance_fetcher = active_fetcher.with_config(
+                    binance_cfg,
+                    session=http_session,
+                    sleep=lambda _: None,
+                )
+            else:
+                binance_fetcher = build_crypto_source(
+                    cfg.PROVIDER_BINANCE,
+                    binance_cfg,
+                    session=http_session,
+                    sleep=lambda _: None,
+                    now=now_fn,
+                )
+            if binance_fetcher is not None:
+                line = build_btc_benchmark_from_fetcher(
+                    binance_cfg,
+                    binance_fetcher,
+                    source_label=cfg.provider_label(cfg.PROVIDER_BINANCE),
+                    asset_htf_raw=asset_htf_raw,
+                    asset_mtf_raw=asset_mtf_raw,
+                    asset_ltf_raw=asset_ltf_raw,
+                )
+                if line:
+                    return line
         except (Exception, AssertionError):
             pass
 
         # 2. Fallback ke penyedia kripto aktif apabila bukan Binance
-        fallback_cls = _CRYPTO_SOURCE_CLASSES.get(config.provider)
-        if fallback_cls is None or fallback_cls is DataFetcher:
+        if config.provider == cfg.PROVIDER_BINANCE:
             return ""
-        fallback_fetcher = fallback_cls(
-            btc_config,
-            session=http_session,
-            sleep=lambda _: None,
-            now=now_fn,
-        )
+        if active_fetcher is not None and hasattr(active_fetcher, "with_config"):
+            fallback_fetcher = active_fetcher.with_config(
+                btc_config,
+                session=http_session,
+                sleep=lambda _: None,
+            )
+        else:
+            fallback_fetcher = build_crypto_source(
+                config.provider,
+                btc_config,
+                session=http_session,
+                sleep=lambda _: None,
+                now=now_fn,
+            )
+        if fallback_fetcher is None:
+            return ""
 
-        return _build_btc_benchmark_from_fetcher(
+        return build_btc_benchmark_from_fetcher(
             btc_config,
             fallback_fetcher,
             source_label=cfg.provider_label(config.provider),
@@ -957,73 +962,30 @@ def _build_pair_fetcher(
     *,
     active_fetcher: Any,
     session: requests.Session | None,
-    mt5_symbol_suffix: str,
 ) -> Any:
-    """Bangun adapter sumber data untuk simbol pasangan korelasi dari provider aktif."""
+    """Bangun adapter sumber data untuk simbol pasangan korelasi lewat cloning seam."""
 
     http_session = _resolve_http_session(session, active_fetcher)
-    now_fn = (
-        getattr(active_fetcher, "_now", None)
-        if active_fetcher is not None and callable(getattr(active_fetcher, "_now", None))
-        else None
-    )
-    provider = pair_config.provider
 
-    if provider == cfg.PROVIDER_MT5 or isinstance(active_fetcher, Mt5Source):
-        files_dir = (
-            str(getattr(active_fetcher, "_files_dir"))
-            if active_fetcher is not None and getattr(active_fetcher, "_files_dir", None)
+    if active_fetcher is not None and hasattr(active_fetcher, "with_config"):
+        # Untuk adapter crypto, nonaktifkan sleep retry agar pengayaan SSMT tetap fail-open.
+        sleep_fn = (
+            (lambda _: None)
+            if pair_config.provider in cfg.CRYPTO_FAILOVER_CHAIN
             else None
         )
-        suffix = (
-            getattr(active_fetcher, "_symbol_suffix", "")
-            if active_fetcher is not None
-            else ""
-        ) or mt5_symbol_suffix
-        return Mt5Source(
+        return active_fetcher.with_config(
             pair_config,
-            files_dir=files_dir,
-            symbol_suffix=str(suffix or ""),
-            timeout_seconds=getattr(active_fetcher, "_timeout_seconds", None),
-            now=now_fn,
-            poll_interval=getattr(active_fetcher, "_poll_interval", 0.05),
-            sleep=getattr(active_fetcher, "_sleep", None),
-        )
-
-    if provider == cfg.PROVIDER_OANDA or isinstance(active_fetcher, OandaSource):
-        token = str(getattr(active_fetcher, "_token", "") or "")
-        if not token:
-            return None
-        return OandaSource(
-            pair_config,
-            token=token,
-            environment=str(
-                getattr(active_fetcher, "_environment", cfg.OANDA_ENV_PRACTICE)
-            ),
-            account_id=getattr(active_fetcher, "_account_id", None),
-            base_urls=getattr(active_fetcher, "_hosts", None),
             session=http_session,
-            now=now_fn,
+            sleep=sleep_fn,
         )
 
-    if provider == cfg.PROVIDER_TWELVEDATA or isinstance(active_fetcher, TwelveDataSource):
-        api_key = str(getattr(active_fetcher, "_api_key", "") or "")
-        if not api_key:
-            return None
-        return TwelveDataSource(
+    if pair_config.provider in cfg.CRYPTO_FAILOVER_CHAIN:
+        return build_crypto_source(
+            pair_config.provider,
             pair_config,
-            api_key=api_key,
-            base_urls=getattr(
-                active_fetcher, "_hosts", (cfg.TWELVEDATA_HOST,)
-            ),
             session=http_session,
-            now=now_fn,
-        )
-
-    crypto_cls = _CRYPTO_SOURCE_CLASSES.get(provider)
-    if crypto_cls is not None:
-        return crypto_cls(
-            pair_config, session=http_session, sleep=lambda _: None, now=now_fn
+            sleep=lambda _: None,
         )
     return None
 
@@ -1057,10 +1019,10 @@ def fetch_smt_correlation_context(
     # Altcoin tanpa override dan tanpa triad sudah ditangani fetch_btc_benchmark_context
     if (
         config.provider in cfg.CRYPTO_FAILOVER_CHAIN
-        and not _is_btc_symbol(config.symbol)
+        and not is_btc_symbol(config.symbol)
         and not smt_triad
     ):
-        if not explicit_pair or _is_btc_symbol(explicit_pair):
+        if not explicit_pair or is_btc_symbol(explicit_pair):
             return ""
 
     peers = resolve_smt_peers(
@@ -1090,7 +1052,7 @@ def fetch_smt_correlation_context(
     ):
         if raw_series is None or interval in seen_intervals:
             continue
-        cycle = _ssmt_cycle_for_interval(interval)
+        cycle = ssmt_cycle_for_interval(interval)
         if cycle is not None:
             sync_tasks.append((interval, cycle, raw_series, fetch_limit))
             seen_intervals.add(interval)
@@ -1110,7 +1072,6 @@ def fetch_smt_correlation_context(
                 pair_config,
                 active_fetcher=active_fetcher,
                 session=session,
-                mt5_symbol_suffix=mt5_symbol_suffix,
             )
             if pair_fetcher is None:
                 continue

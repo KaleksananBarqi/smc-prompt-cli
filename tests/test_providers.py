@@ -450,6 +450,8 @@ def test_cli_requires_key_for_twelvedata(
 def test_cli_reads_key_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """The env fallback supplies the credential when no flag is passed."""
 
+    from smc_prompt.provider_factory import make_provider_source
+
     monkeypatch.setenv(cli.TWELVEDATA_KEY_ENV, "env-key")
     monkeypatch.delenv(cli.OANDA_TOKEN_ENV, raising=False)
     key, token, account = cli._resolve_credentials(None, None, None)
@@ -457,7 +459,7 @@ def test_cli_reads_key_from_environment(monkeypatch: pytest.MonkeyPatch) -> None
     assert token is None and account is None
 
     config = cfg.build_config("XAUUSD", provider=cfg.PROVIDER_TWELVEDATA)
-    source = cli._make_provider_source(
+    source = make_provider_source(
         config,
         twelvedata_key=key,
         oanda_token=token,
@@ -1278,3 +1280,101 @@ def test_twelvedata_fetch_current_price_rejects_unclosed_reference_candle(
     )
     with pytest.raises(NetworkError, match="Rate limit exceeded"):
         source.fetch_current_price(reference_candle=unclosed_ref, tolerance=Decimal("5"))
+
+
+def test_all_adapters_implement_with_config_preserving_credentials_and_seams(
+    tmp_path: Path,
+) -> None:
+    """Seluruh 8 adapter mendukung kloning ``with_config`` tanpa membocorkan atribut privat."""
+
+    import requests
+
+    from smc_prompt.bitunix_source import BitunixSource
+    from smc_prompt.csv_source import LocalCsvSource
+    from smc_prompt.data_fetcher import DataFetcher
+    from smc_prompt.gate_source import GateSource
+    from smc_prompt.mexc_source import MexcSource
+    from smc_prompt.mt5_source import Mt5Source
+    from smc_prompt.oanda_source import OandaSource
+    from tests.conftest import HTF_CSV, LTF_CSV, MTF_CSV
+
+    sess = requests.Session()
+    fixed_now = lambda: _NOW  # noqa: E731
+    noop_sleep = lambda _: None  # noqa: E731
+
+    # 1-4: Crypto adapters
+    for prov, cls in (
+        (cfg.PROVIDER_BINANCE, DataFetcher),
+        (cfg.PROVIDER_BITUNIX, BitunixSource),
+        (cfg.PROVIDER_MEXC, MexcSource),
+        (cfg.PROVIDER_GATE, GateSource),
+    ):
+        c1 = cfg.build_config("BTCUSDT", provider=prov)
+        c2 = cfg.build_config("ETHUSDT", provider=prov)
+        src = cls(c1, session=sess, sleep=noop_sleep, now=fixed_now)
+        cloned = src.with_config(c2)
+        assert isinstance(cloned, cls)
+        assert cloned._config.symbol == "ETHUSDT"
+        assert cloned.http_session is sess
+        assert cloned._now() == _NOW
+
+    # 5: OandaSource
+    o1 = cfg.build_config("EURUSD", provider=cfg.PROVIDER_OANDA)
+    o2 = cfg.build_config("GBPUSD", provider=cfg.PROVIDER_OANDA)
+    o_src = OandaSource(
+        o1,
+        token="tok-123",
+        environment=cfg.OANDA_ENV_LIVE,
+        account_id="acc-9",
+        session=sess,
+        sleep=noop_sleep,
+        now=fixed_now,
+    )
+    o_clone = o_src.with_config(o2)
+    assert isinstance(o_clone, OandaSource)
+    assert o_clone.instrument == "GBP_USD"
+    assert o_clone._token == "tok-123"
+    assert o_clone._environment == cfg.OANDA_ENV_LIVE
+    assert o_clone._account_id == "acc-9"
+    assert o_clone.http_session is sess
+
+    # 6: TwelveDataSource
+    t1 = cfg.build_config("XAUUSD", provider=cfg.PROVIDER_TWELVEDATA)
+    t2 = cfg.build_config("XAGUSD", provider=cfg.PROVIDER_TWELVEDATA)
+    t_src = TwelveDataSource(
+        t1,
+        api_key="td-key-1",
+        session=sess,
+        sleep=noop_sleep,
+        now=fixed_now,
+    )
+    t_clone = t_src.with_config(t2)
+    assert isinstance(t_clone, TwelveDataSource)
+    assert t_clone._config.symbol == "XAGUSD"
+    assert t_clone._api_key == "td-key-1"
+    assert t_clone.http_session is sess
+
+    # 7: Mt5Source
+    m1 = cfg.build_config("XAUUSDm", provider=cfg.PROVIDER_MT5)
+    m2 = cfg.build_config("XAGUSDm", provider=cfg.PROVIDER_MT5)
+    m_src = Mt5Source(
+        m1,
+        files_dir=str(tmp_path),
+        symbol_suffix="m",
+        timeout_seconds=12.0,
+        now=fixed_now,
+    )
+    m_clone = m_src.with_config(m2)
+    assert isinstance(m_clone, Mt5Source)
+    assert m_clone._config.symbol == "XAGUSDm"
+    assert m_clone._symbol_suffix == "m"
+    assert m_clone._files_dir == tmp_path
+    assert m_clone._timeout_seconds == 12.0
+
+    # 8: LocalCsvSource
+    l1 = cfg.build_config("BTCUSDT", htf_interval="1d", mtf_interval="4h", ltf_interval="1h")
+    l2 = cfg.build_config("ETHUSDT", htf_interval="1d", mtf_interval="4h", ltf_interval="1h")
+    l_src = LocalCsvSource(l1, htf_file=str(HTF_CSV), mtf_file=str(MTF_CSV), ltf_file=str(LTF_CSV))
+    l_clone = l_src.with_config(l2)
+    assert isinstance(l_clone, LocalCsvSource)
+    assert l_clone._config.symbol == "ETHUSDT"

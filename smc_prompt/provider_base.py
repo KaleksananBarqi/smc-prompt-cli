@@ -262,6 +262,14 @@ class MarketDataSource(Protocol):
 
     def with_now(self, moment: datetime) -> "MarketDataSource": ...
 
+    def with_config(
+        self,
+        config: cfg.Config,
+        *,
+        session: requests.Session | None = None,
+        sleep: Callable[[float], None] | None = None,
+    ) -> "MarketDataSource": ...
+
     def fetch_klines(
         self, interval: str, limit: int, *, symbol: str | None = None
     ) -> list[Candle]: ...

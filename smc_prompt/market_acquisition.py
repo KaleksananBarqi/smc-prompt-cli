@@ -15,46 +15,41 @@ Mengenkapsulasi seluruh siklus penarikan data dari exchange atau file CSV:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, Callable, Literal, Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 
 from . import config as cfg
-from .bitunix_source import BitunixSource
-from .csv_source import LocalCsvSource, load_csv_series
-from .data_fetcher import DataFetcher
+from .csv_source import load_csv_series
 from .errors import ConfigError, NetworkError, SymbolStatusWarning
-from .gate_source import GateSource
 from .market_context import (
-    _is_btc_symbol,
-    _ssmt_cycle_for_interval,
     compute_offline_smt_context,
     fetch_btc_benchmark_context,
     fetch_derivatives_context,
     fetch_smt_correlation_context,
+    is_btc_symbol,
     is_inverse_smt_symbol,
+    ssmt_cycle_for_interval,
 )
-from .mexc_source import MexcSource
-from .models import Candle
-from .mt5_source import Mt5Source
-from .oanda_source import OandaSource
+from .models import AuxiliaryContext, Candle, TimeframeAnalysis
 from .provider_base import (
     MarketDataSource,
     SymbolMetadata,
     extract_tick_size,
     price_sanity_warning,
 )
+from .provider_factory import (
+    build_provider_fetcher,
+    is_standard_crypto_adapter,
+)
 from .quarterly_theory import (
     QuarterlyPriceContext,
     extract_qt_price_context,
     format_qt_context_block,
 )
+from .request import AcquisitionMode, RunRequest
 from .structure_analyzer import analyze, compute_atr
-from .template_renderer import render_structure_context_block
-from .twelvedata_source import TwelveDataSource
-
-AcquisitionMode = Literal["prompt", "validate_setup", "candles_only"]
 
 
 class SourceFactory(Protocol):
@@ -95,6 +90,7 @@ class MarketSnapshot:
     raw_candles: tuple[Candle, ...] = ()
     closed_candles: tuple[Candle, ...] = ()
     selected_candles: tuple[Candle, ...] = ()
+    single_tf_analysis: TimeframeAnalysis | None = None
     structure_block: str | None = None
 
     # Field untuk mode multi-timeframe ('prompt')
@@ -106,11 +102,37 @@ class MarketSnapshot:
     current_price: Decimal | None = None
 
     # Konteks pasar tambahan (Binance-First, Korelasi Multi-Asset, & QT)
-    derivatives_context_line: str = ""
-    btc_benchmark_line: str = ""
-    smt_context_line: str = ""
-    qt_context_block: str = ""
-    qt_context: QuarterlyPriceContext | None = None
+    auxiliary_context: AuxiliaryContext = field(default_factory=AuxiliaryContext)
+
+    @property
+    def derivatives_context_line(self) -> str:
+        """Baris konteks derivatif (Funding Rate, OI, Basis, Taker/Top L/S)."""
+
+        return self.auxiliary_context.derivatives_line
+
+    @property
+    def btc_benchmark_line(self) -> str:
+        """Baris benchmark struktur BTCUSDT untuk deteksi SMT altcoin."""
+
+        return self.auxiliary_context.btc_benchmark_line
+
+    @property
+    def smt_context_line(self) -> str:
+        """Baris konteks korelasi SSMT / Triad lintas-aset."""
+
+        return self.auxiliary_context.smt_context_line
+
+    @property
+    def qt_context_block(self) -> str:
+        """Blok konteks Quarterly Theory terformat."""
+
+        return self.auxiliary_context.qt_context_block
+
+    @property
+    def qt_context(self) -> QuarterlyPriceContext | None:
+        """Objek konteks harga/siklus Quarterly Theory hasil ekstraksi."""
+
+        return self.auxiliary_context.qt_context
 
 
 def resolve_mode_intervals(
@@ -144,96 +166,6 @@ def resolve_mode_intervals(
     return new_htf, new_mtf, new_ltf
 
 
-def make_provider_source(
-    config: cfg.Config,
-    *,
-    twelvedata_key: str | None,
-    oanda_token: str | None,
-    oanda_account_id: str | None,
-    oanda_env: str,
-    mt5_files_dir: str | None = None,
-    mt5_symbol_suffix: str | None = None,
-    mt5_timeout_seconds: float | None = None,
-    status_callback: Callable[[str], None] | None = None,
-) -> TwelveDataSource | OandaSource | BitunixSource | MexcSource | GateSource | Mt5Source:
-    """Membangun sumber data jaringan non-Binance berdasarkan ``config.provider``."""
-
-    if config.provider == cfg.PROVIDER_BITUNIX:
-        return BitunixSource(config)
-    if config.provider == cfg.PROVIDER_MEXC:
-        return MexcSource(config)
-    if config.provider == cfg.PROVIDER_GATE:
-        return GateSource(config)
-    if config.provider == cfg.PROVIDER_TWELVEDATA:
-        return TwelveDataSource(config, api_key=twelvedata_key or "")
-    if config.provider == cfg.PROVIDER_OANDA:
-        return OandaSource(
-            config,
-            token=oanda_token or "",
-            environment=oanda_env,
-            account_id=oanda_account_id,
-        )
-    if config.provider == cfg.PROVIDER_MT5:
-        return Mt5Source(
-            config,
-            files_dir=mt5_files_dir,
-            symbol_suffix=mt5_symbol_suffix,
-            timeout_seconds=mt5_timeout_seconds,
-            status_callback=status_callback,
-        )
-    raise ConfigError(f"Unsupported provider '{config.provider}'.")
-
-
-def build_provider_fetcher(
-    provider_name: str,
-    active_config: cfg.Config,
-    *,
-    offline_mode: bool,
-    offline_htf: str | None,
-    offline_mtf: str | None,
-    offline_ltf: str | None,
-    key: str | None,
-    token: str | None,
-    account_id: str | None,
-    oanda_env: str,
-    mt5_files_dir: str | None = None,
-    mt5_symbol_suffix: str | None = None,
-    mt5_timeout_seconds: float | None = None,
-    status_callback: Callable[[str], None] | None = None,
-) -> (
-    DataFetcher
-    | LocalCsvSource
-    | TwelveDataSource
-    | OandaSource
-    | BitunixSource
-    | MexcSource
-    | GateSource
-    | Mt5Source
-):
-    """Implementasi default ``SourceFactory`` untuk membuat instance fetcher."""
-
-    if offline_mode:
-        return LocalCsvSource(
-            active_config,
-            htf_file=offline_htf,
-            mtf_file=offline_mtf,
-            ltf_file=offline_ltf,
-        )
-    if provider_name == cfg.PROVIDER_BINANCE:
-        return DataFetcher(active_config)
-    return make_provider_source(
-        active_config,
-        twelvedata_key=key,
-        oanda_token=token,
-        oanda_account_id=account_id,
-        oanda_env=oanda_env,
-        mt5_files_dir=mt5_files_dir,
-        mt5_symbol_suffix=mt5_symbol_suffix,
-        mt5_timeout_seconds=mt5_timeout_seconds,
-        status_callback=status_callback,
-    )
-
-
 def _supports_auxiliary_context(
     fetcher: Any,
     config: cfg.Config,
@@ -245,13 +177,13 @@ def _supports_auxiliary_context(
     if offline_mode or config.provider not in cfg.CRYPTO_FAILOVER_CHAIN:
         return False
     return (
-        isinstance(fetcher, (DataFetcher, BitunixSource, MexcSource, GateSource))
+        is_standard_crypto_adapter(fetcher)
         or hasattr(fetcher, "fetch_derivatives_info")
         or hasattr(fetcher, "fetch_btc_benchmark_info")
     )
 
 
-def _enrich_crypto_context(
+def enrich_crypto_context(
     config: cfg.Config,
     fetcher: Any,
     *,
@@ -281,7 +213,7 @@ def _enrich_crypto_context(
     if not no_smt:
         clean_override = smt_pair.strip() if smt_pair and smt_pair.strip() else None
         # Jika altcoin memakai --smt-pair non-BTC (mis. ETHUSDT), hindari hitung SSMT ganda di baris BTC
-        pass_asset_candles = clean_override is None or _is_btc_symbol(clean_override)
+        pass_asset_candles = clean_override is None or is_btc_symbol(clean_override)
         try:
             btc_line = fetch_btc_benchmark_context(
                 config,
@@ -297,14 +229,14 @@ def _enrich_crypto_context(
     return deriv_line, btc_line
 
 
-def _build_single_tf_structure_block(
+def _analyze_single_tf_structure(
     closed_candles: list[Candle],
     *,
     interval: str,
     config: cfg.Config,
     no_structure: bool,
-) -> str | None:
-    """Membangun blok konteks struktur Layer-A untuk mode single-timeframe bila memungkinkan."""
+) -> TimeframeAnalysis | None:
+    """Jalankan analisis struktur Layer-A untuk mode single-timeframe tanpa merender markdown."""
 
     if no_structure or len(closed_candles) < 25:
         return None
@@ -317,12 +249,7 @@ def _build_single_tf_structure_block(
             current_price=curr_p,
             config=config,
         )
-        return render_structure_context_block(
-            struct_res,
-            timeframe=interval,
-            current_price=curr_p,
-            config=config,
-        )
+        return struct_res
     except Exception:
         return None
 
@@ -381,6 +308,7 @@ def _resolve_smt_context_line(
 def acquire_market_snapshot(
     config: cfg.Config,
     *,
+    request: RunRequest | None = None,
     mode: AcquisitionMode = "prompt",
     offline_mode: bool = False,
     offline_htf: str | None = None,
@@ -408,6 +336,26 @@ def acquire_market_snapshot(
     local_tz: str | None = None,
 ) -> MarketSnapshot:
     """Menjalankan akuisisi data pasar lengkap beserta failover, pemotongan candle, dan pengayaan."""
+
+    if request is not None:
+        mode = request.effective_mode
+        no_fallback = request.no_fallback
+        no_structure = request.no_structure
+        single_interval = request.single_interval
+        single_candles = request.single_candles
+        key = request.credentials.twelvedata_key
+        token = request.credentials.oanda_token
+        account_id = request.credentials.oanda_account_id
+        oanda_env = request.credentials.oanda_env
+        mt5_files_dir = request.credentials.mt5_files_dir
+        mt5_symbol_suffix = request.credentials.mt5_symbol_suffix
+        mt5_timeout_seconds = request.credentials.mt5_timeout_seconds
+        smt_pair = request.smt_pair
+        smt_inverse = request.smt_inverse
+        smt_triad = request.smt_triad
+        smt_csv = request.smt_csv
+        no_smt = request.no_smt
+        local_tz = request.local_tz
 
     factory = source_factory or build_provider_fetcher
     warnings: list[str] = []
@@ -617,7 +565,7 @@ def acquire_market_snapshot(
                 f"No closed candles available for {resolved_config.symbol} at {single_interval}."
             )
 
-        structure_block = _build_single_tf_structure_block(
+        single_tf_analysis = _analyze_single_tf_structure(
             closed_candles,
             interval=single_interval,
             config=resolved_config,
@@ -651,7 +599,7 @@ def acquire_market_snapshot(
 
         # Selaraskan ltf_interval dengan single_interval agar SSMT & Cracks membandingkan timeframe identik
         single_tf_config = replace(resolved_config, ltf_interval=single_interval)
-        deriv_line, btc_line = _enrich_crypto_context(
+        deriv_line, btc_line = enrich_crypto_context(
             single_tf_config,
             selected_fetcher,
             offline_mode=offline_mode,
@@ -684,12 +632,14 @@ def acquire_market_snapshot(
             raw_candles=tuple(raw_single_candles),
             closed_candles=tuple(closed_candles),
             selected_candles=tuple(selected_candles),
-            structure_block=structure_block,
-            derivatives_context_line=deriv_line,
-            btc_benchmark_line=btc_line,
-            smt_context_line=smt_line,
-            qt_context_block=qt_block,
-            qt_context=qt_ctx,
+            single_tf_analysis=single_tf_analysis,
+            auxiliary_context=AuxiliaryContext(
+                derivatives_line=deriv_line,
+                btc_benchmark_line=btc_line,
+                smt_context_line=smt_line,
+                qt_context_block=qt_block,
+                qt_context=qt_ctx,
+            ),
         )
 
     # Proses pasca-penarikan untuk mode multi-timeframe ('prompt')
@@ -708,7 +658,7 @@ def acquire_market_snapshot(
     if price_warning is not None:
         warnings.append(price_warning)
 
-    deriv_line, btc_line = _enrich_crypto_context(
+    deriv_line, btc_line = enrich_crypto_context(
         resolved_config,
         selected_fetcher,
         offline_mode=offline_mode,
@@ -719,9 +669,9 @@ def acquire_market_snapshot(
         no_smt=no_smt,
     )
 
-    if _ssmt_cycle_for_interval(resolved_config.ltf_interval) is not None:
+    if ssmt_cycle_for_interval(resolved_config.ltf_interval) is not None:
         sync_iv, sync_asset = resolved_config.ltf_interval, ltf_raw
-    elif _ssmt_cycle_for_interval(resolved_config.mtf_interval) is not None:
+    elif ssmt_cycle_for_interval(resolved_config.mtf_interval) is not None:
         sync_iv, sync_asset = resolved_config.mtf_interval, mtf_raw
     else:
         sync_iv, sync_asset = resolved_config.htf_interval, htf_raw
@@ -755,7 +705,9 @@ def acquire_market_snapshot(
         ltf_atr=ltf_atr,
         reference_candle=reference_candle,
         current_price=current_price,
-        derivatives_context_line=deriv_line,
-        btc_benchmark_line=btc_line,
-        smt_context_line=smt_line,
+        auxiliary_context=AuxiliaryContext(
+            derivatives_line=deriv_line,
+            btc_benchmark_line=btc_line,
+            smt_context_line=smt_line,
+        ),
     )

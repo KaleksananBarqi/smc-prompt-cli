@@ -21,7 +21,8 @@ from jinja2 import Environment, StrictUndefined
 
 from . import config as cfg
 from .errors import ConfigError, SmcPromptError
-from .models import Candle
+from .models import AuxiliaryContext, Candle
+from .ny_session import fmt_session_killzone
 from .structure_analyzer import compute_atr
 from .template_renderer import render_csv_table
 from .trade_plan import ExcursionResult, TradePlan, build_trade_plan, compute_excursion
@@ -348,12 +349,21 @@ def render_validation_prompt(
     generated_at: datetime | None = None,
     price_format: cfg.PriceFormat | None = None,
     structure_block: str | None = None,
+    auxiliary_context: AuxiliaryContext | None = None,
     derivatives_context_line: str = "",
     btc_benchmark_line: str = "",
     smt_context_line: str = "",
     qt_context_block: str = "",
 ) -> str:
     """Render Jinja2 template validasi setup SMC v2."""
+
+    aux = AuxiliaryContext.resolve(
+        auxiliary_context,
+        derivatives_context_line=derivatives_context_line,
+        btc_benchmark_line=btc_benchmark_line,
+        smt_context_line=smt_context_line,
+        qt_context_block=qt_context_block,
+    )
 
     spec = setup or analysis.spec
     interval_str = interval or spec.interval
@@ -420,7 +430,7 @@ def render_validation_prompt(
     context = {
         "PAIR": spec.symbol.upper(),
         "DIRECTION": spec.direction.upper(),
-        "SESSION_KILLZONE_UTC": cfg.fmt_session_killzone(moment),
+        "SESSION_KILLZONE_UTC": fmt_session_killzone(moment),
         "ORDER_STATUS_LABEL": order_status_label,
         "IS_UNFILLED": norm_status == "unfilled",
         "IS_PARTIAL": norm_status == "partial",
@@ -470,10 +480,10 @@ def render_validation_prompt(
         "EXCURSION_SUMMARY": excursion_summary,
         "STATUS_HINT": analysis.status_hint,
         "STRUCTURE_BLOCK": structure_block or "",
-        "DERIVATIVES_CONTEXT_LINE": derivatives_context_line,
-        "BTC_BENCHMARK_LINE": btc_benchmark_line,
-        "SMT_CONTEXT_LINE": smt_context_line,
-        "QT_CONTEXT_BLOCK": qt_context_block,
+        "DERIVATIVES_CONTEXT_LINE": aux.derivatives_line,
+        "BTC_BENCHMARK_LINE": aux.btc_benchmark_line,
+        "SMT_CONTEXT_LINE": aux.smt_context_line,
+        "QT_CONTEXT_BLOCK": aux.qt_context_block,
         "CSV_LEGEND": csv_legend,
         "CANDLE_TABLE_CSV": csv_table,
     }

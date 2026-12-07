@@ -221,8 +221,8 @@ def test_acquire_market_snapshot_server_time_fallback_and_single_tf_slicing() ->
     assert snapshot.server_time is None
     assert len(snapshot.closed_candles) == 30
     assert len(snapshot.selected_candles) == 30
-    assert snapshot.structure_block is not None
-    assert "### Konteks Struktur Pasar (15m)" in snapshot.structure_block
+    assert snapshot.single_tf_analysis is not None
+    assert snapshot.single_tf_analysis.timeframe == "15m"
     assert any("server time unavailable" in w for w in emitted_warns)
     assert any("Reduced table to 30" in w for w in snapshot.warnings)
     assert any("BREAK" in w for w in snapshot.warnings)

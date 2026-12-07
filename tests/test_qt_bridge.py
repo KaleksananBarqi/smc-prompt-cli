@@ -176,7 +176,7 @@ def test_cli_offline_export_and_import_qt_json_never_hits_network(
     def _boom(*args, **kwargs):
         raise NetworkError("network access is forbidden in offline mode")
 
-    monkeypatch.setattr("smc_prompt.cli.DataFetcher", _boom)
+    monkeypatch.setattr("smc_prompt.provider_factory.DataFetcher", _boom)
 
     exported_json = tmp_path / "cli_qt_state.json"
     out_dir = tmp_path / "out"
@@ -258,12 +258,12 @@ def test_quarterly_theory_pine_contains_bridge_schema_and_no_security() -> None:
 
 
 def test_qt_bridge_weekend_tokens_and_partial_range_and_level_parity(tmp_path: Path) -> None:
-    from smc_prompt.qt_bridge import _normalize_cycle_token
+    from smc_prompt.qt_bridge import normalize_cycle_token
 
     # Token akhir pekan dari Pine ("Akhir Pekan", "Q0") harus setara "Jumat (Non-Q)" dari CLI
     for raw in ("Akhir Pekan", "Q0", "Jumat (Non-Q)", "Fri"):
-        assert _normalize_cycle_token(raw) == "NON-Q"
-    assert _normalize_cycle_token("Q2 (Selasa)") == "Q2"
+        assert normalize_cycle_token(raw) == "NON-Q"
+    assert normalize_cycle_token("Q2 (Selasa)") == "Q2"
 
     now_utc = datetime(2026, 12, 8, 15, 15, tzinfo=timezone.utc)
     ctx = _sample_qt_context(now_utc)
@@ -282,10 +282,9 @@ def test_qt_bridge_weekend_tokens_and_partial_range_and_level_parity(tmp_path: P
 
 
 def test_cli_bridge_warns_when_qt_context_unavailable(tmp_path: Path) -> None:
-    from smc_prompt.cli import _apply_qt_bridge_and_export
+    from smc_prompt.qt_bridge import resolve_qt_context_and_bridge
 
-    warnings: list[str] = []
-    block = _apply_qt_bridge_and_export(
+    active_ctx, block, warnings, exported_path = resolve_qt_context_and_bridge(
         None,
         loaded_bridge=None,
         load_warnings=[],
@@ -294,8 +293,9 @@ def test_cli_bridge_warns_when_qt_context_unavailable(tmp_path: Path) -> None:
         timeframe="1h",
         current_price=Decimal("1"),
         price_format=cfg.PriceFormat(tick_decimals=1),
-        warnings=warnings,
     )
-    assert block is None
+    assert active_ctx is None
+    assert block == ""
+    assert exported_path is None
     assert any("QT Bridge" in w and "dilewati" in w for w in warnings)
     assert not (tmp_path / "x.json").exists()

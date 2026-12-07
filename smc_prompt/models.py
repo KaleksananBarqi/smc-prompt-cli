@@ -11,7 +11,7 @@ import enum
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 
 class SwingType(str, enum.Enum):
@@ -290,6 +290,15 @@ class SdProjections:
 
 
 @dataclass(frozen=True)
+class RefLevelFact:
+    """Fakta terstruktur satu level swing referensi beserta status sweep dan umurnya."""
+
+    point: SwingPoint
+    status: str = "untested"
+    sweep_age_candles: int | None = None
+
+
+@dataclass(frozen=True)
 class ReferenceFacts:
     """The explicitly-named reference levels for one timeframe.
 
@@ -311,6 +320,14 @@ class ReferenceFacts:
     ref_low_summary: str = ""
     dealing_range_summary: str = ""
     ote_sd_summary: str = ""
+    recent_high_fact: RefLevelFact | None = None
+    recent_low_fact: RefLevelFact | None = None
+    nearest_high_fact: RefLevelFact | None = None
+    nearest_low_fact: RefLevelFact | None = None
+    window_high_fact: RefLevelFact | None = None
+    window_low_fact: RefLevelFact | None = None
+    range_low_point: SwingPoint | None = None
+    range_high_point: SwingPoint | None = None
 
 
 @dataclass(frozen=True)
@@ -390,6 +407,39 @@ class RenderedPrompt:
 
     text: str
     placeholders: dict[str, str]
+
+
+@dataclass(frozen=True)
+class AuxiliaryContext:
+    """Amplop terpadu untuk seluruh konteks pasar opsional (derivatif, BTC, SSMT, dan QT)."""
+
+    derivatives_line: str = ""
+    btc_benchmark_line: str = ""
+    smt_context_line: str = ""
+    qt_context_block: str = ""
+    qt_context: Any = None
+    bridge_warnings: tuple[str, ...] = ()
+
+    @classmethod
+    def resolve(
+        cls,
+        auxiliary_context: "AuxiliaryContext | None" = None,
+        *,
+        derivatives_context_line: str = "",
+        btc_benchmark_line: str = "",
+        smt_context_line: str = "",
+        qt_context_block: str = "",
+    ) -> "AuxiliaryContext":
+        """Kembalikan ``auxiliary_context`` bila tersedia, atau rakit dari argumen lepas."""
+
+        if auxiliary_context is not None:
+            return auxiliary_context
+        return cls(
+            derivatives_line=derivatives_context_line,
+            btc_benchmark_line=btc_benchmark_line,
+            smt_context_line=smt_context_line,
+            qt_context_block=qt_context_block,
+        )
 
 
 #: The complete set of required template placeholders (spec §10). A rendered

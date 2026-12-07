@@ -28,11 +28,11 @@ from dataclasses import dataclass, replace
 from datetime import timedelta, timezone
 from decimal import Decimal
 from typing import Sequence
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from . import config as cfg
+from .ny_session import to_ny_datetime
 from .errors import InsufficientDataError
 from .models import (
     BPRZone,
@@ -47,6 +47,7 @@ from .models import (
     OrderBlock,
     OteLevels,
     RangeBox,
+    RefLevelFact,
     ReferenceFacts,
     RejectionBlock,
     SdProjections,
@@ -549,18 +550,17 @@ def detect_equal_levels(
 # --------------------------------------------------------------------------
 
 
-def _fvg_mitigation(
+def fvg_mitigation(
     candles: Sequence[Candle],
     index: int,
     direction: FVGDirection,
     lower: Decimal,
     upper: Decimal,
 ) -> tuple[bool, int | None]:
-    """Return (filled, mitigated_candle_index) when a later candle closes the gap.
+    """Kembalikan ``(filled, mitigated_candle_index)`` bila candle berikutnya menutup gap.
 
-    A bullish gap is filled when any later closed candle's low trades at or
-    below its lower bound; a bearish gap when any later closed candle's high
-    trades at or above its upper bound. Deterministic, closed-series only.
+    Bullish gap terisi saat low candle tertutup berikutnya menyentuh/menembus ``lower``;
+    bearish gap terisi saat high menyentuh/menembus ``upper``. Deterministik pada seri tertutup.
     """
 
     for j in range(index + 1, len(candles)):
@@ -583,7 +583,7 @@ def _fvg_filled(
 ) -> bool:
     """True when a candle strictly after the birth candle fully closes the gap."""
 
-    return _fvg_mitigation(candles, index, direction, lower, upper)[0]
+    return fvg_mitigation(candles, index, direction, lower, upper)[0]
 
 
 def _fvg_inversion(
@@ -649,7 +649,7 @@ def detect_fvg(
         if (upper - lower) < threshold:
             continue
 
-        filled, mitigated_idx = _fvg_mitigation(
+        filled, mitigated_idx = fvg_mitigation(
             candles, i, direction, lower, upper
         )
         inverted, inverted_idx = _fvg_inversion(
@@ -898,8 +898,8 @@ def detect_opening_gaps(candles: Sequence[Candle]) -> list[OpeningGap]:
         if gap_delta < timedelta(minutes=30):
             continue
 
-        prev_ny = cfg._to_ny_datetime(prev.close_time)
-        curr_ny = cfg._to_ny_datetime(curr.open_time)
+        prev_ny = to_ny_datetime(prev.close_time)
+        curr_ny = to_ny_datetime(curr.open_time)
 
         if gap_delta >= timedelta(hours=24) or (
             prev_ny.weekday() == 4 and curr_ny.weekday() in (6, 0)
@@ -1408,82 +1408,173 @@ def _window_extreme(
     return min(candidates, key=lambda s: s.price)
 
 
-def format_ref_summary(
-    current_price: Decimal,
-    recent: SwingPoint,
-    nearest: SwingPoint,
-    extreme: SwingPoint | None,
-    swing_type: SwingType,
-    candles: Sequence[Candle],
+def label_swings(
+    swings: Sequence[SwingPoint], *, tol: Decimal
+) -> list[str]:
+    """Turunkan label struktur ``HH/HL/LH/LL`` (atau ``EQH/EQL``) per swing secara berurutan."""
+
+    labels: list[str] = []
+    prev_high: Decimal | None = None
+    prev_low: Decimal | None = None
+
+    for swing in swings:
+        if swing.type is SwingType.HIGH:
+            if prev_high is None:
+                labels.append("-")
+            elif swing.price > prev_high + tol:
+                labels.append("HH")
+            elif swing.price < prev_high - tol:
+                labels.append("LH")
+            else:
+                labels.append("EQH")
+            prev_high = swing.price
+        else:
+            if prev_low is None:
+                labels.append("-")
+            elif swing.price > prev_low + tol:
+                labels.append("HL")
+            elif swing.price < prev_low - tol:
+                labels.append("LL")
+            else:
+                labels.append("EQL")
+            prev_low = swing.price
+
+    return labels
+
+
+def is_within_poi_distance(
+    lower: Decimal,
+    upper: Decimal,
+    current_price: Decimal | None,
+    atr: Decimal | None,
+    max_atr_mult: Decimal | None,
+) -> bool:
+    """Periksa apakah rentang zona ``[lower, upper]`` berada dalam radius ``max_atr_mult * ATR``."""
+
+    if (
+        current_price is None
+        or atr is None
+        or atr <= 0
+        or max_atr_mult is None
+    ):
+        return True
+    if lower <= current_price <= upper:
+        dist = Decimal("0")
+    else:
+        dist = min(abs(current_price - lower), abs(current_price - upper))
+    return dist <= (max_atr_mult * atr)
+
+
+def is_relevant_fvg(
+    fvg: FVG,
+    total_candles: int | None,
     *,
-    htf: bool,
+    htf: bool = False,
+) -> bool:
+    """Tentukan apakah FVG masih relevan (unfilled, recently mitigated <= 3c, atau IFVG segar)."""
+
+    if fvg.inverted:
+        if total_candles is None or fvg.inverted_index is None:
+            return True
+        max_age = 5 if htf else 8
+        return (total_candles - 1 - fvg.inverted_index) <= max_age
+    if not fvg.filled:
+        return True
+    if total_candles is not None and fvg.mitigated_index is not None:
+        return fvg.mitigated_index >= (total_candles - 3)
+    return False
+
+
+def select_relevant_fvgs(
+    fvgs: Sequence[FVG],
+    *,
+    total_candles: int | None = None,
+    htf: bool = False,
+    current_price: Decimal | None = None,
     atr: Decimal | None = None,
-    price_format: cfg.PriceFormat | None = None,
-) -> str:
-    """Format deduplicated reference summary line for HIGH or LOW."""
+    max_atr_mult: Decimal | None = None,
+) -> list[FVG]:
+    """Filter daftar FVG berdasarkan aturan relevansi dan batas jarak POI ATR."""
 
-    pf = price_format or cfg.PriceFormat()
-    fmt = pf.fmt
-    type_label = "HIGH" if swing_type is SwingType.HIGH else "LOW"
-
-    def _details(s: SwingPoint, include_distance: bool = True) -> str:
-        stamp = (
-            cfg.fmt_htf_date(s.open_time)
-            if htf
-            else cfg.fmt_ltf_datetime(s.open_time)
+    return [
+        fvg
+        for fvg in fvgs
+        if is_relevant_fvg(fvg, total_candles, htf=htf)
+        and is_within_poi_distance(
+            fvg.lower, fvg.upper, current_price, atr, max_atr_mult
         )
-        raw_status, sweep_age = compute_level_status_with_age(candles, s, swing_type)
-        status = cfg.fmt_status_with_recency(raw_status, sweep_age)
-        if not include_distance:
-            return f"({stamp}, {status})"
-
-        diff = current_price - s.price
-        pct = (diff / s.price) * Decimal("100")
-        sign = "+" if diff >= 0 else "-"
-        pct_str = f"{sign}{abs(pct):.2f}%"
-        atr_str = ""
-        if atr is not None and atr > Decimal("0"):
-            mult = (abs(diff) / atr).quantize(Decimal("0.01"))
-            atr_str = f", {mult:.2f}xATR"
-        return f"({stamp}, {pct_str}{atr_str}, {status})"
-
-    p_rec = recent.price
-    p_near = nearest.price
-    p_ext = extreme.price if extreme is not None else None
-
-    # Case 1: All three same
-    if p_ext is not None and p_rec == p_near == p_ext:
-        return f"- Ref {type_label}: Recent/Nearest/Extreme={fmt(p_rec)} {_details(recent, True)}"
-
-    # Case 2: Recent == Nearest != Extreme
-    if p_rec == p_near:
-        rec_part = f"Recent/Nearest={fmt(p_rec)} {_details(recent, True)}"
-        if p_ext is not None and extreme is not None:
-            return f"- Ref {type_label}: {rec_part} | Extreme={fmt(p_ext)} {_details(extreme, False)}"
-        return f"- Ref {type_label}: {rec_part}"
-
-    # Case 3: Recent == Extreme != Nearest
-    if p_ext is not None and extreme is not None and p_rec == p_ext:
-        return (
-            f"- Ref {type_label}: Recent/Extreme={fmt(p_rec)} {_details(recent, True)}"
-            f" | Nearest={fmt(p_near)} {_details(nearest, True)}"
-        )
-
-    # Case 4: Nearest == Extreme != Recent
-    if p_ext is not None and extreme is not None and p_near == p_ext:
-        return (
-            f"- Ref {type_label}: Recent={fmt(p_rec)} {_details(recent, True)}"
-            f" | Nearest/Extreme={fmt(p_near)} {_details(nearest, True)}"
-        )
-
-    # Case 5: All different
-    parts = [
-        f"Recent={fmt(p_rec)} {_details(recent, True)}",
-        f"Nearest={fmt(p_near)} {_details(nearest, True)}",
     ]
-    if p_ext is not None and extreme is not None:
-        parts.append(f"Extreme={fmt(p_ext)} {_details(extreme, False)}")
-    return f"- Ref {type_label}: " + " | ".join(parts)
+
+
+def is_relevant_ob(
+    ob: OrderBlock, total_candles: int | None = None, *, htf: bool = False
+) -> bool:
+    """Tentukan apakah Order Block masih aktif atau merupakan Breaker/Mitigation Block segar."""
+
+    if ob.status in ("unmitigated", "tapped"):
+        return True
+    if (ob.is_breaker or ob.is_mitigation) and not ob.breaker_mitigated:
+        if total_candles is None or ob.invalidated_index is None:
+            return True
+        max_age = 5 if htf else 8
+        return (total_candles - 1 - ob.invalidated_index) <= max_age
+    return False
+
+
+def select_relevant_obs(
+    obs: Sequence[OrderBlock],
+    *,
+    total_candles: int | None = None,
+    htf: bool = False,
+    current_price: Decimal | None = None,
+    atr: Decimal | None = None,
+    max_atr_mult: Decimal | None = None,
+) -> list[OrderBlock]:
+    """Filter daftar Order Block berdasarkan status aktif/Breaker dan jarak POI ATR."""
+
+    return [
+        ob
+        for ob in obs
+        if is_relevant_ob(ob, total_candles, htf=htf)
+        and is_within_poi_distance(
+            ob.lower, ob.upper, current_price, atr, max_atr_mult
+        )
+    ]
+
+
+def atr_normalized_distance(
+    current: Decimal, reference: Decimal, atr: Decimal | None
+) -> str:
+    """Kembalikan jarak ternormalisasi ``x{abs/atr:.2f}`` atau ``n/a`` bila ATR kosong/nol."""
+
+    if atr is None or atr == 0:
+        return "n/a"
+    return cfg.fmt_atr_distance(current, reference, atr)
+
+
+def atr_pct_of_price(analysis: TimeframeAnalysis, current_price: Decimal) -> str:
+    """Hitung persentase ATR terhadap ``current_price``, atau ``n/a`` bila tidak valid."""
+
+    atr = analysis.atr
+    if atr is None or atr == 0 or current_price <= 0:
+        return "n/a"
+    return cfg.fmt_atr_pct(atr, current_price)
+
+
+def volume_relative(analysis: TimeframeAnalysis) -> str:
+    """Format volume relatif (``last / mean``) atau ``n/a`` bila metrik volume tidak tersedia."""
+
+    if analysis.volume is None:
+        return "n/a"
+    return cfg.fmt_relative_volume(analysis.volume.relative)
+
+
+def volume_spike(analysis: TimeframeAnalysis) -> str:
+    """Kembalikan token status volume spike (``yes`` / ``no`` / ``unknown``)."""
+
+    if analysis.volume is None:
+        return "unknown"
+    return "yes" if analysis.volume.is_spike else "no"
 
 
 def select_dealing_range_bounds(
@@ -1539,30 +1630,6 @@ def select_dealing_range_bounds(
                 range_high = max(highs, key=lambda s: s.price)
 
     return range_low, range_high
-
-
-def format_dealing_range_summary(
-    current_price: Decimal,
-    recent_low: SwingPoint,
-    recent_high: SwingPoint,
-    *,
-    price_format: cfg.PriceFormat | None = None,
-) -> str:
-    """Format baris ringkasan Dealing Range mekanis beserta Equilibrium (EQ) 50% dan zona valuasi harga."""
-
-    pf = price_format or cfg.PriceFormat()
-    fmt = pf.fmt
-    eq = (recent_low.price + recent_high.price) / Decimal("2")
-    if current_price < eq:
-        zone = "DISCOUNT"
-    elif current_price > eq:
-        zone = "PREMIUM"
-    else:
-        zone = "AT EQ"
-    return (
-        f"- Dealing Range (Recent): {fmt(recent_low.price)}–{fmt(recent_high.price)} "
-        f"| EQ (50%): {fmt(eq)} (posisi harga: {zone})"
-    )
 
 
 def compute_ote_levels(
@@ -1626,59 +1693,6 @@ def select_manipulation_leg(
                 )
                 return lo, hi, direction
     return None
-
-
-def format_ote_and_sd_summary(
-    current_price: Decimal,
-    recent_low: SwingPoint,
-    recent_high: SwingPoint,
-    *,
-    swings: Sequence[SwingPoint] = (),
-    price_format: cfg.PriceFormat | None = None,
-) -> str:
-    """Format ringkasan OTE (0.618/0.705/0.786) dari Dealing Range & proyeksi SD dari manipulation leg."""
-
-    pf = price_format or cfg.PriceFormat()
-    fmt = pf.fmt
-    ote = compute_ote_levels(recent_low.price, recent_high.price)
-    if ote is None:
-        return ""
-
-    eq = (recent_low.price + recent_high.price) / Decimal("2")
-    in_disc_ote = ote.discount_786 <= current_price <= ote.discount_618
-    in_prem_ote = ote.premium_618 <= current_price <= ote.premium_786
-
-    if current_price <= eq:
-        ote_tag = " [IN_OTE]" if in_disc_ote else ""
-        ote_part = (
-            f"OTE Discount (0.618/0.705/0.786): "
-            f"{fmt(ote.discount_618)}/{fmt(ote.discount_705)}/{fmt(ote.discount_786)}{ote_tag}"
-        )
-    else:
-        ote_tag = " [IN_OTE]" if in_prem_ote else ""
-        ote_part = (
-            f"OTE Premium (0.618/0.705/0.786): "
-            f"{fmt(ote.premium_618)}/{fmt(ote.premium_705)}/{fmt(ote.premium_786)}{ote_tag}"
-        )
-
-    manip_leg = select_manipulation_leg(swings)
-    sd_part = ""
-    if manip_leg is not None:
-        leg_lo, leg_hi, manip_dir = manip_leg
-        sd = compute_sd_projections(leg_lo, leg_hi)
-        if sd is not None:
-            if manip_dir is FVGDirection.BULLISH:
-                sd_part = (
-                    f" | SD Manip Leg Atas (-1/-2/-2.5/-4): "
-                    f"{fmt(sd.up_1)}/{fmt(sd.up_2)}/{fmt(sd.up_25)}/{fmt(sd.up_4)}"
-                )
-            else:
-                sd_part = (
-                    f" | SD Manip Leg Bawah (-1/-2/-2.5/-4): "
-                    f"{fmt(sd.down_1)}/{fmt(sd.down_2)}/{fmt(sd.down_25)}/{fmt(sd.down_4)}"
-                )
-
-    return f"- {ote_part}{sd_part}"
 
 
 def _select_boundary_cluster(
@@ -2061,44 +2075,22 @@ def build_reference_facts(
     window_high = _window_extreme(rendered_swings, SwingType.HIGH)
     window_low = _window_extreme(rendered_swings, SwingType.LOW)
 
-    ref_high_summary = format_ref_summary(
-        current_price,
-        recent_high,
-        nearest_high,
-        window_high,
-        SwingType.HIGH,
-        candles,
-        htf=htf,
-        atr=atr,
-        price_format=price_format,
-    )
-    ref_low_summary = format_ref_summary(
-        current_price,
-        recent_low,
-        nearest_low,
-        window_low,
-        SwingType.LOW,
-        candles,
-        htf=htf,
-        atr=atr,
-        price_format=price_format,
-    )
+    def _level_fact(point: SwingPoint, stype: SwingType) -> RefLevelFact:
+        st, age = compute_level_status_with_age(candles, point, stype)
+        return RefLevelFact(point=point, status=st, sweep_age_candles=age)
+
     range_low, range_high = select_dealing_range_bounds(
         swings, current_price, recent_low, recent_high
     )
-    dealing_range_summary = format_dealing_range_summary(
-        current_price,
-        range_low,
-        range_high,
-        price_format=price_format,
-    )
-    ote_sd_summary = format_ote_and_sd_summary(
-        current_price,
-        range_low,
-        range_high,
-        swings=swings,
-        price_format=price_format,
-    )
+    win_high_pt = window_high if window_high is not None else nearest_high
+    win_low_pt = window_low if window_low is not None else nearest_low
+
+    recent_high_fact = _level_fact(recent_high, SwingType.HIGH)
+    recent_low_fact = _level_fact(recent_low, SwingType.LOW)
+    nearest_high_fact = _level_fact(nearest_high, SwingType.HIGH)
+    nearest_low_fact = _level_fact(nearest_low, SwingType.LOW)
+    window_high_fact = _level_fact(window_high, SwingType.HIGH) if window_high is not None else None
+    window_low_fact = _level_fact(window_low, SwingType.LOW) if window_low is not None else None
 
     return ReferenceFacts(
         recent_high=_format_reference(
@@ -2131,30 +2123,26 @@ def build_reference_facts(
         ),
         window_high=_format_reference(
             current_price,
-            window_high if window_high is not None else nearest_high,
+            win_high_pt,
             htf=htf,
-            status=compute_level_status(
-                candles,
-                window_high if window_high is not None else nearest_high,
-                SwingType.HIGH,
-            ),
+            status=compute_level_status(candles, win_high_pt, SwingType.HIGH),
             price_format=price_format,
         ),
         window_low=_format_reference(
             current_price,
-            window_low if window_low is not None else nearest_low,
+            win_low_pt,
             htf=htf,
-            status=compute_level_status(
-                candles,
-                window_low if window_low is not None else nearest_low,
-                SwingType.LOW,
-            ),
+            status=compute_level_status(candles, win_low_pt, SwingType.LOW),
             price_format=price_format,
         ),
-        ref_high_summary=ref_high_summary,
-        ref_low_summary=ref_low_summary,
-        dealing_range_summary=dealing_range_summary,
-        ote_sd_summary=ote_sd_summary,
+        recent_high_fact=recent_high_fact,
+        recent_low_fact=recent_low_fact,
+        nearest_high_fact=nearest_high_fact,
+        nearest_low_fact=nearest_low_fact,
+        window_high_fact=window_high_fact,
+        window_low_fact=window_low_fact,
+        range_low_point=range_low,
+        range_high_point=range_high,
     )
 
 

@@ -77,6 +77,12 @@ class GateSource:
 
         return tuple(self._price_notes)
 
+    @property
+    def http_session(self) -> requests.Session:
+        """Sesi HTTP yang digunakan adapter ini untuk reuse koneksi lintas seam."""
+
+        return self._http.session
+
     def with_now(self, moment: datetime) -> "GateSource":
         """Kembalikan instance fetcher ekuivalen yang terikat pada waktu referensi acuan."""
 
@@ -85,6 +91,24 @@ class GateSource:
             base_urls=self._hosts,
             session=self._http.session,
             now=lambda: moment,
+        )
+
+    def with_config(
+        self,
+        config: cfg.Config,
+        *,
+        session: requests.Session | None = None,
+        sleep: Callable[[float], None] | None = None,
+    ) -> "GateSource":
+        """Kembalikan salinan adapter untuk ``config`` baru tanpa membocorkan state internal."""
+
+        return GateSource(
+            config,
+            base_urls=self._hosts,
+            session=session or self._http.session,
+            sleep=sleep if sleep is not None else self._http.sleep_fn,
+            rand=self._http.rand_fn,
+            now=self._now,
         )
 
     def _request(self, path: str, params: dict[str, Any], *, context: str) -> Any:

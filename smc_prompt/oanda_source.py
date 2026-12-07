@@ -122,6 +122,12 @@ class OandaSource:
         return tuple(self._price_notes)
 
     @property
+    def http_session(self) -> requests.Session:
+        """Sesi HTTP yang digunakan adapter ini untuk reuse koneksi lintas seam."""
+
+        return self._http.session
+
+    @property
     def instrument(self) -> str:
         """The provider-side instrument code (e.g. ``XAU_USD``)."""
 
@@ -141,6 +147,27 @@ class OandaSource:
         )
         clone._display_precision = self._display_precision
         return clone
+
+    def with_config(
+        self,
+        config: cfg.Config,
+        *,
+        session: requests.Session | None = None,
+        sleep: Callable[[float], None] | None = None,
+    ) -> "OandaSource":
+        """Kembalikan salinan adapter untuk ``config`` baru tanpa membocorkan kredensial."""
+
+        return OandaSource(
+            config,
+            token=self._token,
+            environment=self._environment,
+            account_id=self._account_id,
+            base_urls=self._hosts,
+            session=session or self._http.session,
+            sleep=sleep if sleep is not None else self._http.sleep_fn,
+            rand=self._http.rand_fn,
+            now=self._now,
+        )
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"}

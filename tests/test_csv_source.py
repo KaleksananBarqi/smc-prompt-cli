@@ -329,8 +329,8 @@ def test_cli_network_is_default_path(monkeypatch: pytest.MonkeyPatch) -> None:
         def validate_symbol(self) -> dict:
             raise NetworkError("stop here: network path selected")
 
-    monkeypatch.setattr("smc_prompt.cli.DataFetcher", _RecordingFetcher)
-    monkeypatch.setattr("smc_prompt.cli.LocalCsvSource", lambda *a, **k: built.setdefault("local", True))
+    monkeypatch.setattr("smc_prompt.provider_factory.DataFetcher", _RecordingFetcher)
+    monkeypatch.setattr("smc_prompt.provider_factory.LocalCsvSource", lambda *a, **k: built.setdefault("local", True))
 
     with pytest.raises(NetworkError):
         cli.run(

@@ -80,6 +80,12 @@ class DataFetcher:
 
         return tuple(self._price_notes)
 
+    @property
+    def http_session(self) -> requests.Session:
+        """Sesi HTTP yang digunakan adapter ini untuk reuse koneksi lintas seam."""
+
+        return self._session
+
     def with_now(self, moment: datetime) -> "DataFetcher":
         """Return an equivalent fetcher bound to a fixed ``now`` instant.
 
@@ -95,6 +101,23 @@ class DataFetcher:
             sleep=self._sleep,
             rand=self._rand,
             now=lambda: moment,
+        )
+
+    def with_config(
+        self,
+        config: cfg.Config,
+        *,
+        session: requests.Session | None = None,
+        sleep: Callable[[float], None] | None = None,
+    ) -> "DataFetcher":
+        """Kembalikan salinan adapter untuk ``config`` baru tanpa membocorkan state internal."""
+
+        return DataFetcher(
+            config,
+            session=session or self._session,
+            sleep=sleep if sleep is not None else self._sleep,
+            rand=self._rand,
+            now=self._now,
         )
 
     # ------------------------------------------------------------------

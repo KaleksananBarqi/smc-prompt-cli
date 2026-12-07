@@ -26,12 +26,14 @@ from smc_prompt.models import (
     SwingType,
     TimeframeAnalysis,
 )
-from smc_prompt.structure_analyzer import compute_relative_volume
+from smc_prompt.structure_analyzer import (
+    atr_normalized_distance,
+    atr_pct_of_price,
+    compute_relative_volume,
+    volume_relative,
+    volume_spike,
+)
 from smc_prompt.template_renderer import (
-    _atr_normalized_distance,
-    _atr_pct_of_price,
-    _volume_relative,
-    _volume_spike,
     build_payload,
     check_unresolved_placeholders,
     render,
@@ -55,8 +57,8 @@ def test_fmt_atr_distance_uses_absolute_value() -> None:
 
 
 def test_atr_normalized_distance_guards_zero_and_none() -> None:
-    assert _atr_normalized_distance(Decimal("100"), Decimal("110"), Decimal("0")) == "n/a"
-    assert _atr_normalized_distance(Decimal("100"), Decimal("110"), None) == "n/a"
+    assert atr_normalized_distance(Decimal("100"), Decimal("110"), Decimal("0")) == "n/a"
+    assert atr_normalized_distance(Decimal("100"), Decimal("110"), None) == "n/a"
 
 
 def test_fmt_atr_pct_of_price() -> None:
@@ -65,9 +67,9 @@ def test_fmt_atr_pct_of_price() -> None:
 
 def test_atr_pct_of_price_guards_zero_atr_and_price() -> None:
     analysis = _analysis(atr=Decimal("0"))
-    assert _atr_pct_of_price(analysis, Decimal("100")) == "n/a"
+    assert atr_pct_of_price(analysis, Decimal("100")) == "n/a"
     analysis = _analysis(atr=Decimal("5"))
-    assert _atr_pct_of_price(analysis, Decimal("0")) == "n/a"
+    assert atr_pct_of_price(analysis, Decimal("0")) == "n/a"
 
 
 # --------------------------------------------------------------------------
@@ -134,8 +136,8 @@ def test_fmt_relative_volume_two_decimals() -> None:
 
 def test_volume_renderers_handle_missing_metrics() -> None:
     analysis = _analysis()
-    assert _volume_relative(analysis) == "n/a"
-    assert _volume_spike(analysis) == "unknown"
+    assert volume_relative(analysis) == "n/a"
+    assert volume_spike(analysis) == "unknown"
 
 
 # --------------------------------------------------------------------------
@@ -228,8 +230,8 @@ def test_dry_run_does_not_fetch_or_write(
     def _boom(*args: object, **kwargs: object) -> None:
         raise AssertionError("dry-run must not construct a data source")
 
-    monkeypatch.setattr("smc_prompt.cli.DataFetcher", _boom)
-    monkeypatch.setattr("smc_prompt.cli.LocalCsvSource", _boom)
+    monkeypatch.setattr("smc_prompt.provider_factory.DataFetcher", _boom)
+    monkeypatch.setattr("smc_prompt.provider_factory.LocalCsvSource", _boom)
 
     result = cli.run(
         "BTCUSDT",

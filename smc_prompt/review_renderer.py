@@ -17,7 +17,8 @@ from typing import Sequence
 
 from . import config as cfg
 from .errors import ConfigError
-from .models import Candle
+from .models import AuxiliaryContext, Candle
+from .ny_session import fmt_session_killzone
 from .quarterly_theory import describe_qt_moment
 from .template_renderer import render_csv_table
 from .trade_plan import ExcursionResult, TradePlan, build_trade_plan
@@ -332,12 +333,21 @@ def render_review_markdown(
     price_format: cfg.PriceFormat | None = None,
     journal: TradeJournalSpec | None = None,
     structure_block: str | None = None,
+    auxiliary_context: AuxiliaryContext | None = None,
     qt_context_block: str = "",
     derivatives_context_line: str = "",
     btc_benchmark_line: str = "",
     smt_context_line: str = "",
 ) -> str:
     """Render the post-trade review markdown document."""
+
+    aux = AuxiliaryContext.resolve(
+        auxiliary_context,
+        derivatives_context_line=derivatives_context_line,
+        btc_benchmark_line=btc_benchmark_line,
+        smt_context_line=smt_context_line,
+        qt_context_block=qt_context_block,
+    )
 
     if not candles:
         raise ConfigError("Cannot render review markdown: no candles provided.")
@@ -515,11 +525,11 @@ def render_review_markdown(
         ]
 
     extra_context_lines: list[str] = []
-    for line in (derivatives_context_line, btc_benchmark_line, smt_context_line):
+    for line in (aux.derivatives_line, aux.btc_benchmark_line, aux.smt_context_line):
         if line and line.strip():
             extra_context_lines.append(line.strip())
-    if qt_context_block and qt_context_block.strip():
-        extra_context_lines.extend(qt_context_block.strip().splitlines())
+    if aux.qt_context_block and aux.qt_context_block.strip():
+        extra_context_lines.extend(aux.qt_context_block.strip().splitlines())
 
     lines = [
         f"# Post-Trade Review: {symbol.upper()} ({interval_lbl})",
@@ -529,7 +539,7 @@ def render_review_markdown(
         f"- **Interval:** {interval} ({interval_lbl})",
         f"- **Jumlah Candle:** {stats.candle_count} candle (closed)",
         f"- **Rentang Waktu (UTC):** {_fmt_ts(stats.start_time)} s/d {_fmt_ts(stats.end_time)}",
-        f"- **Sesi Pasar (UTC):** {cfg.fmt_session_killzone(moment)}",
+        f"- **Sesi Pasar (UTC):** {fmt_session_killzone(moment)}",
         f"- **Waktu Generate (UTC):** {_fmt_ts(moment)}",
         *extra_context_lines,
         "",
