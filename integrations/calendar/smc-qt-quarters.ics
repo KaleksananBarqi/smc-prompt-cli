@@ -1,0 +1,104 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//smc-prompt-cli//Killzone & Quarterly Theory Alerts//ID
+CALSCALE:GREGORIAN
+METHOD:PUBLISH
+X-WR-CALNAME:SMC QT Quarters (Q1-Q4)
+X-WR-TIMEZONE:Asia/Jakarta
+BEGIN:VTIMEZONE
+TZID:America/New_York
+X-LIC-LOCATION:America/New_York
+BEGIN:DAYLIGHT
+TZOFFSETFROM:-0500
+TZOFFSETTO:-0400
+TZNAME:EDT
+DTSTART:19700308T020000
+RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU
+END:DAYLIGHT
+BEGIN:STANDARD
+TZOFFSETFROM:-0400
+TZOFFSETTO:-0500
+TZNAME:EST
+DTSTART:19701101T020000
+RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU
+END:STANDARD
+END:VTIMEZONE
+BEGIN:VEVENT
+UID:qt-daily-q1-asia@smc-prompt-cli
+DTSTAMP:20261208T124800Z
+DTSTART;TZID=America/New_York:20261208T180000
+DTEND;TZID=America/New_York:20261209T000000
+RRULE:FREQ=DAILY
+SUMMARY:[QT Q1] Asia Session — Accumulation
+DESCRIPTION:Siklus Daily Q1 (AMDX: Accumulation)\nJam NY: 18:00-00:00 NY | 
+ WIB Winter (EST): 06:00-12:00 | WIB Summer (EDT): 05:00-11:00\nFokus: Tand
+ ai Asia Q1 High & Low sebagai kolam likuiditas.\nChecklist: Sabar di fase 
+ konsolidasi\; hindari entry di tengah kotak Asia sebelum sweep Q2.
+STATUS:CONFIRMED
+TRANSP:TRANSPARENT
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Reminder [QT Q1] Asia Session — Accumulation
+TRIGGER:-PT5M
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:qt-daily-q2-london@smc-prompt-cli
+DTSTAMP:20261208T124800Z
+DTSTART;TZID=America/New_York:20261208T000000
+DTEND;TZID=America/New_York:20261208T060000
+RRULE:FREQ=DAILY
+SUMMARY:[QT Q2] London Phase — Manipulation (Judas Swing)
+DESCRIPTION:Siklus Daily Q2 (AMDX: Manipulation)\nJam NY: 00:00-06:00 NY | 
+ WIB Winter (EST): 12:00-18:00 | WIB Summer (EDT): 11:00-17:00\nFokus: Amat
+ i TDO (00:00 NY) & sapuan Asia Q1 High/Low berlawanan arah bias HTF.\nChec
+ klist: Bullish HTF -> tunggu sweep Asia Low di bawah TDO | Bearish HTF -> 
+ tunggu sweep Asia High di atas TDO.
+STATUS:CONFIRMED
+TRANSP:TRANSPARENT
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Reminder [QT Q2] London Phase — Manipulation (Judas Swing)
+TRIGGER:-PT10M
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:qt-daily-q3-ny@smc-prompt-cli
+DTSTAMP:20261208T124800Z
+DTSTART;TZID=America/New_York:20261208T060000
+DTEND;TZID=America/New_York:20261208T120000
+RRULE:FREQ=DAILY
+SUMMARY:[QT Q3] New York Phase — Distribution
+DESCRIPTION:Siklus Daily Q3 (AMDX: Distribution)\nJam NY: 06:00-12:00 NY | 
+ WIB Winter (EST): 18:00-00:00 | WIB Summer (EDT): 17:00-23:00\nFokus: Eksp
+ ansi tren utama menuju likuiditas seberang / HTF DOL.\nChecklist: Gunakan 
+ TNYO (07:30 NY) sebagai filter Discount/Premium untuk entry continuation a
+ tau NY Reversal.
+STATUS:CONFIRMED
+TRANSP:TRANSPARENT
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Reminder [QT Q3] New York Phase — Distribution
+TRIGGER:-PT10M
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:qt-daily-q4-nypm@smc-prompt-cli
+DTSTAMP:20261208T124800Z
+DTSTART;TZID=America/New_York:20261208T120000
+DTEND;TZID=America/New_York:20261208T180000
+RRULE:FREQ=DAILY
+SUMMARY:[QT Q4] NY Afternoon — X (Reversal / Consolidation)
+DESCRIPTION:Siklus Daily Q4 (AMDX: X)\nJam NY: 12:00-18:00 NY | WIB Winter 
+ (EST): 00:00-06:00 | WIB Summer (EDT): 23:00-05:00\nFokus: Amankan profit 
+ & evaluasi akhir hari.\nChecklist: Waspadai DOL Exhaustion bila Asia High/
+ Low & target HTF sudah tersapu.
+STATUS:CONFIRMED
+TRANSP:TRANSPARENT
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Reminder [QT Q4] NY Afternoon — X (Reversal / Consolidation)
+TRIGGER:-PT5M
+END:VALARM
+END:VEVENT
+END:VCALENDAR
