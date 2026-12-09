@@ -62,10 +62,12 @@ _NON_QUARTER_TOKENS: tuple[str, ...] = ("NON-Q", "JUMAT", "FRI", "AKHIR PEKAN", 
 
 @dataclass(frozen=True)
 class BridgeRange:
-    """Pasangan High/Low satu range sesi dari payload bridge."""
+    """Pasangan High/Low dan status sweep opsional satu range sesi dari payload bridge."""
 
     high: Decimal
     low: Decimal
+    high_status: str | None = None
+    low_status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,13 +150,26 @@ def _cycles_from_snapshot(snap: QuarterlySnapshot) -> dict[str, str]:
     }
 
 
+def _parse_optional_status(value: Any, *, field_name: str) -> str | None:
+    """Parse status sweep opsional menjadi string bersih; ``None`` atau kosong dikembalikan ``None``."""
+
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, str):
+        raise ConfigError(
+            f"Field '{field_name}' pada QT JSON harus berupa string status valid."
+        )
+    cleaned = value.strip()
+    return cleaned or None
+
+
 def _extract_range_pair(
     raw_pair: Any,
     *,
     section_name: str,
     warnings: list[str],
 ) -> BridgeRange | None:
-    """Parse objek ``{"high","low"}``; salah satu kosong => abaikan dengan warning eksplisit."""
+    """Parse objek ``{"high","low","high_status"?,"low_status"?}``; salah satu angka kosong => abaikan."""
 
     if raw_pair is None:
         return None
@@ -175,15 +190,26 @@ def _extract_range_pair(
         raise ConfigError(
             f"Section '{section_name}' pada QT JSON memiliki high ({hi}) < low ({lo})."
         )
-    return BridgeRange(high=hi, low=lo)
+    high_status = _parse_optional_status(
+        raw_pair.get("high_status"), field_name=f"{section_name}.high_status"
+    )
+    low_status = _parse_optional_status(
+        raw_pair.get("low_status"), field_name=f"{section_name}.low_status"
+    )
+    return BridgeRange(high=hi, low=lo, high_status=high_status, low_status=low_status)
 
 
 def _serialize_range(rng: AsiaQ1Range | None) -> dict[str, str | None]:
-    """Serialisasi range sesi ke ``{"high","low"}`` (``None`` bila range belum tersedia)."""
+    """Serialisasi range sesi ke ``{"high","low"}`` (+ status sweep bila ``rng`` tersedia)."""
 
     if rng is None:
         return {"high": None, "low": None}
-    return {"high": _decimal_str(rng.high), "low": _decimal_str(rng.low)}
+    return {
+        "high": _decimal_str(rng.high),
+        "low": _decimal_str(rng.low),
+        "high_status": rng.high_status,
+        "low_status": rng.low_status,
+    }
 
 
 def serialize_qt_state(
@@ -374,10 +400,13 @@ def _build_bridge_range(
     *,
     htf_atr: Decimal | None = None,
 ) -> AsiaQ1Range:
-    """Bangun ``AsiaQ1Range`` dari range bridge (status sweep tidak diketahui => ``untested(QT-Bridge)``)."""
+    """Bangun ``AsiaQ1Range`` dari range bridge; pakai status sweep bila tersedia."""
 
     width = rng.high - rng.low
     atr_ratio, barometer = classify_asia_q1_barometer(width, htf_atr)
+    high_st = f"{rng.high_status}(QT-Bridge)" if rng.high_status else "untested(QT-Bridge)"
+    low_st = f"{rng.low_status}(QT-Bridge)" if rng.low_status else "untested(QT-Bridge)"
+    is_forming = rng.high_status == "forming" and rng.low_status == "forming"
     return AsiaQ1Range(
         high=rng.high,
         low=rng.low,
@@ -385,8 +414,9 @@ def _build_bridge_range(
         width=width,
         barometer=barometer,
         atr_ratio=atr_ratio,
-        high_status="untested(QT-Bridge)",
-        low_status="untested(QT-Bridge)",
+        high_status=high_st,
+        low_status=low_st,
+        is_forming=is_forming,
     )
 
 

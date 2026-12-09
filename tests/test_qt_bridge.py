@@ -65,6 +65,9 @@ def test_qt_bridge_serialize_write_load_roundtrip(tmp_path: Path) -> None:
     assert raw["symbol"] == "BTCUSDT"
     assert raw["true_opens"]["TWO"] == "95000"
     assert raw["asia_q1_range"]["high"] == "96200"
+    assert raw["asia_q1_range"]["high_status"] == "untested"
+    assert raw["asia_q1_range"]["low_status"] == "untested"
+    assert raw["session_ranges"]["london_q2"] == {"high": None, "low": None}
 
     loaded, warns = load_qt_state_json(written, expected_symbol="BTCUSDT")
     assert warns == []
@@ -72,6 +75,8 @@ def test_qt_bridge_serialize_write_load_roundtrip(tmp_path: Path) -> None:
     assert loaded.asia_q1 is not None
     assert loaded.asia_q1.high == Decimal("96200")
     assert loaded.asia_q1.low == Decimal("95400")
+    assert loaded.asia_q1.high_status == "untested"
+    assert loaded.asia_q1.low_status == "untested"
     assert loaded.cycles["daily"] == ctx.snapshot.daily_quarter
 
 
@@ -255,6 +260,14 @@ def test_quarterly_theory_pine_contains_bridge_schema_and_no_security() -> None:
     assert "enableBridgeJson" in text
     assert "buildQtStateJson()" in text
     assert "request.security(" not in text
+    # Pastikan fitur deteksi sweep Asia Q1, alert, & status bridge tersedia
+    assert "asiaHighSwept" in text
+    assert "asiaLowSwept" in text
+    assert "alertcondition(trigAsiaHighSweep" in text
+    assert "alertcondition(trigAsiaLowSweep" in text
+    assert "alertcondition(trigAsiaAnySweep" in text
+    assert "high_status" in text
+    assert "low_status" in text
 
 
 def test_qt_bridge_weekend_tokens_and_partial_range_and_level_parity(tmp_path: Path) -> None:
@@ -299,3 +312,95 @@ def test_cli_bridge_warns_when_qt_context_unavailable(tmp_path: Path) -> None:
     assert exported_path is None
     assert any("QT Bridge" in w and "dilewati" in w for w in warnings)
     assert not (tmp_path / "x.json").exists()
+
+
+def test_qt_bridge_asia_sweep_status_roundtrip_and_backward_compat(tmp_path: Path) -> None:
+    now_utc = datetime(2026, 12, 8, 15, 15, tzinfo=timezone.utc)
+    snap, _ = describe_qt_moment(now_utc)
+    partial_ctx = QuarterlyPriceContext(
+        snapshot=snap,
+        true_opens=(
+            TrueOpenLevel("TWO", "Sen 18:00", Decimal("95000"), "open", "DI ATAS", Decimal("1.0")),
+            TrueOpenLevel("TDO", "00:00", Decimal("96000"), "open", "DI ATAS", Decimal("0.2")),
+            TrueOpenLevel("TLO", "01:30", None, "n/a (butuh <=30m)"),
+            TrueOpenLevel("TNYO", "07:30", None, "n/a (butuh <=30m)"),
+        ),
+        asia_q1=None,
+    )
+
+    def _load_and_merge(name: str, asia_obj: dict[str, str | None]):
+        payload = {
+            "schema_version": SCHEMA_VERSION,
+            "source": "QuarterlyTheory.pine",
+            "symbol": "BTCUSDT",
+            "timeframe": "15m",
+            "cycles": {"daily": snap.daily_quarter},
+            "in_macro": False,
+            "true_opens": {},
+            "asia_q1_range": asia_obj,
+            "session_ranges": {},
+        }
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        state, load_warns = load_qt_state_json(path, expected_symbol="BTCUSDT")
+        assert load_warns == []
+        merged, merge_warns = merge_qt_context_with_bridge(
+            partial_ctx, state, current_price=Decimal("47570.1")
+        )
+        assert merge_warns == []
+        return state, merged
+
+    # 1. Round-trip serialize_qt_state -> write -> load dengan status sweep non-default
+    swept_ctx = QuarterlyPriceContext(
+        snapshot=snap,
+        true_opens=partial_ctx.true_opens,
+        asia_q1=AsiaQ1Range(
+            high=Decimal("48064.7"),
+            low=Decimal("46529.1"),
+            mid=Decimal("47296.9"),
+            width=Decimal("1535.6"),
+            barometer="Normal",
+            atr_ratio=Decimal("0.60"),
+            high_status="wick_sweep",
+            low_status="untested",
+        ),
+    )
+    rt_path = write_qt_state_json(tmp_path / "rt_swept.json", swept_ctx, symbol="BTCUSDT", timeframe="15m")
+    rt_state, rt_warns = load_qt_state_json(rt_path, expected_symbol="BTCUSDT")
+    assert rt_warns == []
+    assert rt_state.asia_q1 is not None
+    assert rt_state.asia_q1.high_status == "wick_sweep"
+    assert rt_state.asia_q1.low_status == "untested"
+
+    # 2. Backfill dari payload Pine dengan high_status & low_status
+    state, merged = _load_and_merge(
+        "pine_with_status",
+        {"high": "48064.7", "low": "46529.1", "high_status": "wick_sweep", "low_status": "untested"},
+    )
+    assert state.asia_q1 is not None
+    assert merged.asia_q1 is not None
+    assert merged.asia_q1.high_status == "wick_sweep(QT-Bridge)"
+    assert merged.asia_q1.low_status == "untested(QT-Bridge)"
+    assert merged.asia_q1.is_forming is False
+
+    # 3. Backward compatibility: payload lama tanpa high_status & low_status
+    legacy_state, legacy_merged = _load_and_merge(
+        "pine_legacy",
+        {"high": "48064.7", "low": "46529.1"},
+    )
+    assert legacy_state.asia_q1 is not None
+    assert legacy_state.asia_q1.high_status is None
+    assert legacy_state.asia_q1.low_status is None
+    assert legacy_merged.asia_q1 is not None
+    assert legacy_merged.asia_q1.high_status == "untested(QT-Bridge)"
+    assert legacy_merged.asia_q1.low_status == "untested(QT-Bridge)"
+
+    # 4. Payload saat Asia Q1 masih forming
+    _, forming_merged = _load_and_merge(
+        "pine_forming",
+        {"high": "48064.7", "low": "46529.1", "high_status": "forming", "low_status": "forming"},
+    )
+    assert forming_merged.asia_q1 is not None
+    assert forming_merged.asia_q1.is_forming is True
+    assert forming_merged.asia_q1.high_status == "forming(QT-Bridge)"
+    assert forming_merged.asia_q1.low_status == "forming(QT-Bridge)"

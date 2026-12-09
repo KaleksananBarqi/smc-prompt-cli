@@ -27,6 +27,15 @@ showTrueOpens     = input.bool(true, "Tampilkan True Opens (00:00, 01:30, 07:30 
 showTrueLabels    = input.bool(true, "Label Teks True Opens & Asia Range", group=grpOverlay)
 showAsiaRange     = input.bool(true, "Proyeksi Asia Q1 High/Low (18:00-00:00 NY)", group=grpOverlay)
 
+grpAsia = "Asia Q1 Sweep & Alert"
+colAsiaForming       = input.color(color.new(#6b7280, 35), "Warna Asia Q1 (Forming 18:00-00:00 NY)", group=grpAsia)
+colAsiaHighUntested  = input.color(#f59e0b, "Warna Asia High (Untested)", group=grpAsia)
+colAsiaLowUntested   = input.color(#06b6d4, "Warna Asia Low (Untested)", group=grpAsia)
+colAsiaSwept         = input.color(color.new(#6b7280, 55), "Warna Garis Asia (Swept)", group=grpAsia)
+enableAsiaSweepAlert = input.bool(true, "Aktifkan Alert Sweep Asia Q1 (alert() dinamis)", group=grpAsia)
+asiaAlertTiming      = input.string("On Bar Close", "Mode Pemicu Alert Sweep", options=["On Bar Close", "Realtime Intrabar"], group=grpAsia)
+asiaAlertKzOnly      = input.bool(false, "Hanya Alert di Killzone (London 02-05 / NY 07-10 NY)", group=grpAsia)
+
 grpColor = "Palet Warna Kuartal (Q1 - Q4)"
 colQ1   = input.color(color.new(#9ca3af, 55), "Q1 (Akumulasi / Abu-abu)", group=grpColor)
 colQ2   = input.color(color.new(#fca5a5, 50), "Q2 (Manipulasi / Merah Muda)", group=grpColor)
@@ -371,30 +380,99 @@ if showTrueOpens
             label.set_x(tnoLbl, bar_index + 1)
 
 // Pelacakan & Proyeksi Asia Q1 High/Low (18:00-00:00 NY -> diproyeksikan selama 00:00-18:00 NY)
-var float asiaHigh   = na
-var float asiaLow    = na
-var line  asiaHiLine = na
-var line  asiaLoLine = na
-var label asiaHiLbl  = na
-var label asiaLoLbl  = na
+// Status per sisi (independen): "forming" -> "untested" -> "wick_sweep" | "body_break"
+var float  asiaHigh          = na
+var float  asiaLow           = na
+var line   asiaHiLine        = na
+var line   asiaLoLine        = na
+var label  asiaHiLbl         = na
+var label  asiaLoLbl         = na
+var bool   asiaHighSwept     = false
+var bool   asiaLowSwept      = false
+var string asiaHighStatus    = "forming"
+var string asiaLowStatus     = "forming"
+var bool   asiaHighAlertSent = false
+var bool   asiaLowAlertSent  = false
 
-inAsiaQ1  = qDay == 1
-startAsia = inAsiaQ1 and (bar_index == 0 or not inAsiaQ1[1] or isNewQtDay)
+asiaSweepSessionTag(int mins) =>
+    if mins >= 120 and mins < 300
+        "London KZ"
+    else if mins >= 420 and mins < 600
+        "NY Open KZ"
+    else if mins >= 600 and mins < 720
+        "London Close KZ"
+    else if (mins >= 0 and mins < 120) or (mins >= 300 and mins < 420)
+        "Dead Zone"
+    else
+        "NY PM"
+
+styleAsiaUntested(line ln, label lb, color col, string txt) =>
+    if showAsiaRange and not na(ln)
+        line.set_color(ln, col)
+        line.set_style(ln, line.style_solid)
+        line.set_width(ln, 2)
+    if showAsiaRange and showTrueLabels and not na(lb)
+        label.set_text(lb, txt)
+        label.set_color(lb, color.new(col, 82))
+        label.set_textcolor(lb, col)
+
+styleAsiaSwept(line ln, label lb, int xBar, float yPrice, color col, string txt, string lbStyle) =>
+    if showAsiaRange and not na(ln)
+        line.set_x2(ln, xBar)
+        line.set_color(ln, col)
+        line.set_style(ln, line.style_dashed)
+        line.set_width(ln, 1)
+    if showAsiaRange and showTrueLabels and not na(lb)
+        label.set_xy(lb, xBar, yPrice)
+        label.set_style(lb, lbStyle)
+        label.set_text(lb, txt)
+        label.set_color(lb, color.new(col, 80))
+        label.set_textcolor(lb, color.new(col, 10))
+
+inAsiaQ1   = qDay == 1
+startAsia  = inAsiaQ1 and (bar_index == 0 or not inAsiaQ1[1] or isNewQtDay)
+sessTagNow = asiaSweepSessionTag(nyMinOfDay)
+inActiveKz = sessTagNow == "London KZ" or sessTagNow == "NY Open KZ"
+
+// Reset penuh pada pergantian hari QT agar level hari sebelumnya tidak terbawa jika pasar melompati jendela Asia Q1
+if bar_index > 0 and isNewQtDay
+    asiaHigh          := na
+    asiaLow           := na
+    asiaHiLine        := na
+    asiaLoLine        := na
+    asiaHiLbl         := na
+    asiaLoLbl         := na
+    asiaHighSwept     := false
+    asiaLowSwept      := false
+    asiaHighStatus    := "forming"
+    asiaLowStatus     := "forming"
+    asiaHighAlertSent := false
+    asiaLowAlertSent  := false
 
 if startAsia
-    asiaHigh := high
-    asiaLow  := low
+    asiaHigh          := high
+    asiaLow           := low
+    asiaHighSwept     := false
+    asiaLowSwept      := false
+    asiaHighStatus    := "forming"
+    asiaLowStatus     := "forming"
+    asiaHighAlertSent := false
+    asiaLowAlertSent  := false
 else if inAsiaQ1 and not na(asiaHigh)
     asiaHigh := math.max(asiaHigh, high)
     asiaLow  := math.min(asiaLow, low)
 
+// Gambar / perbarui garis & label selama fase Forming (18:00-00:00 NY)
 if showAsiaRange
     if startAsia
-        asiaHiLine := line.new(bar_index, asiaHigh, bar_index + 1, asiaHigh, color=color.new(#6b7280, 35), style=line.style_dashed, width=1, force_overlay=true)
-        asiaLoLine := line.new(bar_index, asiaLow, bar_index + 1, asiaLow, color=color.new(#6b7280, 35), style=line.style_dashed, width=1, force_overlay=true)
+        asiaHiLine := line.new(bar_index, asiaHigh, bar_index + 1, asiaHigh, color=colAsiaForming, style=line.style_dotted, width=1, force_overlay=true)
+        asiaLoLine := line.new(bar_index, asiaLow, bar_index + 1, asiaLow, color=colAsiaForming, style=line.style_dotted, width=1, force_overlay=true)
         if showTrueLabels
-            asiaHiLbl := label.new(bar_index + 1, asiaHigh, "Asia H", style=label.style_label_left, color=color.new(#6b7280, 88), textcolor=#4b5563, size=size.small, force_overlay=true)
-            asiaLoLbl := label.new(bar_index + 1, asiaLow, "Asia L", style=label.style_label_left, color=color.new(#6b7280, 88), textcolor=#4b5563, size=size.small, force_overlay=true)
+            asiaHiLbl := label.new(bar_index + 1, asiaHigh, "Asia H (Forming)", style=label.style_label_left, color=color.new(colAsiaForming, 85), textcolor=color.new(colAsiaForming, 10), size=size.small, force_overlay=true)
+            asiaLoLbl := label.new(bar_index + 1, asiaLow, "Asia L (Forming)", style=label.style_label_left, color=color.new(colAsiaForming, 85), textcolor=color.new(colAsiaForming, 10), size=size.small, force_overlay=true)
+        else
+            asiaHiLbl := na
+            asiaLoLbl := na
     else if inAsiaQ1 and not na(asiaHigh)
         if not na(asiaHiLine)
             line.set_y1(asiaHiLine, asiaHigh)
@@ -408,13 +486,77 @@ if showAsiaRange
             label.set_xy(asiaHiLbl, bar_index + 1, asiaHigh)
         if not na(asiaLoLbl)
             label.set_xy(asiaLoLbl, bar_index + 1, asiaLow)
-    else if not inAsiaQ1 and not na(asiaHiLine)
-        line.set_x2(asiaHiLine, bar_index)
-        line.set_x2(asiaLoLine, bar_index)
+
+// Evaluasi pasca-Asia Q1 (>= 00:00 NY): transisi Forming -> Untested -> Swept
+bool highSweepNow = false
+bool lowSweepNow  = false
+
+if not inAsiaQ1 and not na(asiaHigh) and not na(asiaLow)
+    // Transisi awal dari Forming ke Untested begitu sesi Asia Q1 selesai
+    if asiaHighStatus == "forming"
+        asiaHighStatus := "untested"
+        styleAsiaUntested(asiaHiLine, asiaHiLbl, colAsiaHighUntested, "Asia H • UNTESTED")
+
+    if asiaLowStatus == "forming"
+        asiaLowStatus := "untested"
+        styleAsiaUntested(asiaLoLine, asiaLoLbl, colAsiaLowUntested, "Asia L • UNTESTED")
+
+    canFinalizeSweep = asiaAlertTiming == "Realtime Intrabar" or barstate.isconfirmed
+
+    // Deteksi sweep Asia High (independen dari Asia Low)
+    if not asiaHighSwept and high > asiaHigh and canFinalizeSweep
+        isWickH        = close <= asiaHigh
+        asiaHighSwept  := true
+        asiaHighStatus := isWickH ? "wick_sweep" : "body_break"
+        highSweepNow   := true
+        sweepKindH      = isWickH ? "Wick" : "Break"
+        styleAsiaSwept(asiaHiLine, asiaHiLbl, bar_index, asiaHigh, colAsiaSwept, "Asia H ✓ SWEPT (" + sweepKindH + " · " + sessTagNow + ")", label.style_label_down)
+    else if not asiaHighSwept and showAsiaRange
+        if not na(asiaHiLine)
+            line.set_x2(asiaHiLine, bar_index)
         if not na(asiaHiLbl)
             label.set_x(asiaHiLbl, bar_index + 1)
+
+    // Deteksi sweep Asia Low (independen dari Asia High)
+    if not asiaLowSwept and low < asiaLow and canFinalizeSweep
+        isWickL       = close >= asiaLow
+        asiaLowSwept  := true
+        asiaLowStatus := isWickL ? "wick_sweep" : "body_break"
+        lowSweepNow   := true
+        sweepKindL     = isWickL ? "Wick" : "Break"
+        styleAsiaSwept(asiaLoLine, asiaLoLbl, bar_index, asiaLow, colAsiaSwept, "Asia L ✓ SWEPT (" + sweepKindL + " · " + sessTagNow + ")", label.style_label_up)
+    else if not asiaLowSwept and showAsiaRange
+        if not na(asiaLoLine)
+            line.set_x2(asiaLoLine, bar_index)
         if not na(asiaLoLbl)
             label.set_x(asiaLoLbl, bar_index + 1)
+
+// Pemicu Alert Sweep Asia Q1 (alertcondition untuk dropdown TradingView + 1 panggilan alert() gabungan agar sweep ganda di 1 bar tidak terbuang)
+kzFilterPass      = not asiaAlertKzOnly or inActiveKz
+trigAsiaHighSweep = highSweepNow and kzFilterPass
+trigAsiaLowSweep  = lowSweepNow and kzFilterPass
+trigAsiaAnySweep  = trigAsiaHighSweep or trigAsiaLowSweep
+
+alertcondition(trigAsiaHighSweep, title="Asia Q1 High Swept", message="Asia Q1 High Swept on {{ticker}} ({{interval}})")
+alertcondition(trigAsiaLowSweep,  title="Asia Q1 Low Swept",  message="Asia Q1 Low Swept on {{ticker}} ({{interval}})")
+alertcondition(trigAsiaAnySweep,  title="Asia Q1 High or Low Swept", message="Asia Q1 Liquidity Swept on {{ticker}} ({{interval}})")
+
+if enableAsiaSweepAlert
+    string combinedAlertMsg = ""
+    if trigAsiaHighSweep and not asiaHighAlertSent
+        asiaHighAlertSent := true
+        kindLabelH = asiaHighStatus == "wick_sweep" ? "Wick Sweep" : "Body Break"
+        combinedAlertMsg := "[QT Asia Sweep] " + syminfo.ticker + " (" + timeframe.period + ") | Asia Q1 HIGH Swept @ " + str.tostring(asiaHigh, "#.##########") + " | Tipe: " + kindLabelH + " | Sesi: " + sessTagNow
+    if trigAsiaLowSweep and not asiaLowAlertSent
+        asiaLowAlertSent := true
+        kindLabelL = asiaLowStatus == "wick_sweep" ? "Wick Sweep" : "Body Break"
+        msgL = "[QT Asia Sweep] " + syminfo.ticker + " (" + timeframe.period + ") | Asia Q1 LOW Swept @ " + str.tostring(asiaLow, "#.##########") + " | Tipe: " + kindLabelL + " | Sesi: " + sessTagNow
+        combinedAlertMsg := combinedAlertMsg == "" ? msgL : combinedAlertMsg + " || " + msgL
+    if combinedAlertMsg != ""
+        if asiaAlertTiming == "On Bar Close"
+            alert(combinedAlertMsg, alert.freq_once_per_bar_close)
+        else
+            alert(combinedAlertMsg, alert.freq_once_per_bar)
 
 // =============================================================================
 // 6. Pelacakan State Bridge Tambahan & Ekspor JSON (smc_qt_state.v1)
@@ -463,6 +605,9 @@ pad2(int n) =>
 fmtJsonStrNum(float val) =>
     na(val) ? "null" : "\"" + str.tostring(val, "#.##########") + "\""
 
+fmtJsonStrOpt(string val, bool isValid) =>
+    isValid ? "\"" + val + "\"" : "null"
+
 fmtCycleQ(int qVal, bool allowFri) =>
     qVal > 0 ? "\"Q" + str.tostring(qVal) + "\"" : (allowFri and monIdx == 4 ? "\"Jumat (Non-Q)\"" : "\"Akhir Pekan\"")
 
@@ -470,7 +615,8 @@ buildQtStateJson() =>
     utcTs = str.tostring(year(time, "UTC")) + "-" + pad2(month(time, "UTC")) + "-" + pad2(dayofmonth(time, "UTC")) + "T" + pad2(hour(time, "UTC")) + ":" + pad2(minute(time, "UTC")) + ":" + pad2(second(time, "UTC")) + "Z"
     weekStr = fmtCycleQ(qWeek, true)
     opensJson = "{\"TWO\":" + fmtJsonStrNum(twoPrice) + ",\"TDO\":" + fmtJsonStrNum(tdoPrice) + ",\"TLO\":" + fmtJsonStrNum(tloPrice) + ",\"TNYO\":" + fmtJsonStrNum(tnoPrice) + ",\"TAO\":" + fmtJsonStrNum(taoPrice) + ",\"NY0830\":" + fmtJsonStrNum(ny830Price) + ",\"NY0930\":" + fmtJsonStrNum(ny930Price) + ",\"TPMO\":" + fmtJsonStrNum(tpmoPrice) + ",\"TMO\":" + fmtJsonStrNum(tmoPrice) + ",\"TYO\":" + fmtJsonStrNum(tyoPrice) + "}"
-    asiaJson = "{\"high\":" + fmtJsonStrNum(asiaHigh) + ",\"low\":" + fmtJsonStrNum(asiaLow) + "}"
+    hasAsiaRange = not na(asiaHigh) and not na(asiaLow)
+    asiaJson = "{\"high\":" + fmtJsonStrNum(asiaHigh) + ",\"low\":" + fmtJsonStrNum(asiaLow) + ",\"high_status\":" + fmtJsonStrOpt(asiaHighStatus, hasAsiaRange) + ",\"low_status\":" + fmtJsonStrOpt(asiaLowStatus, hasAsiaRange) + "}"
     sessJson = "{\"london_q2\":{\"high\":" + fmtJsonStrNum(lonHigh) + ",\"low\":" + fmtJsonStrNum(lonLow) + "},\"ny_am_q3\":{\"high\":" + fmtJsonStrNum(nyAmHigh) + ",\"low\":" + fmtJsonStrNum(nyAmLow) + "}}"
     cyclesJson = "{\"yearly\":\"Q" + str.tostring(qYear) + "\",\"quarterly\":\"Q" + str.tostring(qQuart) + "\",\"monthly\":\"Q" + str.tostring(qMonth) + "\",\"weekly\":" + weekStr + ",\"daily\":\"Q" + str.tostring(qDay) + "\",\"cycle_90m\":\"Q" + str.tostring(q90m) + "\",\"micro\":\"Q" + str.tostring(qMicro) + "\"}"
     "{\"schema_version\":\"smc_qt_state.v1\",\"source\":\"QuarterlyTheory.pine\",\"symbol\":\"" + syminfo.ticker + "\",\"timeframe\":\"" + timeframe.period + "\",\"generated_at_utc\":\"" + utcTs + "\",\"ny_tz_mode\":\"" + tzMode + "\",\"cycles\":" + cyclesJson + ",\"in_macro\":" + (inMacro ? "true" : "false") + ",\"true_opens\":" + opensJson + ",\"asia_q1_range\":" + asiaJson + ",\"session_ranges\":" + sessJson + "}"
