@@ -25,15 +25,16 @@ END:STANDARD
 END:VTIMEZONE
 BEGIN:VEVENT
 UID:smc-qt-intraday-london@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261207T000100
 DTEND;TZID=America/New_York:20261207T013100
 RRULE:FREQ=DAILY
 SUMMARY:[SMC QT] Intraday — Pre-London PENDING (TDO)
 DESCRIPTION:Preset: intraday (1d/1h/15m) [Default]\nJam NY: 00:01-01:31 NY 
  | WIB Winter: 12:01-13:31 | WIB Summer: 11:01-12:31\nFokus: Peta skenario 
- PENDING di awal London (Q2) pasca True Day Open (00:00 NY).\nPerintah: smc
- -prompt --preset intraday
+ PENDING di awal London (Q2) pasca True Day Open (00:00 NY). Waspada double
+  sweep sebelum London Killzone (14:00 WIB Winter).\nPerintah: smc-prompt -
+ -preset intraday
 STATUS:CONFIRMED
 TRANSP:TRANSPARENT
 BEGIN:VALARM
@@ -44,61 +45,70 @@ END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:smc-qt-sniper-tlo@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261207T013100
 DTEND;TZID=America/New_York:20261207T014600
 RRULE:FREQ=DAILY
-SUMMARY:[SMC QT] Sniper — Pasca True London Open (TLO)
-DESCRIPTION:Preset: sniper (4h/1h/5m)\nJam NY: 01:31 NY | WIB Winter: 13:31
-  | WIB Summer: 12:31\nFokus: Cek setup pasca True London Open (01:30 NY) d
- engan SL ketat 5m.\nPerintah: smc-prompt --preset sniper
+SUMMARY:[SMC QT] Sniper — Briefing TLO (Peta PENDING\, Tunggu Sweep)
+DESCRIPTION:Preset: sniper (4h/1h/5m) [Mode: BRIEFING PENDING]\nJam NY: 01:
+ 31 NY | WIB Winter: 13:31 | WIB Summer: 12:31\nFokus: Cek status Asia Q1 H
+ igh/Low & garis TLO (01:30 NY). BUKAN wajib entry langsung! Jika Asia H/L 
+ masih intact\, tahan PENDING & tunggu sweep di London Killzone (14:00 WIB)
+  + MSS/IFVG 5m\, atau run ulang jam 15:01 WIB.\nPerintah: smc-prompt --pre
+ set sniper
 STATUS:CONFIRMED
 TRANSP:TRANSPARENT
 BEGIN:VALARM
 ACTION:DISPLAY
-DESCRIPTION:Reminder [SMC QT] Sniper — Pasca True London Open (TLO)
+DESCRIPTION:Reminder [SMC QT] Sniper — Briefing TLO (Peta PENDING\, Tungg
+ u Sweep)
 TRIGGER:-PT5M
 END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:smc-qt-balanced-1@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261207T020100
 DTEND;TZID=America/New_York:20261207T021600
 RRULE:FREQ=DAILY
-SUMMARY:[SMC QT] Balanced — Daily Sync 15m (#1 London)
+SUMMARY:[SMC QT] Balanced — Daily Sync 15m (#1 London Killzone)
 DESCRIPTION:Preset: balanced (4h/1h/15m)\nJam NY: 02:01 NY | WIB Winter: 14
- :01 | WIB Summer: 13:01\nFokus: Sinkronisasi Daily Sync 15m sesi London.\n
- Perintah: smc-prompt --preset balanced
+ :01 | WIB Summer: 13:01\nFokus: Pembukaan London Killzone & sinkronisasi D
+ aily Sync 15m. Pantau sweep Asia Q1 High/Low.\nPerintah: smc-prompt --pres
+ et balanced
 STATUS:CONFIRMED
 TRANSP:TRANSPARENT
 BEGIN:VALARM
 ACTION:DISPLAY
-DESCRIPTION:Reminder [SMC QT] Balanced — Daily Sync 15m (#1 London)
+DESCRIPTION:Reminder [SMC QT] Balanced — Daily Sync 15m (#1 London Killzo
+ ne)
 TRIGGER:-PT5M
 END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:smc-qt-scalp-london-q3@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261207T030100
 DTEND;TZID=America/New_York:20261207T031600
 RRULE:FREQ=DAILY
-SUMMARY:[SMC QT] Scalp — London Q3 (Sweep & 5m MSS)
-DESCRIPTION:Preset: scalp (1h/15m/5m)\nJam NY: 03:01-03:16 NY | WIB Winter:
-  15:01-15:16 | WIB Summer: 14:01-14:16\nFokus: Tangkap sweep 90m Q1/Q2 & k
- onfirmasi 5m di London Q3.\nPerintah: smc-prompt --preset scalp
+SUMMARY:[SMC QT] Sniper & Scalp — London Q3 (Eksekusi Pasca-Sweep)
+DESCRIPTION:Preset: sniper (4h/1h/5m) & scalp (1h/15m/5m)\nJam NY: 03:01-03
+ :16 NY | WIB Winter: 15:01-15:16 | WIB Summer: 14:01-14:16\nFokus: Jam eks
+ ekusi London paling bersih setelah Judas Swing 90m Q2 (01:30-03:00 NY) men
+ yapu Asia High/Low & mencetak MSS/IFVG/CISD 5m.\nPerintah: smc-prompt --pr
+ eset sniper / --preset scalp
 STATUS:CONFIRMED
 TRANSP:TRANSPARENT
 BEGIN:VALARM
 ACTION:DISPLAY
-DESCRIPTION:Reminder [SMC QT] Scalp — London Q3 (Sweep & 5m MSS)
+DESCRIPTION:Reminder [SMC QT] Sniper & Scalp — London Q3 (Eksekusi Pasca-
+ Sweep)
 TRIGGER:-PT5M
 END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:smc-qt-intraday-ny-exec@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261207T060100
 DTEND;TZID=America/New_York:20261207T073100
 RRULE:FREQ=DAILY
@@ -118,14 +128,16 @@ END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:smc-qt-sniper-scalp-tnyo@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261207T073100
 DTEND;TZID=America/New_York:20261207T074600
 RRULE:FREQ=DAILY
 SUMMARY:[SMC QT] Sniper & Scalp — Pasca True NY Open (TNYO)
 DESCRIPTION:Preset: sniper (4h/1h/5m) & scalp (1h/15m/5m)\nJam NY: 07:31 NY
-  | WIB Winter: 19:31 | WIB Summer: 18:31\nFokus: Cek struktur pasca True N
- Y Open (07:30 NY).\nPerintah: smc-prompt --preset sniper / --preset scalp
+  | WIB Winter: 19:31 | WIB Summer: 18:31\nFokus: Cek struktur vs London Hi
+ gh/Low pasca True NY Open (07:30 NY). Catatan: Jika ada red-folder news 08
+ :30 NY (20:30 WIB Winter)\, tahan entry sebelum rilis news.\nPerintah: smc
+ -prompt --preset sniper / --preset scalp
 STATUS:CONFIRMED
 TRANSP:TRANSPARENT
 BEGIN:VALARM
@@ -136,7 +148,7 @@ END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:smc-qt-balanced-3@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261207T080100
 DTEND;TZID=America/New_York:20261207T081600
 RRULE:FREQ=DAILY
@@ -154,7 +166,7 @@ END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:smc-qt-scalp-post-news@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261207T083500
 DTEND;TZID=America/New_York:20261207T085000
 RRULE:FREQ=DAILY
@@ -173,27 +185,51 @@ END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:smc-qt-ny-best-90m@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261207T090100
-DTEND;TZID=America/New_York:20261207T093500
+DTEND;TZID=America/New_York:20261207T091600
 RRULE:FREQ=DAILY
-SUMMARY:[SMC QT] Sniper & Scalp — NY Best 90m & Equity Open (09:30 NY)
-DESCRIPTION:Preset: sniper (4h/1h/5m) & scalp (1h/15m/5m)\nJam NY: 09:01-09
- :35 NY (Best 90m Cycle 09:00-10:30 NY) | WIB Winter: 21:01-21:35 | WIB Sum
- mer: 20:01-20:35\nFokus: Gerbang utama NY AM & NY Equity Open (09:30 NY / 
- 21:30 WIB Winter).\nPerintah: smc-prompt --preset sniper / --preset scalp
+SUMMARY:[SMC QT] Sniper & Scalp — Briefing NY 90m (Waspada Wick 09:30 NY)
+DESCRIPTION:Preset: sniper (4h/1h/5m) & scalp (1h/15m/5m) [Mode: MAPPING / 
+ WASPADA WICK]\nJam NY: 09:01 NY (Awal Best 90m Cycle 09:00-10:30 NY) | WIB
+  Winter: 21:01 | WIB Summer: 20:01\nFokus: Peta persiapan sebelum NY Equit
+ y Open (09:30 NY / 21:30 WIB Winter). Jangan pasang entry/SL mepet sebelum
+  opening wick 09:30 NY selesai terbentuk.\nPerintah: smc-prompt --preset s
+ niper / --preset scalp
 STATUS:CONFIRMED
 TRANSP:TRANSPARENT
 BEGIN:VALARM
 ACTION:DISPLAY
-DESCRIPTION:Reminder [SMC QT] Sniper & Scalp — NY Best 90m & Equity Open 
- (09:30 NY)
+DESCRIPTION:Reminder [SMC QT] Sniper & Scalp — Briefing NY 90m (Waspada W
+ ick 09:30 NY)
+TRIGGER:-PT5M
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:smc-qt-sniper-post-equity@smc-prompt-cli
+DTSTAMP:20261210T081300Z
+DTSTART;TZID=America/New_York:20261207T093600
+DTEND;TZID=America/New_York:20261207T095100
+RRULE:FREQ=DAILY
+SUMMARY:[SMC QT] Sniper & Scalp — Eksekusi Pasca-Wick 09:30 NY
+DESCRIPTION:Preset: sniper (4h/1h/5m) & scalp (1h/15m/5m) [Mode: EKSEKUSI N
+ Y]\nJam NY: 09:36 NY (1m pasca close candle 5m pertama Equity Open) | WIB 
+ Winter: 21:36 | WIB Summer: 20:36\nFokus: Jam eksekusi NY paling bersih se
+ telah opening wick / stop hunt 09:30 NY tercetak\, masuk menuju Macro Wind
+ ow 1 (09:45-10:15 NY).\nPerintah: smc-prompt --preset sniper / --preset sc
+ alp
+STATUS:CONFIRMED
+TRANSP:TRANSPARENT
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Reminder [SMC QT] Sniper & Scalp — Eksekusi Pasca-Wick 09:30 
+ NY
 TRIGGER:-PT5M
 END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:smc-qt-macro-1@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261207T094500
 DTEND;TZID=America/New_York:20261207T101500
 RRULE:FREQ=DAILY
@@ -211,7 +247,7 @@ END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:smc-qt-macro-2@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261207T104500
 DTEND;TZID=America/New_York:20261207T111500
 RRULE:FREQ=DAILY
@@ -229,7 +265,7 @@ END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:smc-qt-swing-tue@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261208T000100
 DTEND;TZID=America/New_York:20261208T003100
 RRULE:FREQ=WEEKLY;BYDAY=TU
@@ -247,7 +283,7 @@ END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:smc-qt-swing-wed@smc-prompt-cli
-DTSTAMP:20261207T135613Z
+DTSTAMP:20261210T081300Z
 DTSTART;TZID=America/New_York:20261209T000100
 DTEND;TZID=America/New_York:20261209T003100
 RRULE:FREQ=WEEKLY;BYDAY=WE
