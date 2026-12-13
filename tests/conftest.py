@@ -33,11 +33,11 @@ LTF_CSV = FIXTURE_DIR / "ltf_hourly.csv"
 #:       mtf_file=str(MTF_CSV), ltf_file=str(LTF_CSV)).prompt; \
 #:       print(hashlib.sha256(t.encode('utf-8')).hexdigest(), len(t.encode('utf-8')))"
 #:
-#: Diregenerasi dari 3-fixture offline render (HTF + MTF + LTF) pasca penambahan
-#: blok konteks Quarterly Theory (Tier 1 + Tier 2) dan aturan IFVG/Turtle Soup
-#: di prompt_template.j2.
-GOLDEN_SHA256 = "7ec69b9343cbdf310f4d8a62646f7d07971cc4dbea0c37202b8ed6eae63abfe0"
-GOLDEN_BYTES = 29671
+#: Diregenerasi dari 3-fixture offline render (HTF + MTF + LTF) pasca pembaruan
+#: Continuation-First, QT Guard (NY Equity Open Chaos, 90m Q1, Friday Risk),
+#: tag sesi sweep [KZ-*]/[DEAD-ZONE], anti-layering Pullback, dan kalibrasi fee.
+GOLDEN_SHA256 = "4433f5ecb3b4442e487b789690cf9d797f904e0ef27f10aacd9f177353ec973d"
+GOLDEN_BYTES = 32348
 
 BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 

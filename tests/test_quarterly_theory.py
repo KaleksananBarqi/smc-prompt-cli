@@ -12,13 +12,19 @@ from click.testing import CliRunner
 
 from smc_prompt import cli, config as cfg
 from smc_prompt.market_acquisition import MarketSnapshot
+from smc_prompt.models import SwingType
+from smc_prompt.ny_session import is_ny_equity_open_chaos
 from smc_prompt.quarterly_theory import (
+    QuarterlyPriceContext,
+    _format_sweep_status,
     describe_qt_moment,
     evaluate_qt_timing,
+    extract_qt_price_context,
     find_next_preset_slot,
     format_next_preset_slot,
     format_preset_schedule_local,
     format_qt_cli_warning,
+    format_qt_context_block,
     format_qt_schedule_report,
     infer_preset_from_intervals,
     resolve_local_timezone,
@@ -1283,3 +1289,132 @@ def test_cli_stdout_stderr_isolation_and_silence_for_wizard_and_csv(
     captured_csv = capsys.readouterr()
     assert "QT [" not in captured_csv.err
     assert "WARN: [Quarterly Theory" not in captured_csv.err
+
+
+def test_ny_equity_open_chaos_est_and_edt() -> None:
+    """Verifikasi deteksi jendela 09:30–10:00 NY pada musim dingin (EST) dan panas (EDT)."""
+    # EST (Desember, UTC-5): 09:30–09:59 NY = 14:30–14:59 UTC
+    assert is_ny_equity_open_chaos(datetime(2026, 12, 4, 14, 29, tzinfo=timezone.utc)) is False
+    assert is_ny_equity_open_chaos(datetime(2026, 12, 4, 14, 30, tzinfo=timezone.utc)) is True
+    assert is_ny_equity_open_chaos(datetime(2026, 12, 4, 14, 59, tzinfo=timezone.utc)) is True
+    assert is_ny_equity_open_chaos(datetime(2026, 12, 4, 15, 0, tzinfo=timezone.utc)) is False
+
+    # EDT (Juli, UTC-4): 09:30–09:59 NY = 13:30–13:59 UTC
+    assert is_ny_equity_open_chaos(datetime(2026, 7, 8, 13, 29, tzinfo=timezone.utc)) is False
+    assert is_ny_equity_open_chaos(datetime(2026, 7, 8, 13, 30, tzinfo=timezone.utc)) is True
+    assert is_ny_equity_open_chaos(datetime(2026, 7, 8, 13, 59, tzinfo=timezone.utc)) is True
+    assert is_ny_equity_open_chaos(datetime(2026, 7, 8, 14, 0, tzinfo=timezone.utc)) is False
+
+
+def test_format_sweep_status_killzone_vs_dead_zone() -> None:
+    """Verifikasi tag [KZ-*] vs [DEAD-ZONE] pada hasil _format_sweep_status."""
+    from datetime import timedelta
+
+    ref_time = datetime(2026, 12, 8, 4, 0, tzinfo=timezone.utc)  # 23:00 EST (sebelum candle sweep)
+    step = timedelta(hours=1)
+
+    # Sweep di Dead Zone: 06:00 UTC = 01:00 EST (pra-London Killzone)
+    dead_candles = [
+        make_candle(
+            0, "105", "95", open_="100", close="99",
+            base=datetime(2026, 12, 8, 6, 0, tzinfo=timezone.utc), step=step,
+        )
+    ]
+    assert _format_sweep_status(
+        dead_candles, Decimal("102"), ref_time, SwingType.HIGH
+    ) == "wick_sweep(0c)[DEAD-ZONE]"
+
+    # Sweep di London Killzone: 08:00 UTC = 03:00 EST ([KZ-LDN])
+    kz_candles = [
+        make_candle(
+            0, "105", "95", open_="100", close="99",
+            base=datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc), step=step,
+        ),
+        make_candle(
+            1, "101", "96", open_="99", close="98",
+            base=datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc), step=step,
+        ),
+    ]
+    assert _format_sweep_status(
+        kz_candles, Decimal("102"), ref_time, SwingType.HIGH
+    ) == "wick_sweep(1c)[KZ-LDN]"
+
+    # Candle TF 4h & 1d tidak boleh diberi tag [DEAD-ZONE] maupun [KZ-*] (hindari false positive)
+    candles_4h = [
+        make_candle(
+            0, "105", "95", open_="100", close="99",
+            base=datetime(2026, 12, 8, 5, 0, tzinfo=timezone.utc),
+            step=timedelta(hours=4),
+        )
+    ]
+    assert _format_sweep_status(
+        candles_4h, Decimal("102"), ref_time, SwingType.HIGH, interval_min=240
+    ) == "wick_sweep(0c)"
+
+    candles_1d = [
+        make_candle(
+            0, "105", "95", open_="100", close="99",
+            base=datetime(2026, 12, 9, 0, 0, tzinfo=timezone.utc),
+            step=timedelta(days=1),
+        )
+    ]
+    assert _format_sweep_status(
+        candles_1d, Decimal("102"), ref_time, SwingType.HIGH, interval_min=1440
+    ) == "wick_sweep(0c)"
+
+
+def test_format_qt_context_block_guards() -> None:
+    """Verifikasi Guard Waktu QT tampil saat NY Equity Open Chaos, 90m Q1, dan Jumat."""
+    # 1. Jumat 09:45 EST = 2026-12-11 14:45 UTC -> NY Equity Open Chaos + Friday Risk
+    fri_chaos = datetime(2026, 12, 11, 14, 45, tzinfo=timezone.utc)
+    ctx_fri = extract_qt_price_context(
+        fri_chaos,
+        current_price=Decimal("46500"),
+        htf_candles=(),
+        mtf_candles=(),
+        ltf_candles=(),
+        htf_interval="1d",
+        mtf_interval="4h",
+        ltf_interval="15m",
+    )
+    block_fri = format_qt_context_block(ctx_fri)
+    assert "Guard Waktu QT:" in block_fri
+    assert "NY Equity Open Chaos (09:30–10:00 NY)" in block_fri
+    assert "PENDING/NO VALID SETUP" not in block_fri
+    assert "Friday Reversal/Profit-Taking Risk" in block_fri
+
+    # 2. Selasa 00:30 EST = 2026-12-08 05:30 UTC -> Daily Q2, 90m Q1 Pra-True Open
+    tue_90m_q1 = datetime(2026, 12, 8, 5, 30, tzinfo=timezone.utc)
+    ctx_q1 = extract_qt_price_context(
+        tue_90m_q1,
+        current_price=Decimal("46500"),
+        htf_candles=(),
+        mtf_candles=(),
+        ltf_candles=(),
+        htf_interval="1d",
+        mtf_interval="4h",
+        ltf_interval="15m",
+    )
+    block_q1 = format_qt_context_block(ctx_q1)
+    assert "90m Q1 Pra-True Open" in block_q1
+    assert "PENDING Only" not in block_q1
+    assert "NY Equity Open Chaos" not in block_q1
+    assert "Friday Reversal" not in block_q1
+
+
+def test_evaluate_qt_timing_friday_notes_for_intraday_and_balanced() -> None:
+    """Verifikasi catatan Jumat muncul pada extra_notes untuk preset intraday dan balanced saja."""
+    fri_ny = datetime(2026, 12, 11, 13, 0, tzinfo=timezone.utc)  # Jumat 08:00 EST
+    for preset_name in ("intraday", "balanced"):
+        res, _ = evaluate_qt_timing(fri_ny, preset=preset_name, provider="binance")
+        assert any("Friday Reversal/Profit-Taking Risk" in note for note in res.extra_notes)
+
+    for preset_name in ("scalp", "sniper"):
+        res_other, _ = evaluate_qt_timing(fri_ny, preset=preset_name, provider="mt5")
+        assert not any(
+            "Friday Reversal/Profit-Taking Risk" in note for note in res_other.extra_notes
+        )
+
+    tue_ny = datetime(2026, 12, 8, 13, 0, tzinfo=timezone.utc)  # Selasa 08:00 EST
+    res_tue, _ = evaluate_qt_timing(tue_ny, preset="intraday", provider="binance")
+    assert not any("Friday Reversal/Profit-Taking Risk" in note for note in res_tue.extra_notes)

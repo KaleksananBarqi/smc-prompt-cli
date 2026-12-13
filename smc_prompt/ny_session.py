@@ -81,6 +81,13 @@ def qt_killzone_tag(moment: datetime) -> str | None:
     return _killzone_tag_from_ny(to_ny_datetime(moment))
 
 
+def is_ny_equity_open_chaos(moment: datetime) -> bool:
+    """Kembalikan ``True`` bila waktu NY berada pada jendela pembukaan ekuitas 09:30–10:00 NY."""
+
+    ny_dt = to_ny_datetime(moment)
+    return ny_dt.hour == 9 and ny_dt.minute >= 30
+
+
 def format_fvg_session_tags(moment: datetime) -> str:
     """Rakit gabungan tag Killzone dan Silver Bullet untuk FVG intraday (kosong bila di luar sesi aktif)."""
 

@@ -16,7 +16,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import config as cfg
 from .models import Candle, FVGDirection, SwingPoint, SwingType
-from .ny_session import NY_TZ_NAME, qt_silver_bullet_tag
+from .ny_session import (
+    NY_TZ_NAME,
+    is_ny_equity_open_chaos,
+    qt_killzone_tag,
+    qt_silver_bullet_tag,
+)
 from .structure_analyzer import (
     compute_level_status_with_age,
     compute_sd_projections,
@@ -90,6 +95,25 @@ class QuarterlySnapshot:
     quarterly_quarter: QTQuarter = "Q1"
     monthly_quarter: str = "Q1"
     micro_quarter: QTQuarter = "Q1"
+    is_ny_open_chaos: bool = False
+
+    @property
+    def is_friday_qt(self) -> bool:
+        """Kembalikan ``True`` apabila waktu NY berada pada hari Jumat QT atau kalender Jumat."""
+
+        return self.shifted_weekday == 4 or self.ny_time.weekday() == 4
+
+    def active_time_guards(self) -> tuple[str, ...]:
+        """Kembalikan daftar fakta guard jendela waktu QT yang sedang aktif."""
+
+        guards: list[str] = []
+        if self.is_ny_open_chaos:
+            guards.append("NY Equity Open Chaos (09:30–10:00 NY)")
+        if self.daily_quarter in ("Q2", "Q3") and self.cycle_90m_quarter == "Q1":
+            guards.append("90m Q1 Pra-True Open")
+        if self.is_friday_qt:
+            guards.append("Friday Reversal/Profit-Taking Risk")
+        return tuple(guards)
 
 
 def _describe_silver_bullet_window(ny_dt: datetime) -> str | None:
@@ -394,6 +418,7 @@ def describe_qt_moment(
         quarterly_quarter=quarterly_quarter,
         monthly_quarter=monthly_quarter,
         micro_quarter=micro_quarter,
+        is_ny_open_chaos=is_ny_equity_open_chaos(ny_dt),
     )
     return snapshot, tz_warn
 
@@ -678,6 +703,11 @@ def evaluate_qt_timing(
         extra_notes.append(
             "Catatan Kripto (QT Video 2): pergerakan kripto di LTF 5m relatif lebih berisik; "
             "pertimbangkan 'balanced' (15m) atau 'intraday' (1d/1h/15m) jika struktur LTF tidak bersih."
+        )
+    if eff_preset in (cfg.PRESET_INTRADAY, cfg.PRESET_BALANCED) and snap.is_friday_qt:
+        extra_notes.append(
+            "Peringatan Jumat (Friday Reversal/Profit-Taking Risk): waspadai pembalikan/profit-taking "
+            "jelang akhir pekan; perketat konfirmasi struktur dan hindari over-leverage."
         )
 
     assessment: QuarterlyAssessment
@@ -1346,11 +1376,23 @@ def _format_sweep_status(
     level_price: Decimal,
     ref_time: datetime,
     swing_type: SwingType,
+    *,
+    interval_min: int | None = None,
 ) -> str:
     lvl = SwingPoint(index=0, open_time=ref_time, price=level_price, type=swing_type)
     status, age = compute_level_status_with_age(series, lvl, swing_type)
     if status in ("wick_sweep", "reclaim_sweep") and age is not None:
-        return f"{status}({age}c)"
+        eff_iv_min = interval_min
+        if eff_iv_min is None and len(series) >= 2:
+            eff_iv_min = int(
+                (series[1].open_time - series[0].open_time).total_seconds() // 60
+            )
+        session_tag = ""
+        if (eff_iv_min is None or eff_iv_min <= 60) and 0 <= age < len(series):
+            # Tandai sesi Killzone/Dead Zone hanya untuk TF intraday (<=1h) agar TF 4h/1d tidak false-positive
+            kz_tag = qt_killzone_tag(series[-1 - age].open_time)
+            session_tag = f"[{kz_tag}]" if kz_tag else "[DEAD-ZONE]"
+        return f"{status}({age}c){session_tag}"
     return status
 
 
@@ -1395,6 +1437,7 @@ def _extract_ny_session_range(
         return None
 
     chosen_series: Sequence[Candle] | None = None
+    chosen_iv_min: int | None = None
     chosen_window: list[Candle] = []
 
     for iv, candles in eligible:
@@ -1412,10 +1455,12 @@ def _extract_ny_session_range(
         )
         if starts_near_open:
             chosen_series = candles
+            chosen_iv_min = iv_min
             chosen_window = in_window
             break
         if len(in_window) > len(chosen_window):
             chosen_series = candles
+            chosen_iv_min = iv_min
             chosen_window = in_window
 
     if not chosen_window or chosen_series is None:
@@ -1438,10 +1483,10 @@ def _extract_ny_session_range(
     else:
         last_time = chosen_window[-1].open_time
         high_status = _format_sweep_status(
-            chosen_series, sess_high, last_time, SwingType.HIGH
+            chosen_series, sess_high, last_time, SwingType.HIGH, interval_min=chosen_iv_min
         )
         low_status = _format_sweep_status(
-            chosen_series, sess_low, last_time, SwingType.LOW
+            chosen_series, sess_low, last_time, SwingType.LOW, interval_min=chosen_iv_min
         )
 
     return AsiaQ1Range(
@@ -1496,6 +1541,7 @@ def _extract_prev_period_liquidity(
     """Ekstrak High/Low periode sebelumnya (PDH/PDL atau PWH/PWL) beserta status sweep-nya."""
 
     period_candles: list[Candle] = []
+    period_iv_min: int | None = None
     # Pilih seri terhalus yang punya cakupan cukup untuk periode target
     for iv, candles in ordered_series:
         iv_min = interval_minutes(iv)
@@ -1508,6 +1554,7 @@ def _extract_prev_period_liquidity(
         ]
         if iv_min < 1440 and len(in_win) >= min_intraday_bars:
             period_candles = in_win
+            period_iv_min = iv_min
             break
 
     # Fallback ke seri 1d bila data intraday tidak menjangkau periode sebelumnya
@@ -1522,6 +1569,7 @@ def _extract_prev_period_liquidity(
                     ]
                     if prev_1d:
                         period_candles = [prev_1d[-1]]
+                        period_iv_min = 1440
                 else:
                     in_win = [
                         c
@@ -1530,6 +1578,7 @@ def _extract_prev_period_liquidity(
                     ]
                     if len(in_win) >= 2:
                         period_candles = in_win
+                        period_iv_min = 1440
                 break
 
     if not period_candles:
@@ -1541,19 +1590,25 @@ def _extract_prev_period_liquidity(
 
     # Evaluasi status pada seri terhalus yang punya candle setelah period_end_ny
     eval_series: Sequence[Candle] = period_candles
+    eval_iv_min: int | None = period_iv_min
     for _iv, candles in ordered_series:
         if any(_to_ny(c.open_time, ny_tz) >= period_end_ny for c in candles):
             eval_series = candles
+            eval_iv_min = interval_minutes(_iv)
             break
 
     return KeyLiquidityPair(
         code=code,
         high_label=high_label,
         high=hi,
-        high_status=_format_sweep_status(eval_series, hi, ref_time, SwingType.HIGH),
+        high_status=_format_sweep_status(
+            eval_series, hi, ref_time, SwingType.HIGH, interval_min=eval_iv_min
+        ),
         low_label=low_label,
         low=lo,
-        low_status=_format_sweep_status(eval_series, lo, ref_time, SwingType.LOW),
+        low_status=_format_sweep_status(
+            eval_series, lo, ref_time, SwingType.LOW, interval_min=eval_iv_min
+        ),
     )
 
 
@@ -1853,7 +1908,11 @@ def format_qt_context_block(
 
     line_opens = "- **True Opens (NY):** " + " | ".join(_fmt_open_items(ctx.true_opens))
 
-    lines = [line_time, line_opens]
+    lines = [line_time]
+    qt_guards = snap.active_time_guards()
+    if qt_guards:
+        lines.append("- **Guard Waktu QT:** " + " | ".join(qt_guards))
+    lines.append(line_opens)
     if ctx.extended_true_opens:
         lines.append(
             "- **Open Tambahan & Siklus (NY):** "

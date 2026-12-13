@@ -750,15 +750,18 @@ def test_smc_v2_prompt_instructions_restructuring(tmp_path: Path) -> None:
     assert "Blended Entry" in prompt
     assert "0.05%–0.10%" in prompt
     assert "| Jarak Risiko (1R) |" in prompt
-    assert "Pos Size = Risk($) / X.XX%" in prompt
+    assert "Pos Size = Risk($) / (SL% + ~0.10% round-trip fee)" in prompt
+    assert "BEP + buffer fee" in prompt
+    assert "dilarang *layering* keduanya" in prompt
     assert "RRR aktual (TP1)" not in prompt
     assert "RRR aktual (TP2)" not in prompt
 
-    # 7. Bagian 6 wajib memuat Rubrik Skor Konfluensi (0-5) adaptif, Confidence Level, Trade Thesis, dan Invalidasi & Skenario Flip
+    # 7. Bagian 6 wajib memuat Rubrik Skor Konfluensi (0-5) adaptif Continuation-First, Confidence Level, Trade Thesis, dan Invalidasi & Skenario Flip
     assert "## 6. Kesimpulan, Rubrik Confidence & Invalidasi" in prompt
-    assert "**Skor Konfluensi (0–5):**" in prompt
-    assert "*Trend / Breakout / Sweep:*" in prompt
-    assert "*Range Mean-Reversion:*" in prompt
+    assert "**Skor Konfluensi (0–5) — Rubrik Continuation-First:**" in prompt
+    assert "*Mode Continuation / Breakout" in prompt
+    assert "*Mode Sweep / Pullback" in prompt
+    assert "*Mode Range Mean-Reversion:*" in prompt
     assert "Regime pasar (mekanis):" in prompt
     assert "- Range Box:" in prompt
     assert "High (4–5 poin)" in prompt
