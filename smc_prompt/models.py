@@ -316,10 +316,6 @@ class ReferenceFacts:
     nearest_low: str
     window_high: str
     window_low: str
-    ref_high_summary: str = ""
-    ref_low_summary: str = ""
-    dealing_range_summary: str = ""
-    ote_sd_summary: str = ""
     recent_high_fact: RefLevelFact | None = None
     recent_low_fact: RefLevelFact | None = None
     nearest_high_fact: RefLevelFact | None = None

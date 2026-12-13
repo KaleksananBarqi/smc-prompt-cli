@@ -21,6 +21,7 @@ from jinja2 import Environment, StrictUndefined
 
 from . import config as cfg
 from .errors import ConfigError, SmcPromptError
+from .formatting import PriceFormat, fmt_htf_date, fmt_ltf_datetime
 from .models import AuxiliaryContext, Candle
 from .ny_session import fmt_session_killzone
 from .structure_analyzer import compute_atr
@@ -175,7 +176,7 @@ def analyze_setup(
     current_price: Decimal | None = None,
     *,
     atr: Decimal | None = None,
-    price_format: cfg.PriceFormat | None = None,
+    price_format: PriceFormat | None = None,
 ) -> FrontRunAnalysis:
     """Analisis sekuens candle untuk mengevaluasi setup SMC (unfilled, partial, filled)."""
 
@@ -185,7 +186,7 @@ def analyze_setup(
     if current_price is None:
         current_price = candles[-1].close
 
-    fmt = (price_format or cfg.PriceFormat()).fmt
+    fmt = (price_format or PriceFormat()).fmt
     order_status = cfg.normalize_order_status(spec.order_status)
     plan = spec.plan
 
@@ -347,7 +348,7 @@ def render_validation_prompt(
     interval: str | None = None,
     provider_label: str | None = None,
     generated_at: datetime | None = None,
-    price_format: cfg.PriceFormat | None = None,
+    price_format: PriceFormat | None = None,
     structure_block: str | None = None,
     auxiliary_context: AuxiliaryContext | None = None,
     derivatives_context_line: str = "",
@@ -369,14 +370,14 @@ def render_validation_prompt(
     interval_str = interval or spec.interval
     provider = provider_label or spec.provider_label
     moment = generated_at or datetime.now(timezone.utc)
-    fmt = (price_format or cfg.PriceFormat()).fmt
+    fmt = (price_format or PriceFormat()).fmt
     norm_status = cfg.normalize_order_status(spec.order_status)
 
     is_daily = not cfg.is_intraday_interval(interval_str)
     csv_table = render_csv_table(candles, htf=is_daily, price_format=price_format)
 
     def _fmt_ts(dt: datetime) -> str:
-        return cfg.fmt_htf_date(dt) if is_daily else cfg.fmt_ltf_datetime(dt)
+        return fmt_htf_date(dt) if is_daily else fmt_ltf_datetime(dt)
 
     template_str = load_validate_template_text()
     env = Environment(

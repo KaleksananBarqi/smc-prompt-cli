@@ -1,91 +1,58 @@
-"""Click entrypoint and the single orchestration function.
+"""Click entrypoint dan shell terminal tipis untuk orkestrasi ``pipeline``.
 
-``cli.py`` is the only module that writes to stdout/stderr and the only module
-that maps exceptions to process exit codes. It contains no analysis logic.
+``cli.py`` menangani parsing flag Click, pemuatan ``.env``, cetak ke stdout/stderr,
+penulisan output ke file/clipboard, dan pemetaan exception ke exit code.
 """
 
 from __future__ import annotations
 
-import os
 import sys
 import traceback
-from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from decimal import Decimal
-from typing import Any, Callable, Sequence
+from typing import Any, Sequence
 
 import click
 
 from . import __version__, config as cfg
 from .env_loader import load_env_file
 from .errors import (
-    ConfigError,
-    DelistedWarning,
-    NetworkError,
     SmcPromptError,
-    SymbolStatusWarning,
     exit_code_for,
 )
 from .market_acquisition import (
-    MarketSnapshot,
     acquire_market_snapshot,
     extract_tick_size as _extract_tick_size_impl,
-    resolve_mode_intervals,
 )
-from .market_context import fetch_btc_benchmark_context, fetch_derivatives_context
-from .models import AuxiliaryContext, Candle
 from .output import deliver
-from .provider_base import price_sanity_warning
+from .pipeline import (
+    MT5_FILES_DIR_ENV,
+    MT5_SYMBOL_SUFFIX_ENV,
+    MT5_TIMEOUT_ENV,
+    OANDA_ACCOUNT_ENV,
+    OANDA_TOKEN_ENV,
+    TWELVEDATA_KEY_ENV,
+    ExecutionPlan,
+    env_value as _env_value,
+    evaluate_qt_status as _evaluate_cli_qt,
+    execute_plan,
+    prepare_plan,
+    prompt_size_notes as _prompt_size_notes,
+    resolve_credentials as _resolve_credentials,
+    resolve_effective_qt_preset as _resolve_effective_qt_preset,
+    resolve_input_files as _resolve_input_files,
+    resolve_mt5_options as _resolve_mt5_options,
+)
 from .provider_factory import ProviderCredentials, build_provider_fetcher
-from .quarterly_theory import (
-    QuarterlyAssessment,
-    QuarterlyPriceContext,
-    QuarterlySnapshot,
-    describe_qt_moment,
-    evaluate_qt_timing,
-    extract_qt_price_context,
+from .qt_clock import (
     format_alternative_presets_label,
     format_qt_cli_custom_info,
-    format_qt_cli_info,
-    format_qt_cli_warning,
     format_qt_schedule_report,
-    infer_preset_from_intervals,
-)
-from .qt_bridge import (
-    QtBridgeState,
-    load_qt_state_json,
-    resolve_qt_context_and_bridge,
 )
 from .request import AcquisitionMode, RunRequest, RunResult
-from .review_renderer import TradeJournalSpec, render_review_markdown
-from .setup_validator import (
-    SetupSpec,
-    analyze_setup,
-    render_validation_prompt,
-)
-from .structure_analyzer import (
-    analyze,
-    compute_atr,
-    reference_sanity_warnings,
-)
-from .template_renderer import build_payload, render, render_structure_context_block
-from .trade_plan import ExcursionResult, TradePlan, build_trade_plan, compute_excursion
 
 PROG = "smc-prompt"
 
-#: Environment-variable fallbacks for the provider credentials, so a normal
-#: shell profile does not have to repeat the key on every invocation.
-TWELVEDATA_KEY_ENV = "TWELVEDATA_API_KEY"
-OANDA_TOKEN_ENV = "OANDA_API_TOKEN"
-OANDA_ACCOUNT_ENV = "OANDA_ACCOUNT_ID"
-MT5_FILES_DIR_ENV = "MT5_FILES_DIR"
-MT5_SYMBOL_SUFFIX_ENV = "MT5_SYMBOL_SUFFIX"
-MT5_TIMEOUT_ENV = "MT5_TIMEOUT_SECONDS"
-
-#: Credential precedence, strongest first. Documented here because it is split
-#: across two mechanisms: the flag beats the environment inside
-#: :func:`_resolve_credentials`, and the shell environment beats ``.env``
-#: because :func:`load_env_file` never overrides existing variables.
+#: Urutan prioritas kredensial (terkuat lebih dulu) antara flag CLI, env, dan ``.env``.
 CREDENTIAL_PRECEDENCE = "CLI flag > environment variable > .env file"
 
 
@@ -117,41 +84,6 @@ def _info(message: str) -> None:
     click.echo(f"[{PROG}] {message}", err=True)
 
 
-def _resolve_effective_qt_preset(
-    preset: str | None,
-    config: cfg.Config,
-) -> str | None:
-    """Tentukan preset QT aktif dari flag ``--preset`` atau cocokkan trio interval."""
-    if preset:
-        return preset.strip().lower()
-    return infer_preset_from_intervals(
-        config.htf_interval,
-        config.mtf_interval,
-        config.ltf_interval,
-    )
-
-
-def _evaluate_cli_qt(
-    moment_utc: datetime,
-    *,
-    preset: str | None,
-    config: cfg.Config,
-    local_tz: str | None,
-) -> tuple[QuarterlyAssessment | None, QuarterlySnapshot, str | None]:
-    """Evaluasi konteks QT untuk ``run()`` dan ``--dry-run`` tanpa duplikasi."""
-    eff_qt_preset = _resolve_effective_qt_preset(preset, config)
-    if eff_qt_preset is None:
-        qt_snap, tz_warn = describe_qt_moment(moment_utc, local_tz=local_tz)
-        return None, qt_snap, tz_warn
-    qt_a, tz_warn = evaluate_qt_timing(
-        moment_utc,
-        preset=eff_qt_preset,
-        provider=config.provider,
-        local_tz=local_tz,
-    )
-    return qt_a, qt_a.snapshot, tz_warn
-
-
 def _status(message: str) -> None:
     """Tampilkan pesan progres interaktif ke stderr tanpa mengotori stdout."""
     click.secho(message, fg="cyan", err=True)
@@ -161,125 +93,31 @@ def _error(message: str) -> None:
     click.echo(f"[{PROG}] ERROR: {message}", err=True)
 
 
-def _env_value(name: str) -> str | None:
-    """Return a non-empty environment value, or ``None``."""
-
-    value = os.environ.get(name)
-    return value.strip() if value and value.strip() else None
-
-
 def _load_dotenv_or_warn(env_file: str | None, *, no_dotenv: bool) -> None:
-    """Populate ``os.environ`` from ``.env``, warning instead of failing.
-
-    Called from :func:`main` only — never from :func:`run`. The test suite
-    drives ``run()`` directly, so keeping the loader at the CLI boundary leaves
-    the suite hermetic and stops a developer's real ``.env`` from leaking into
-    it. A ``.env`` that exists while ``python-dotenv`` is missing produces a
-    WARN and the run continues (exit code stays ``0``).
-    """
+    """Isi ``os.environ`` dari ``.env`` di batas CLI dengan peringatan non-fatal."""
 
     result = load_env_file(env_file, enabled=not no_dotenv)
     if result.is_warning:
         _warn(result.warning_message())
 
 
-def _resolve_credentials(
-    twelvedata_key: str | None,
-    oanda_token: str | None,
-    oanda_account_id: str | None,
-) -> tuple[str | None, str | None, str | None]:
-    """Apply the environment fallbacks for the provider credentials."""
-
-    return (
-        twelvedata_key or _env_value(TWELVEDATA_KEY_ENV),
-        oanda_token or _env_value(OANDA_TOKEN_ENV),
-        oanda_account_id or _env_value(OANDA_ACCOUNT_ENV),
-    )
-
-
-def _resolve_mt5_options(
-    mt5_files_dir: str | None,
-    mt5_symbol_suffix: str | None,
-    mt5_timeout_seconds: float | None,
-) -> tuple[str | None, str | None, float]:
-    """Resolusi konfigurasi MT5 Lokal dengan prioritas flag CLI > env > default."""
-
-    resolved_dir = mt5_files_dir or _env_value(MT5_FILES_DIR_ENV)
-    resolved_suffix = (
-        mt5_symbol_suffix
-        if mt5_symbol_suffix is not None
-        else _env_value(MT5_SYMBOL_SUFFIX_ENV)
-    )
-
-    if mt5_timeout_seconds is not None:
-        resolved_timeout = float(mt5_timeout_seconds)
-    else:
-        raw_timeout = _env_value(MT5_TIMEOUT_ENV)
-        if raw_timeout is not None:
-            try:
-                resolved_timeout = float(raw_timeout)
-            except ValueError as exc:
-                raise ConfigError(
-                    f"{MT5_TIMEOUT_ENV}='{raw_timeout}' bukan angka detik yang valid."
-                ) from exc
-        else:
-            resolved_timeout = cfg.DEFAULT_MT5_TIMEOUT_SECONDS
-
-    return resolved_dir, resolved_suffix, resolved_timeout
-
-
-def _resolve_input_files(
-    input_csv: str | None,
-    htf_file: str | None,
-    mtf_file: str | None,
-    ltf_file: str | None,
-) -> tuple[str | None, str | None, str | None]:
-    """Resolve the offline CSV trio (or ``(None, None, None)`` for the network).
-
-    Offline mode is enabled *only* by ``--input-csv`` so the default network path
-    is never switched implicitly. ``--htf-file`` / ``--mtf-file`` / ``--ltf-file``
-    refine which CSV feeds each timeframe; any may be omitted to fall back to
-    ``--input-csv``.
-    """
-
-    if input_csv:
-        return (
-            htf_file or input_csv,
-            mtf_file or input_csv,
-            ltf_file or input_csv,
-        )
-    if htf_file or mtf_file or ltf_file:
-        raise ConfigError(
-            "--htf-file / --mtf-file / --ltf-file require --input-csv as well; "
-            "offline mode is enabled explicitly so the default network path is "
-            "never changed implicitly."
-        )
-    return None, None, None
-
-
 def _extract_tick_size(entry: dict) -> str | None:
-    """Pull ``PRICE_FILTER.tickSize`` out of an exchangeInfo symbol entry.
-
-    Binance lists several filters per symbol; only ``PRICE_FILTER`` carries the
-    ``tickSize`` that defines the price precision. Returns ``None`` when absent
-    so the caller falls back to the magnitude-bucketed formatting rule.
-    """
+    """Ekstrak ``PRICE_FILTER.tickSize`` dari entri simbol provider."""
 
     return _extract_tick_size_impl(entry)
 
 
-def _print_resolved_settings(
-    config: cfg.Config,
-    request: RunRequest,
-    *,
-    offline_mode: bool,
-    htf_file: str | None,
-    mtf_file: str | None,
-    ltf_file: str | None,
-    inferred_direction: str | None = None,
-    resolved_order_status: str | None = None,
-) -> None:
+def _print_resolved_settings(plan: ExecutionPlan) -> None:
     """Cetak ringkasan konfigurasi teresolusi untuk mode ``--dry-run``."""
+
+    config = plan.config
+    request = plan.request
+    offline_mode = plan.offline_mode
+    htf_file = plan.offline_htf
+    mtf_file = plan.offline_mtf
+    ltf_file = plan.offline_ltf
+    inferred_direction = plan.inferred_direction
+    resolved_order_status = plan.resolved_order_status
 
     source = (
         "offline CSV"
@@ -398,93 +236,6 @@ def _print_resolved_settings(
         click.echo(line, err=True)
 
 
-def _prompt_size_notes(text: str, config: cfg.Config) -> list[str]:
-    """Post-render prompt-size guard (Phase 5, #11).
-
-    Raises :class:`ConfigError` when an explicit ``--max-prompt-bytes`` hard
-    limit is exceeded; otherwise returns a WARN string (with the byte and
-    approximate token count) when the configurable warning threshold is
-    crossed, or an empty list.
-    """
-
-    size = len(text.encode("utf-8"))
-    if config.max_prompt_bytes is not None and size > config.max_prompt_bytes:
-        raise ConfigError(
-            f"Rendered prompt is {size} bytes, exceeding --max-prompt-bytes "
-            f"({config.max_prompt_bytes}). Reduce "
-            f"--htf-candles/--mtf-candles/--ltf-candles or raise the limit."
-        )
-
-    notes: list[str] = []
-    if config.prompt_bytes_warn is not None and size > config.prompt_bytes_warn:
-        approx_tokens = size // cfg.PROMPT_BYTES_PER_TOKEN
-        notes.append(
-            f"Rendered prompt is {size} bytes (~{approx_tokens} tokens), above "
-            f"the {config.prompt_bytes_warn}-byte warning threshold."
-        )
-    return notes
-
-
-def _resolve_bridge_for_mode(
-    qt_ctx: QuarterlyPriceContext | None,
-    *,
-    existing_block: str,
-    loaded_bridge: QtBridgeState | None,
-    load_warnings: Sequence[str],
-    export_qt_json: str | None,
-    symbol: str,
-    timeframe: str,
-    current_price: Decimal,
-    price_format: cfg.PriceFormat,
-    warnings: list[str],
-    htf_atr: Decimal | None = None,
-    always_format: bool = False,
-) -> tuple[QuarterlyPriceContext | None, str]:
-    """Jalankan resolusi QT JSON Bridge secara seragam lintas mode."""
-
-    if not always_format and loaded_bridge is None and not export_qt_json:
-        return qt_ctx, existing_block
-
-    resolved_ctx, resolved_block, bridge_warns, exported_path = resolve_qt_context_and_bridge(
-        qt_ctx,
-        loaded_bridge=loaded_bridge,
-        load_warnings=load_warnings,
-        export_qt_json=export_qt_json,
-        symbol=symbol,
-        timeframe=timeframe,
-        current_price=current_price,
-        price_format=price_format,
-        htf_atr=htf_atr,
-    )
-    if exported_path is not None:
-        click.echo(f"[{PROG}] QT JSON state exported to {exported_path}.", err=True)
-    for msg in bridge_warns:
-        warnings.append(msg)
-        _warn(msg)
-    if not resolved_block and existing_block:
-        resolved_block = existing_block
-    return resolved_ctx, resolved_block
-
-
-def _resolve_single_tf_structure_block(
-    snapshot: MarketSnapshot,
-    *,
-    interval: str,
-    current_price: Decimal,
-    config: cfg.Config,
-) -> str | None:
-    """Render blok struktur single-timeframe jika hasil analisis tersedia."""
-
-    if snapshot.single_tf_analysis is not None:
-        return render_structure_context_block(
-            snapshot.single_tf_analysis,
-            timeframe=interval,
-            current_price=current_price,
-            config=config,
-        )
-    return snapshot.structure_block
-
-
 def _deliver_mode_output(
     text: str,
     *,
@@ -530,573 +281,35 @@ def _deliver_mode_output(
     )
 
 
-def _prepare_execution(
-    request: RunRequest,
-) -> tuple[
-    RunRequest,
-    cfg.Config,
-    bool,
-    str | None,
-    str | None,
-    str | None,
-    str | None,
-    str | None,
-    QtBridgeState | None,
-    list[str],
-]:
-    """Validasi request, selesaikan preset/kredensial/file offline, dan bangun Config."""
-
-    p_htf, p_mtf, p_ltf = (
-        cfg.resolve_preset(request.preset)
-        if request.preset
-        else (cfg.HTF_INTERVAL, cfg.MTF_INTERVAL, cfg.LTF_INTERVAL)
-    )  # type: ignore[misc]
-    eff_htf = p_htf if request.htf_interval is cfg.UNSET else str(request.htf_interval)
-    eff_mtf = p_mtf if request.mtf_interval is cfg.UNSET else str(request.mtf_interval)
-    eff_ltf = p_ltf if request.ltf_interval is cfg.UNSET else str(request.ltf_interval)
-
-    if request.candles_only and request.validate_setup:
-        raise ConfigError("Cannot specify both --candles-only and --validate-setup.")
-
-    resolved_entry1 = request.resolved_entry1
-    resolved_tp1 = request.resolved_tp1
-    inferred_direction: str | None = None
-    resolved_order_status: str | None = None
-
-    if request.validate_setup:
-        if request.unfilled and request.filled:
-            raise ConfigError("Cannot specify both --unfilled and --filled.")
-        if request.partial and (request.unfilled or request.filled):
-            raise ConfigError("Cannot specify both --partial and other status flags.")
-
-        if request.unfilled:
-            resolved_order_status = "unfilled"
-        elif request.filled:
-            resolved_order_status = "filled"
-        elif request.partial:
-            resolved_order_status = "partial"
-        elif request.order_status is not None:
-            resolved_order_status = cfg.normalize_order_status(request.order_status)
-        else:
-            raise ConfigError(
-                "--validate-setup requires specifying order status: use --status [unfilled|partial|filled] "
-                "(or flag --unfilled / --partial / --filled)."
-            )
-
-        if resolved_entry1 is None or resolved_tp1 is None:
-            raise ConfigError("--validate-setup requires both --entry and --tp.")
-
-        plan = build_trade_plan(
-            direction=request.direction,
-            entry1=resolved_entry1,
-            entry2=request.entry2,
-            sl=request.sl,
-            tp1=resolved_tp1,
-            tp2=request.tp2,
-        )
-        inferred_direction = plan.direction
-
-        cfg.validate_interval(request.validate_interval, flag="--validate-interval")
-        cfg.provider_interval(request.provider, request.validate_interval)
-        cfg.validate_validate_candles(request.validate_candles)
-        eff_htf, eff_mtf, eff_ltf = resolve_mode_intervals(
-            eff_htf,
-            eff_mtf,
-            eff_ltf,
-            target_interval=request.validate_interval,
-        )
-    elif request.candles_only:
-        cfg.validate_interval(request.review_interval, flag="--review-interval")
-        cfg.provider_interval(request.provider, request.review_interval)
-        cfg.validate_review_candles(request.review_candles)
-        eff_htf, eff_mtf, eff_ltf = resolve_mode_intervals(
-            eff_htf,
-            eff_mtf,
-            eff_ltf,
-            target_interval=request.review_interval,
-        )
-
-        if resolved_entry1 is not None and resolved_tp1 is not None:
-            plan = build_trade_plan(
-                direction=request.direction,
-                entry1=resolved_entry1,
-                entry2=request.entry2,
-                sl=request.sl,
-                tp1=resolved_tp1,
-                tp2=request.tp2,
-            )
-            inferred_direction = plan.direction
-        elif request.direction is not None:
-            dir_clean = request.direction.lower().strip()
-            if dir_clean not in ("long", "short"):
-                raise ConfigError(
-                    f"Invalid direction '{request.direction}'; must be 'long' or 'short'."
-                )
-            inferred_direction = dir_clean
-
-    creds = request.credentials
-    key, token, account_id = _resolve_credentials(
-        creds.twelvedata_key, creds.oanda_token, creds.oanda_account_id
-    )
-    resolved_mt5_dir, resolved_mt5_suffix, resolved_mt5_timeout = _resolve_mt5_options(
-        creds.mt5_files_dir, creds.mt5_symbol_suffix, creds.mt5_timeout_seconds
-    )
-    resolved_request = replace(
-        request,
-        credentials=ProviderCredentials(
-            twelvedata_key=key,
-            oanda_token=token,
-            oanda_account_id=account_id,
-            oanda_env=creds.oanda_env,
-            mt5_files_dir=resolved_mt5_dir,
-            mt5_symbol_suffix=resolved_mt5_suffix,
-            mt5_timeout_seconds=resolved_mt5_timeout,
-        ),
-    )
-
-    config = cfg.build_config(
-        request.symbol,
-        preset=request.preset,
-        htf_candles=request.htf_candles,
-        mtf_candles=request.mtf_candles,
-        ltf_candles=request.ltf_candles,
-        full_candles=request.full_candles,
-        swing_lookback=request.swing_lookback,
-        distance_reference=request.distance_reference,
-        include_atr=request.include_atr,
-        htf_interval=eff_htf,
-        mtf_interval=eff_mtf,
-        ltf_interval=eff_ltf,
-        output_dir=request.output_dir,
-        max_prompt_bytes=request.max_prompt_bytes,
-        base_urls=request.base_urls,
-        provider=request.provider,
-    )
-
-    offline_htf, offline_mtf, offline_ltf = _resolve_input_files(
-        request.input_csv, request.htf_file, request.mtf_file, request.ltf_file
-    )
-    offline_mode = (
-        offline_htf is not None
-        and offline_mtf is not None
-        and offline_ltf is not None
-    )
-    if request.smt_csv and not offline_mode:
-        raise ConfigError(
-            "--smt-csv requires --input-csv as well; offline SSMT comparison only runs in offline mode."
-        )
-
-    loaded_qt_bridge: QtBridgeState | None = None
-    qt_bridge_load_warnings: list[str] = []
-    if request.qt_json:
-        loaded_qt_bridge, qt_bridge_load_warnings = load_qt_state_json(
-            request.qt_json, expected_symbol=config.symbol
-        )
-
-    return (
-        resolved_request,
-        config,
-        offline_mode,
-        offline_htf,
-        offline_mtf,
-        offline_ltf,
-        inferred_direction,
-        resolved_order_status,
-        loaded_qt_bridge,
-        qt_bridge_load_warnings,
-    )
-
-
-def _render_review_mode(
-    request: RunRequest,
-    snapshot: MarketSnapshot,
-    *,
-    config: cfg.Config,
-    inferred_direction: str | None,
-    loaded_qt_bridge: QtBridgeState | None,
-    qt_bridge_load_warnings: Sequence[str],
-    warnings: list[str],
-) -> str:
-    """Render output mode ``--candles-only`` (post-trade review)."""
-
-    selected_candles = list(snapshot.selected_candles)
-    resolved_entry1 = request.resolved_entry1
-    resolved_tp1 = request.resolved_tp1
-
-    e1_dec = Decimal(str(resolved_entry1)) if resolved_entry1 is not None else None
-    e2_dec = Decimal(str(request.entry2)) if request.entry2 is not None else None
-    tp1_dec = Decimal(str(resolved_tp1)) if resolved_tp1 is not None else None
-    tp2_dec = Decimal(str(request.tp2)) if request.tp2 is not None else None
-    sl_dec = Decimal(str(request.sl)) if request.sl is not None else None
-    exit_dec = Decimal(str(request.exit_price)) if request.exit_price is not None else None
-
-    excursion_res: ExcursionResult | None = None
-    if e1_dec is not None and tp1_dec is not None:
-        try:
-            rev_plan = build_trade_plan(
-                direction=inferred_direction or request.direction,
-                entry1=e1_dec,
-                entry2=e2_dec,
-                sl=sl_dec,
-                tp1=tp1_dec,
-                tp2=tp2_dec,
-            )
-            excursion_res = compute_excursion(
-                rev_plan,
-                selected_candles,
-                order_status="filled",
-            )
-        except Exception:
-            excursion_res = None
-
-    journal = TradeJournalSpec(
-        direction=inferred_direction or request.direction,
-        entry_price=e1_dec,
-        entry2_price=e2_dec,
-        sl_price=sl_dec,
-        tp_price=tp1_dec,
-        tp2_price=tp2_dec,
-        exit_price=exit_dec,
-        outcome=request.outcome,
-        notes=request.notes,
-        excursion=excursion_res,
-    )
-
-    _, review_qt_block = _resolve_bridge_for_mode(
-        snapshot.qt_context,
-        existing_block=snapshot.qt_context_block,
-        loaded_bridge=loaded_qt_bridge,
-        load_warnings=qt_bridge_load_warnings,
-        export_qt_json=request.export_qt_json,
-        symbol=config.symbol,
-        timeframe=request.review_interval,
-        current_price=selected_candles[-1].close,
-        price_format=config.price_format,
-        warnings=warnings,
-    )
-    review_aux = replace(snapshot.auxiliary_context, qt_context_block=review_qt_block)
-    review_structure_block = _resolve_single_tf_structure_block(
-        snapshot,
-        interval=request.review_interval,
-        current_price=selected_candles[-1].close,
-        config=config,
-    )
-    return render_review_markdown(
-        symbol=config.symbol,
-        interval=request.review_interval,
-        candles=selected_candles,
-        provider_label=config.provider_label,
-        generated_at=snapshot.generated_at,
-        price_format=config.price_format,
-        journal=journal,
-        structure_block=review_structure_block,
-        auxiliary_context=review_aux,
-    )
-
-
-def _render_validate_mode(
-    request: RunRequest,
-    snapshot: MarketSnapshot,
-    *,
-    config: cfg.Config,
-    inferred_direction: str | None,
-    resolved_order_status: str | None,
-    loaded_qt_bridge: QtBridgeState | None,
-    qt_bridge_load_warnings: Sequence[str],
-    warnings: list[str],
-) -> str:
-    """Render output mode ``--validate-setup``."""
-
-    selected_candles = list(snapshot.selected_candles)
-    resolved_entry1 = request.resolved_entry1
-    resolved_tp1 = request.resolved_tp1
-    assert inferred_direction is not None
-    assert resolved_order_status is not None
-    assert resolved_entry1 is not None
-    assert resolved_tp1 is not None
-
-    setup_spec = SetupSpec(
-        symbol=config.symbol,
-        direction=inferred_direction,
-        entry_price=Decimal(str(resolved_entry1)),
-        entry2_price=Decimal(str(request.entry2)) if request.entry2 is not None else None,
-        tp_price=Decimal(str(resolved_tp1)),
-        tp2_price=Decimal(str(request.tp2)) if request.tp2 is not None else None,
-        sl_price=Decimal(str(request.sl)) if request.sl is not None else None,
-        order_status=resolved_order_status,
-    )
-    analysis = analyze_setup(setup_spec, selected_candles)
-
-    _, val_qt_block = _resolve_bridge_for_mode(
-        snapshot.qt_context,
-        existing_block=snapshot.qt_context_block,
-        loaded_bridge=loaded_qt_bridge,
-        load_warnings=qt_bridge_load_warnings,
-        export_qt_json=request.export_qt_json,
-        symbol=config.symbol,
-        timeframe=request.validate_interval,
-        current_price=selected_candles[-1].close,
-        price_format=config.price_format,
-        warnings=warnings,
-    )
-    val_aux = replace(snapshot.auxiliary_context, qt_context_block=val_qt_block)
-    val_structure_block = _resolve_single_tf_structure_block(
-        snapshot,
-        interval=request.validate_interval,
-        current_price=selected_candles[-1].close,
-        config=config,
-    )
-    return render_validation_prompt(
-        setup=setup_spec,
-        analysis=analysis,
-        candles=selected_candles,
-        interval=request.validate_interval,
-        provider_label=config.provider_label,
-        generated_at=snapshot.generated_at,
-        price_format=config.price_format,
-        structure_block=val_structure_block,
-        auxiliary_context=val_aux,
-    )
-
-
-def _render_prompt_mode(
-    request: RunRequest,
-    snapshot: MarketSnapshot,
-    *,
-    config: cfg.Config,
-    offline_mode: bool,
-    loaded_qt_bridge: QtBridgeState | None,
-    qt_bridge_load_warnings: Sequence[str],
-    warnings: list[str],
-) -> str:
-    """Jalankan analisis 3-tier dan render prompt SMC/ICT lengkap."""
-
-    htf_raw = list(snapshot.htf_raw)
-    mtf_raw = list(snapshot.mtf_raw)
-    ltf_raw = list(snapshot.ltf_raw)
-    current_price = snapshot.current_price
-    assert current_price is not None
-    generated_at = snapshot.generated_at
-
-    htf_result, htf_table, htf_stats = analyze(
-        htf_raw,
-        timeframe=config.htf_interval,
-        requested=config.htf_candles,
-        current_price=current_price,
-        config=config,
-    )
-    mtf_result, mtf_table, mtf_stats = analyze(
-        mtf_raw,
-        timeframe=config.mtf_interval,
-        requested=config.mtf_candles,
-        current_price=current_price,
-        config=config,
-    )
-    ltf_result, ltf_table, ltf_stats = analyze(
-        ltf_raw,
-        timeframe=config.ltf_interval,
-        requested=config.ltf_candles,
-        current_price=current_price,
-        config=config,
-    )
-
-    for interval_str, stats in (
-        (config.htf_interval, htf_stats),
-        (config.mtf_interval, mtf_stats),
-        (config.ltf_interval, ltf_stats),
-    ):
-        if stats.was_reduced:
-            warnings.append(
-                f"Only {stats.emitted_count} closed {interval_str} candles "
-                f"available (requested {stats.requested_count}). "
-                f"Reduced table to {stats.emitted_count}."
-            )
-
-    if config.volume_available:
-        for stats in (htf_stats, mtf_stats, ltf_stats):
-            if stats.zero_volume_streak >= config.delisted_zero_volume_streak:
-                warnings.append(
-                    DelistedWarning(
-                        config.symbol, stats.zero_volume_streak
-                    ).message()
-                )
-
-    warnings.extend(reference_sanity_warnings(htf_result, config))
-    warnings.extend(reference_sanity_warnings(mtf_result, config))
-    warnings.extend(reference_sanity_warnings(ltf_result, config))
-
-    qt_info_line: str | None = None
-    if request.emit_qt_warning and not offline_mode:
-        qt_assessment, qt_snap, tz_warn = _evaluate_cli_qt(
-            generated_at,
-            preset=request.preset,
-            config=config,
-            local_tz=request.local_tz,
-        )
-        if tz_warn:
-            warnings.append(tz_warn)
-        if qt_assessment is None:
-            qt_info_line = format_qt_cli_custom_info(qt_snap)
-        elif qt_assessment.level == "WARN":
-            warnings.append(format_qt_cli_warning(qt_assessment))
-        else:
-            qt_info_line = format_qt_cli_info(qt_assessment)
-            if qt_assessment.extra_notes:
-                for extra in qt_assessment.extra_notes:
-                    warnings.append(f"[Quarterly Theory] {extra}")
-
-    for message in warnings:
-        _warn(message)
-    if qt_info_line:
-        _info(qt_info_line)
-
-    htf_closed_full = [c for c in htf_raw if c.is_closed]
-    mtf_closed_full = [c for c in mtf_raw if c.is_closed]
-    ltf_closed_full = [c for c in ltf_raw if c.is_closed]
-    qt_price_ctx = extract_qt_price_context(
-        generated_at,
-        current_price=current_price,
-        htf_candles=htf_closed_full,
-        mtf_candles=mtf_closed_full,
-        ltf_candles=ltf_closed_full,
-        htf_interval=config.htf_interval,
-        mtf_interval=config.mtf_interval,
-        ltf_interval=config.ltf_interval,
-        htf_atr=htf_result.atr,
-        mtf_turtle_soup=mtf_result.turtle_soup_signal,
-        ltf_turtle_soup=ltf_result.turtle_soup_signal,
-        local_tz=request.local_tz,
-    )
-    qt_price_ctx, qt_context_block = _resolve_bridge_for_mode(
-        qt_price_ctx,
-        existing_block="",
-        loaded_bridge=loaded_qt_bridge,
-        load_warnings=qt_bridge_load_warnings,
-        export_qt_json=request.export_qt_json,
-        symbol=config.symbol,
-        timeframe=config.ltf_interval,
-        current_price=current_price,
-        price_format=config.price_format,
-        warnings=warnings,
-        htf_atr=htf_result.atr,
-        always_format=True,
-    )
-    prompt_aux = replace(
-        snapshot.auxiliary_context,
-        qt_context_block=qt_context_block,
-        qt_context=qt_price_ctx,
-    )
-
-    payload = build_payload(
-        symbol=config.symbol,
-        generated_at=generated_at,
-        current_price=current_price,
-        htf=htf_result,
-        mtf=mtf_result,
-        ltf=ltf_result,
-        htf_candles=htf_table,
-        mtf_candles=mtf_table,
-        ltf_candles=ltf_table,
-        config=config,
-    )
-    rendered = render(
-        payload,
-        include_atr=config.include_atr,
-        provider_name=config.provider_label,
-        auxiliary_context=prompt_aux,
-    )
-    prompt_text = rendered.text
-    for note in _prompt_size_notes(prompt_text, config):
-        _warn(note)
-    return prompt_text
-
-
 def execute_request(
     request: RunRequest,
     *,
     source_factory: Any = None,
 ) -> RunResult:
-    """Jalankan orkestrasi lengkap ``RunRequest`` secara linear lintas seluruh mode."""
+    """Jalankan ``RunRequest`` melalui deep module ``pipeline`` dan serahkan output ke shell."""
 
-    (
-        resolved_request,
-        config,
-        offline_mode,
-        offline_htf,
-        offline_mtf,
-        offline_ltf,
-        inferred_direction,
-        resolved_order_status,
-        loaded_qt_bridge,
-        qt_bridge_load_warnings,
-    ) = _prepare_execution(request)
+    plan = prepare_plan(request)
 
-    if resolved_request.dry_run:
-        _print_resolved_settings(
-            config,
-            resolved_request,
-            offline_mode=offline_mode,
-            htf_file=offline_htf,
-            mtf_file=offline_mtf,
-            ltf_file=offline_ltf,
-            inferred_direction=inferred_direction,
-            resolved_order_status=resolved_order_status,
-        )
+    if plan.request.dry_run:
+        _print_resolved_settings(plan)
         return RunResult("", "", False, False, (), dry_run=True)
 
-    snapshot = acquire_market_snapshot(
-        config,
-        request=resolved_request,
-        offline_mode=offline_mode,
-        offline_htf=offline_htf,
-        offline_mtf=offline_mtf,
-        offline_ltf=offline_ltf,
-        status_callback=_status,
+    output = execute_plan(
+        plan,
         source_factory=source_factory or build_provider_fetcher,
+        snapshot_acquirer=acquire_market_snapshot,
+        status_callback=_status,
         warn_callback=_warn,
+        info_callback=_info,
     )
-    config = snapshot.active_config
-    warnings = list(snapshot.warnings)
-
-    if snapshot.mode == "candles_only":
-        rendered_text = _render_review_mode(
-            resolved_request,
-            snapshot,
-            config=config,
-            inferred_direction=inferred_direction,
-            loaded_qt_bridge=loaded_qt_bridge,
-            qt_bridge_load_warnings=qt_bridge_load_warnings,
-            warnings=warnings,
-        )
-    elif snapshot.mode == "validate_setup":
-        rendered_text = _render_validate_mode(
-            resolved_request,
-            snapshot,
-            config=config,
-            inferred_direction=inferred_direction,
-            resolved_order_status=resolved_order_status,
-            loaded_qt_bridge=loaded_qt_bridge,
-            qt_bridge_load_warnings=qt_bridge_load_warnings,
-            warnings=warnings,
-        )
-    else:
-        rendered_text = _render_prompt_mode(
-            resolved_request,
-            snapshot,
-            config=config,
-            offline_mode=offline_mode,
-            loaded_qt_bridge=loaded_qt_bridge,
-            qt_bridge_load_warnings=qt_bridge_load_warnings,
-            warnings=warnings,
-        )
 
     return _deliver_mode_output(
-        rendered_text,
-        config=config,
-        generated_at=snapshot.generated_at,
-        print_stdout=resolved_request.print_stdout,
-        warnings=warnings,
-        mode=snapshot.mode,
+        output.text,
+        config=output.config,
+        generated_at=output.generated_at,
+        print_stdout=plan.request.print_stdout,
+        warnings=output.warnings,
+        mode=output.mode,
     )
 
 

@@ -17,9 +17,10 @@ from typing import Sequence
 
 from . import config as cfg
 from .errors import ConfigError
+from .formatting import PriceFormat, fmt_htf_date, fmt_ltf_datetime
 from .models import AuxiliaryContext, Candle
 from .ny_session import fmt_session_killzone
-from .quarterly_theory import describe_qt_moment
+from .qt_clock import describe_qt_moment
 from .template_renderer import render_csv_table
 from .trade_plan import ExcursionResult, TradePlan, build_trade_plan
 
@@ -330,7 +331,7 @@ def render_review_markdown(
     *,
     provider_label: str = "Binance",
     generated_at: datetime | None = None,
-    price_format: cfg.PriceFormat | None = None,
+    price_format: PriceFormat | None = None,
     journal: TradeJournalSpec | None = None,
     structure_block: str | None = None,
     auxiliary_context: AuxiliaryContext | None = None,
@@ -353,12 +354,12 @@ def render_review_markdown(
         raise ConfigError("Cannot render review markdown: no candles provided.")
 
     moment = generated_at or datetime.now(timezone.utc)
-    fmt = (price_format or cfg.PriceFormat()).fmt
+    fmt = (price_format or PriceFormat()).fmt
     is_daily = not cfg.is_intraday_interval(interval)
     interval_lbl = cfg.interval_label(interval)
 
     def _fmt_ts(dt: datetime) -> str:
-        return cfg.fmt_htf_date(dt) if is_daily else cfg.fmt_ltf_datetime(dt)
+        return fmt_htf_date(dt) if is_daily else fmt_ltf_datetime(dt)
 
     stats = compute_session_stats(candles)
     csv_table = render_csv_table(candles, htf=is_daily, price_format=price_format)

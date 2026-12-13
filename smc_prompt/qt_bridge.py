@@ -16,10 +16,13 @@ from typing import Any, Mapping, Sequence
 
 from . import config as cfg
 from .errors import ConfigError
-from .quarterly_theory import (
+from .qt_clock import QuarterlySnapshot
+from .qt_context import (
+    ALL_OPEN_DEFS as _ALL_OPEN_DEFS,
+    CORE_OPEN_DEFS as _CORE_OPEN_DEFS,
+    EXTENDED_OPEN_DEFS as _EXTENDED_OPEN_DEFS,
     AsiaQ1Range,
     QuarterlyPriceContext,
-    QuarterlySnapshot,
     TrueOpenLevel,
     classify_asia_q1_barometer,
     format_qt_context_block,
@@ -30,23 +33,6 @@ MAX_BRIDGE_FILE_BYTES = 262_144  # 256 KB batas aman file JSON bridge
 
 #: Toleransi relatif (0.05%) sebelum selisih level Pine vs CLI dilaporkan sebagai perbedaan.
 LEVEL_PARITY_TOLERANCE = Decimal("0.0005")
-
-#: Definisi (kode, label) True Open inti & tambahan; satu-satunya sumber kebenaran sisi Python.
-_CORE_OPEN_DEFS: tuple[tuple[str, str], ...] = (
-    ("TWO", "Sen 18:00"),
-    ("TDO", "00:00"),
-    ("TLO", "01:30"),
-    ("TNYO", "07:30"),
-)
-_EXTENDED_OPEN_DEFS: tuple[tuple[str, str], ...] = (
-    ("TAO", "19:30"),
-    ("NY0830", "08:30"),
-    ("NY0930", "09:30"),
-    ("TPMO", "13:30"),
-    ("TMO", "TMO"),
-    ("TYO", "TYO"),
-)
-_ALL_OPEN_DEFS = _CORE_OPEN_DEFS + _EXTENDED_OPEN_DEFS
 _CYCLE_KEYS: tuple[str, ...] = (
     "yearly",
     "quarterly",

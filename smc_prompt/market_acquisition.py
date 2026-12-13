@@ -8,9 +8,9 @@ Mengenkapsulasi seluruh siklus penarikan data dari exchange atau file CSV:
      sinkronisasi jam server (dengan fallback ke jam host bila endpoint waktu gagal).
   4. Penarikan klines multi-timeframe (``prompt``) maupun single-timeframe
      (``validate_setup`` dan ``candles_only``), termasuk pemotongan closed
-     candles dan pembangunan blok konteks struktur Layer-A otomatis.
+     candles secara simetris.
   5. Pengayaan konteks pasar tambahan (funding rate, open interest, dan
-     benchmark BTCUSDT) dengan strategi Binance-First yang fail-open.
+     benchmark BTCUSDT / SSMT) dengan strategi fail-open.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from .market_context import (
     is_inverse_smt_symbol,
     ssmt_cycle_for_interval,
 )
-from .models import AuxiliaryContext, Candle, TimeframeAnalysis
+from .models import AuxiliaryContext, Candle
 from .provider_base import (
     MarketDataSource,
     SymbolMetadata,
@@ -43,13 +43,8 @@ from .provider_factory import (
     build_provider_fetcher,
     is_standard_crypto_adapter,
 )
-from .quarterly_theory import (
-    QuarterlyPriceContext,
-    extract_qt_price_context,
-    format_qt_context_block,
-)
 from .request import AcquisitionMode, RunRequest
-from .structure_analyzer import analyze, compute_atr
+from .structure_analyzer import compute_atr
 
 
 class SourceFactory(Protocol):
@@ -90,8 +85,6 @@ class MarketSnapshot:
     raw_candles: tuple[Candle, ...] = ()
     closed_candles: tuple[Candle, ...] = ()
     selected_candles: tuple[Candle, ...] = ()
-    single_tf_analysis: TimeframeAnalysis | None = None
-    structure_block: str | None = None
 
     # Field untuk mode multi-timeframe ('prompt')
     htf_raw: tuple[Candle, ...] = ()
@@ -129,7 +122,7 @@ class MarketSnapshot:
         return self.auxiliary_context.qt_context_block
 
     @property
-    def qt_context(self) -> QuarterlyPriceContext | None:
+    def qt_context(self) -> Any:
         """Objek konteks harga/siklus Quarterly Theory hasil ekstraksi."""
 
         return self.auxiliary_context.qt_context
@@ -207,7 +200,7 @@ def enrich_crypto_context(
             active_fetcher=fetcher,
             offline_mode=offline_mode,
         )
-    except (Exception, AssertionError):
+    except Exception:
         deriv_line = ""
 
     if not no_smt:
@@ -223,35 +216,10 @@ def enrich_crypto_context(
                 asset_mtf_raw=asset_mtf_raw if pass_asset_candles else None,
                 asset_ltf_raw=asset_ltf_raw if pass_asset_candles else None,
             )
-        except (Exception, AssertionError):
+        except Exception:
             btc_line = ""
 
     return deriv_line, btc_line
-
-
-def _analyze_single_tf_structure(
-    closed_candles: list[Candle],
-    *,
-    interval: str,
-    config: cfg.Config,
-    no_structure: bool,
-) -> TimeframeAnalysis | None:
-    """Jalankan analisis struktur Layer-A untuk mode single-timeframe tanpa merender markdown."""
-
-    if no_structure or len(closed_candles) < 25:
-        return None
-    try:
-        curr_p = closed_candles[-1].close
-        struct_res, _, _ = analyze(
-            closed_candles,
-            timeframe=interval,
-            requested=min(len(closed_candles), 40),
-            current_price=curr_p,
-            config=config,
-        )
-        return struct_res
-    except Exception:
-        return None
 
 
 def _resolve_smt_context_line(
@@ -301,7 +269,7 @@ def _resolve_smt_context_line(
             offline_mode=offline_mode,
             mt5_symbol_suffix=(mt5_symbol_suffix or "").strip(),
         )
-    except (Exception, AssertionError):
+    except Exception:
         return ""
 
 
@@ -565,38 +533,6 @@ def acquire_market_snapshot(
                 f"No closed candles available for {resolved_config.symbol} at {single_interval}."
             )
 
-        single_tf_analysis = _analyze_single_tf_structure(
-            closed_candles,
-            interval=single_interval,
-            config=resolved_config,
-            no_structure=no_structure,
-        )
-
-        deriv_line = ""
-        btc_line = ""
-        smt_line = ""
-        qt_block = ""
-        qt_ctx: QuarterlyPriceContext | None = None
-        if len(closed_candles) >= 2:
-            try:
-                qt_ctx = extract_qt_price_context(
-                    generated_at,
-                    current_price=closed_candles[-1].close,
-                    htf_candles=closed_candles if single_interval == "1d" else (),
-                    mtf_candles=closed_candles if single_interval in ("1h", "4h") else (),
-                    ltf_candles=closed_candles,
-                    htf_interval=single_interval if single_interval == "1d" else resolved_config.htf_interval,
-                    mtf_interval=single_interval if single_interval in ("1h", "4h") else resolved_config.mtf_interval,
-                    ltf_interval=single_interval,
-                    local_tz=local_tz,
-                )
-                qt_block = format_qt_context_block(
-                    qt_ctx, price_format=resolved_config.price_format
-                )
-            except Exception:
-                qt_ctx = None
-                qt_block = ""
-
         # Selaraskan ltf_interval dengan single_interval agar SSMT & Cracks membandingkan timeframe identik
         single_tf_config = replace(resolved_config, ltf_interval=single_interval)
         deriv_line, btc_line = enrich_crypto_context(
@@ -632,13 +568,10 @@ def acquire_market_snapshot(
             raw_candles=tuple(raw_single_candles),
             closed_candles=tuple(closed_candles),
             selected_candles=tuple(selected_candles),
-            single_tf_analysis=single_tf_analysis,
             auxiliary_context=AuxiliaryContext(
                 derivatives_line=deriv_line,
                 btc_benchmark_line=btc_line,
                 smt_context_line=smt_line,
-                qt_context_block=qt_block,
-                qt_context=qt_ctx,
             ),
         )
 

@@ -1,17 +1,16 @@
-"""Terminal Interactive Wizard for smc-prompt-cli.
+"""Terminal Interactive Wizard untuk ``smc-prompt-cli``.
 
-Provides a guided, step-by-step interactive CLI interface for users
-who prefer a conversational prompt instead of remembering one-liner flags.
-Includes smart defaults so common configurations (like timeframes) can
-be selected with a single ENTER keystroke.
+Menyediakan antarmuka panduan bertahap di balik *seam* :class:`WizardIO`
+(dengan adapter produksi :class:`ClickWizardIO` dan adapter test in-memory).
 """
 
 from __future__ import annotations
 
 import os
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Any, Callable, Protocol
 
 import click
 
@@ -19,7 +18,7 @@ from . import config as cfg
 from .errors import ConfigError, SmcPromptError, exit_code_for
 from .mt5_source import check_mt5_heartbeat
 from .provider_factory import ProviderCredentials
-from .quarterly_theory import (
+from .qt_clock import (
     QuarterlyAssessment,
     QuarterlySnapshot,
     describe_qt_moment,
@@ -32,17 +31,102 @@ from .quarterly_theory import (
 from .request import RunRequest, RunResult
 
 
-def _banner() -> None:
-    """Print the interactive wizard header banner."""
-    click.echo("")
-    click.secho("=" * 70, fg="cyan", bold=True)
-    click.secho("  SMC-PROMPT CLI - INTERACTIVE WIZARD", fg="bright_white", bold=True)
-    click.secho("  Generator Payload Fakta SMC/ICT & Analisis Multi-Timeframe", fg="cyan")
-    click.secho("=" * 70, fg="cyan", bold=True)
-    click.echo("")
+class WizardIO(Protocol):
+    """Protokol seam I/O terminal untuk memisahkan alur wizard dari Click."""
+
+    def prompt(self, text: Any, **kwargs: Any) -> Any: ...
+
+    def confirm(self, text: Any, **kwargs: Any) -> bool: ...
+
+    def echo(self, message: Any = "", **kwargs: Any) -> None: ...
+
+    def secho(self, message: Any = "", **kwargs: Any) -> None: ...
+
+    def style(self, text: str, **kwargs: Any) -> str: ...
+
+
+class ClickWizardIO:
+    """Adapter I/O terminal produksi berbasis ``click``."""
+
+    def prompt(self, text: Any, **kwargs: Any) -> Any:
+        return click.prompt(text, **kwargs)
+
+    def confirm(self, text: Any, **kwargs: Any) -> bool:
+        return bool(click.confirm(text, **kwargs))
+
+    def echo(self, message: Any = "", **kwargs: Any) -> None:
+        click.echo(message, **kwargs)
+
+    def secho(self, message: Any = "", **kwargs: Any) -> None:
+        click.secho(message, **kwargs)
+
+    def style(self, text: str, **kwargs: Any) -> str:
+        return click.style(text, **kwargs)
+
+
+_DEFAULT_IO = ClickWizardIO()
+
+
+@dataclass(frozen=True)
+class _ProviderSymbolChoice:
+    provider: str
+    symbol: str
+    input_csv: str | None
+
+
+@dataclass(frozen=True)
+class _CredentialsChoice:
+    credentials: ProviderCredentials
+
+
+@dataclass(frozen=True)
+class _ModeOptionsChoice:
+    action: str
+    selected_preset: str | None = cfg.DEFAULT_PRESET
+    htf_interval: str = cfg.HTF_INTERVAL
+    mtf_interval: str = cfg.MTF_INTERVAL
+    ltf_interval: str = cfg.LTF_INTERVAL
+    htf_candles: int = cfg.DEFAULT_HTF_CANDLES
+    mtf_candles: int = cfg.DEFAULT_MTF_CANDLES
+    ltf_candles: int = cfg.DEFAULT_LTF_CANDLES
+    swing_lookback: int = cfg.DEFAULT_SWING_LOOKBACK
+    qt_assessment: QuarterlyAssessment | None = None
+    candles_only: bool = False
+    review_interval: str = cfg.DEFAULT_REVIEW_INTERVAL
+    review_candles: int = cfg.DEFAULT_REVIEW_CANDLES
+    review_direction: str | None = None
+    review_entry: float | None = None
+    review_entry2: float | None = None
+    review_sl: float | None = None
+    review_tp: float | None = None
+    review_tp2: float | None = None
+    review_outcome: str | None = None
+    review_notes: str | None = None
+    review_exit: float | None = None
+    validate_setup: bool = False
+    entry_price: float | None = None
+    entry2_price: float | None = None
+    tp_price: float | None = None
+    tp2_price: float | None = None
+    sl_price: float | None = None
+    order_status: str | None = None
+    validate_interval: str = cfg.DEFAULT_VALIDATE_INTERVAL
+    validate_candles: int = cfg.DEFAULT_VALIDATE_CANDLES
+
+
+def _banner(io: WizardIO) -> None:
+    """Cetak header banner wizard interaktif."""
+
+    io.echo("")
+    io.secho("=" * 70, fg="cyan", bold=True)
+    io.secho("  SMC-PROMPT CLI - INTERACTIVE WIZARD", fg="bright_white", bold=True)
+    io.secho("  Generator Payload Fakta SMC/ICT & Analisis Multi-Timeframe", fg="cyan")
+    io.secho("=" * 70, fg="cyan", bold=True)
+    io.echo("")
 
 
 def _read_choice_index(
+    io: WizardIO,
     options: list[tuple[str, str]],
     default_index: int,
 ) -> str:
@@ -50,10 +134,12 @@ def _read_choice_index(
 
     while True:
         default_val = str(default_index + 1)
-        raw = click.prompt(
-            click.style(f"Pilihan Anda [1-{len(options)}]", fg="bright_white"),
-            default=default_val,
-            show_default=True,
+        raw = str(
+            io.prompt(
+                io.style(f"Pilihan Anda [1-{len(options)}]", fg="bright_white"),
+                default=default_val,
+                show_default=True,
+            )
         ).strip()
 
         try:
@@ -62,25 +148,28 @@ def _read_choice_index(
                 return options[choice_num - 1][0]
         except ValueError:
             pass
-        click.secho(f"Input tidak valid. Masukkan angka antara 1 dan {len(options)}.", fg="red")
+        io.secho(f"Input tidak valid. Masukkan angka antara 1 dan {len(options)}.", fg="red")
 
 
 def _prompt_choice(
+    io: WizardIO,
     title: str,
     options: list[tuple[str, str]],
     default_index: int = 0,
 ) -> str:
-    """Prompt user to select one option from a numbered list."""
-    click.secho(title, fg="yellow", bold=True)
-    for idx, (label, desc) in enumerate(options, 1):
-        suffix = click.style(" [Default]", fg="green", bold=True) if idx - 1 == default_index else ""
-        click.echo(f"  {click.style(str(idx), fg='cyan', bold=True)}. {label} - {desc}{suffix}")
+    """Tampilkan daftar bernomor dan minta pengguna memilih satu opsi."""
 
-    return _read_choice_index(options, default_index)
+    io.secho(title, fg="yellow", bold=True)
+    for idx, (label, desc) in enumerate(options, 1):
+        suffix = io.style(" [Default]", fg="green", bold=True) if idx - 1 == default_index else ""
+        io.echo(f"  {io.style(str(idx), fg='cyan', bold=True)}. {label} - {desc}{suffix}")
+
+    return _read_choice_index(io, options, default_index)
 
 
 def _parse_dual_float_input(raw: str) -> tuple[float | None, float | None]:
-    """Parse string input harga yang bisa berupa nilai tunggal ('65000') atau pasangan ('65000, 64800')."""
+    """Parse input harga tunggal ('65000') atau pasangan ('65000, 64800')."""
+
     cleaned = raw.strip()
     if not cleaned:
         return None, None
@@ -100,7 +189,19 @@ def _parse_dual_float_input(raw: str) -> tuple[float | None, float | None]:
     return val1, val2
 
 
-def format_cli_command(
+def _parse_optional_float(raw: str) -> float | None:
+    """Parse input string float opsional menjadi float atau None."""
+
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _coerce_to_request(
     request_or_symbol: RunRequest | str,
     *,
     provider: str = cfg.PROVIDER_BINANCE,
@@ -138,49 +239,57 @@ def format_cli_command(
     validate_candles: int = cfg.DEFAULT_VALIDATE_CANDLES,
     print_stdout: bool = False,
     local_tz: str | None = None,
+) -> RunRequest:
+    """Normalisasi argumen ``RunRequest | str`` (termasuk kwargs legacy) ke ``RunRequest``."""
+
+    if isinstance(request_or_symbol, RunRequest):
+        return request_or_symbol
+    is_rev = action == "review" or candles_only
+    is_val = action == "validate" or validate_setup
+    actual_provider = cfg.PROVIDER_BINANCE if provider == "csv" else provider
+    return RunRequest(
+        symbol=request_or_symbol,
+        preset=preset,
+        htf_interval=htf_interval,
+        mtf_interval=mtf_interval,
+        ltf_interval=ltf_interval,
+        swing_lookback=swing_lookback,
+        print_stdout=print_stdout,
+        input_csv=input_csv,
+        provider=actual_provider,
+        credentials=ProviderCredentials(
+            twelvedata_key=twelvedata_key,
+            oanda_token=oanda_token,
+            mt5_files_dir=mt5_files_dir,
+            mt5_symbol_suffix=mt5_symbol_suffix,
+        ),
+        candles_only=is_rev,
+        review_interval=review_interval,
+        review_candles=review_candles,
+        validate_setup=is_val,
+        entry=review_entry if is_rev else entry_price,
+        entry2=review_entry2 if is_rev else entry2_price,
+        tp=review_tp if is_rev else tp_price,
+        tp2=review_tp2 if is_rev else tp2_price,
+        sl=review_sl if is_rev else sl_price,
+        direction=review_direction if is_rev else None,
+        order_status=order_status,
+        outcome=review_outcome,
+        notes=review_notes,
+        exit_price=review_exit,
+        validate_interval=validate_interval,
+        validate_candles=validate_candles,
+        local_tz=local_tz,
+    )
+
+
+def format_cli_command(
+    request_or_symbol: RunRequest | str,
+    **legacy_kwargs: Any,
 ) -> str:
     """Rakit perintah CLI satu baris (one-liner) ``smc-prompt`` dari :class:`RunRequest`."""
 
-    if isinstance(request_or_symbol, RunRequest):
-        req = request_or_symbol
-    else:
-        is_rev = action == "review" or candles_only
-        is_val = action == "validate" or validate_setup
-        actual_provider = cfg.PROVIDER_BINANCE if provider == "csv" else provider
-        req = RunRequest(
-            symbol=request_or_symbol,
-            preset=preset,
-            htf_interval=htf_interval,
-            mtf_interval=mtf_interval,
-            ltf_interval=ltf_interval,
-            swing_lookback=swing_lookback,
-            print_stdout=print_stdout,
-            input_csv=input_csv,
-            provider=actual_provider,
-            credentials=ProviderCredentials(
-                twelvedata_key=twelvedata_key,
-                oanda_token=oanda_token,
-                mt5_files_dir=mt5_files_dir,
-                mt5_symbol_suffix=mt5_symbol_suffix,
-            ),
-            candles_only=is_rev,
-            review_interval=review_interval,
-            review_candles=review_candles,
-            validate_setup=is_val,
-            entry=review_entry if is_rev else entry_price,
-            entry2=review_entry2 if is_rev else entry2_price,
-            tp=review_tp if is_rev else tp_price,
-            tp2=review_tp2 if is_rev else tp2_price,
-            sl=review_sl if is_rev else sl_price,
-            direction=review_direction if is_rev else None,
-            order_status=order_status,
-            outcome=review_outcome,
-            notes=review_notes,
-            exit_price=review_exit,
-            validate_interval=validate_interval,
-            validate_candles=validate_candles,
-            local_tz=local_tz,
-        )
+    req = _coerce_to_request(request_or_symbol, **legacy_kwargs)
 
     formatted_symbol = (
         req.symbol.strip() if req.provider == cfg.PROVIDER_MT5 else req.symbol.upper()
@@ -293,6 +402,7 @@ _QT_MENU_BADGES: dict[str, tuple[str, str]] = {
 
 
 def _prompt_preset_choice(
+    io: WizardIO,
     title: str,
     options: list[tuple[str, str]],
     *,
@@ -303,11 +413,11 @@ def _prompt_preset_choice(
 ) -> str:
     """Tampilkan pilihan preset gaya trading beserta badge status QT & jam saran lokal."""
 
-    click.secho(title, fg="yellow", bold=True)
+    io.secho(title, fg="yellow", bold=True)
     show_live_badge = provider != "csv"
     for idx, (label, desc) in enumerate(options, 1):
         default_suffix = (
-            click.style(" [Default]", fg="green", bold=True)
+            io.style(" [Default]", fg="green", bold=True)
             if idx - 1 == default_index
             else ""
         )
@@ -315,36 +425,36 @@ def _prompt_preset_choice(
         if label != "custom" and show_live_badge and label in assessments:
             level = assessments[label].level
             badge_text, badge_color = _QT_MENU_BADGES.get(level, (level, "cyan"))
-            badge_suffix = " " + click.style(f"[{badge_text}]", fg=badge_color, bold=True)
+            badge_suffix = " " + io.style(f"[{badge_text}]", fg=badge_color, bold=True)
 
-        click.echo(
-            f"  {click.style(str(idx), fg='cyan', bold=True)}. "
+        io.echo(
+            f"  {io.style(str(idx), fg='cyan', bold=True)}. "
             f"{label} - {desc}{default_suffix}{badge_suffix}"
         )
         if label != "custom":
             rec_hours = format_preset_schedule_local(label, snap)
             if rec_hours:
-                click.echo(
-                    f"     {click.style(f'Jam pas ({snap.local_tz_abbr}):', fg='bright_black')} "
-                    f"{click.style(rec_hours, fg='white')}"
+                io.echo(
+                    f"     {io.style(f'Jam pas ({snap.local_tz_abbr}):', fg='bright_black')} "
+                    f"{io.style(rec_hours, fg='white')}"
                 )
 
-    return _read_choice_index(options, default_index)
+    return _read_choice_index(io, options, default_index)
 
 
-def _print_qt_assessment_box(assessment: QuarterlyAssessment) -> None:
+def _print_qt_assessment_box(io: WizardIO, assessment: QuarterlyAssessment) -> None:
     """Cetak evaluasi timing Quarterly Theory non-blocking di Wizard."""
 
     badge, color = _QT_LEVEL_STYLES.get(assessment.level, ("INFO", "cyan"))
-    click.secho(f"  [{badge} QT] {assessment.headline}", fg=color, bold=True)
-    click.echo(f"    {assessment.detail}")
+    io.secho(f"  [{badge} QT] {assessment.headline}", fg=color, bold=True)
+    io.echo(f"    {assessment.detail}")
     if assessment.recommended_hours_local:
         slot_part = f" · Terdekat: {assessment.next_slot_hint}" if assessment.next_slot_hint else ""
-        click.echo(
+        io.echo(
             f"    Jam pas {assessment.preset.upper()} ({assessment.snapshot.local_tz_abbr}): "
             f"{assessment.recommended_hours_local}{slot_part}"
         )
-    click.secho(f"    -> {assessment.next_ideal_hint}", fg="cyan")
+    io.secho(f"    -> {assessment.next_ideal_hint}", fg="cyan")
     if assessment.alternative_presets:
         label_text = format_alternative_presets_label(assessment.alternative_level)
         if assessment.alternative_level == "IDEAL":
@@ -353,597 +463,733 @@ def _print_qt_assessment_box(assessment: QuarterlyAssessment) -> None:
         else:
             alt_label = f"Alternatif saat ini ({label_text})"
             alt_color = "cyan"
-        click.secho(
+        io.secho(
             f"    -> {alt_label}: {', '.join(assessment.alternative_presets)}",
             fg=alt_color,
         )
     for note in assessment.extra_notes:
-        click.secho(f"    * {note}", fg="yellow")
+        io.secho(f"    * {note}", fg="yellow")
+
+
+def _collect_provider_and_symbol(io: WizardIO) -> _ProviderSymbolChoice:
+    """Langkah 1 & 2: kumpulkan sumber data provider dan ticker simbol/CSV."""
+
+    provider_options = [
+        (cfg.PROVIDER_BINANCE, "Binance Futures (Crypto USDT-M, otomatis fallback jika terblokir)"),
+        (cfg.PROVIDER_BITUNIX, "Bitunix Futures (Crypto USDT-M, tanpa API key)"),
+        (cfg.PROVIDER_MEXC, "MEXC Futures (Crypto USDT-M, tanpa API key)"),
+        (cfg.PROVIDER_GATE, "Gate.io Futures (Crypto USDT-M, tanpa API key)"),
+        (cfg.PROVIDER_TWELVEDATA, "Twelve Data (Spot Forex & Logam Mulia seperti XAUUSD)"),
+        (cfg.PROVIDER_OANDA, "OANDA (Spot Forex & Logam Mulia seperti XAUUSD)"),
+        (cfg.PROVIDER_MT5, "MetaTrader 5 Lokal (Forex/Gold/Indeks langsung dari broker MT5 kamu)"),
+        ("csv", "Offline CSV (Membaca file data lokal di komputer)"),
+    ]
+    provider = _prompt_choice(
+        io,
+        "[Langkah 1/5] Pilih Sumber Data (Data Provider):",
+        provider_options,
+        default_index=0,
+    )
+    io.echo("")
+
+    default_symbol = "BTCUSDT"
+    symbol_hint = "Contoh: BTCUSDT, ETHUSDT, SOLUSDT"
+    if provider in (cfg.PROVIDER_TWELVEDATA, cfg.PROVIDER_OANDA, cfg.PROVIDER_MT5):
+        default_symbol = "XAUUSD"
+        symbol_hint = "Contoh: XAUUSD, EURUSD, GBPUSD"
+
+    input_csv: str | None = None
+    if provider == "csv":
+        io.secho("[Langkah 2/5] Tentukan Berkas CSV Lokal:", fg="yellow", bold=True)
+        input_csv = str(
+            io.prompt(
+                io.style("Path file CSV (kolom: open_time,open,high,low,close,volume)", fg="bright_white"),
+                type=click.Path(exists=True, dir_okay=False),
+            )
+        ).strip()
+        symbol = str(
+            io.prompt(
+                io.style("Label Simbol Aset", fg="bright_white"),
+                default="BTCUSDT",
+            )
+        ).strip().upper()
+    else:
+        io.secho(f"[Langkah 2/5] Masukkan Ticker / Simbol ({symbol_hint}):", fg="yellow", bold=True)
+        entered_symbol = str(
+            io.prompt(
+                io.style("Ticker Simbol", fg="bright_white"),
+                default=default_symbol,
+            )
+        ).strip()
+        # Pertahankan kapitalisasi asli untuk MT5 karena suffix broker bisa case-sensitive (mis. EURUSDm).
+        symbol = entered_symbol if provider == cfg.PROVIDER_MT5 else entered_symbol.upper()
+    io.echo("")
+
+    return _ProviderSymbolChoice(provider=provider, symbol=symbol, input_csv=input_csv)
+
+
+def _collect_credentials(io: WizardIO, *, provider: str) -> _CredentialsChoice:
+    """Validasi dan kumpulkan kredensial API atau konfigurasi MT5 Lokal."""
+
+    twelvedata_key: str | None = None
+    oanda_token: str | None = None
+    oanda_account_id: str | None = None
+    mt5_files_dir: str | None = None
+    mt5_symbol_suffix: str | None = None
+
+    if provider == cfg.PROVIDER_TWELVEDATA:
+        existing_key = os.environ.get("TWELVEDATA_API_KEY", "").strip()
+        if not existing_key:
+            io.secho(
+                "  [!] TWELVEDATA_API_KEY tidak terdeteksi di .env maupun shell environment.",
+                fg="yellow",
+                bold=True,
+            )
+            twelvedata_key = str(
+                io.prompt(
+                    io.style("  Masukkan Twelve Data API Key", fg="bright_white"),
+                    type=str,
+                )
+            ).strip()
+
+    elif provider == cfg.PROVIDER_OANDA:
+        existing_token = os.environ.get("OANDA_API_TOKEN", "").strip()
+        if not existing_token:
+            io.secho(
+                "  [!] OANDA_API_TOKEN tidak terdeteksi di .env maupun shell environment.",
+                fg="yellow",
+                bold=True,
+            )
+            oanda_token = str(
+                io.prompt(
+                    io.style("  Masukkan OANDA API Token", fg="bright_white"),
+                    type=str,
+                )
+            ).strip()
+        oanda_account_id = os.environ.get("OANDA_ACCOUNT_ID", "").strip() or None
+
+    elif provider == cfg.PROVIDER_MT5:
+        env_mt5_dir = os.environ.get("MT5_FILES_DIR", "").strip()
+        candidate_dir = env_mt5_dir or cfg.default_mt5_files_dir()
+        if not os.path.isdir(candidate_dir):
+            io.secho(
+                f"  [!] Direktori MQL5/Files MT5 tidak ditemukan di '{candidate_dir}'.",
+                fg="yellow",
+                bold=True,
+            )
+            mt5_files_dir = str(
+                io.prompt(
+                    io.style("  Masukkan path direktori MQL5/Files MT5", fg="bright_white"),
+                    type=click.Path(exists=True, file_okay=False),
+                )
+            ).strip()
+        else:
+            mt5_files_dir = env_mt5_dir or None
+
+        active_dir = mt5_files_dir or candidate_dir
+        hb_active, hb_path, hb_age = check_mt5_heartbeat(active_dir)
+        if hb_active:
+            io.secho(f"  [+] Bridge MT5 terdeteksi aktif di: {active_dir}", fg="green")
+        elif hb_age is not None:
+            io.secho(
+                f"  [!] Heartbeat Service SmcPromptBridge sudah kedaluwarsa ({hb_age:.0f}s lalu).\n"
+                f"      Pastikan MT5 aktif dan Service SmcPromptBridge berjalan.",
+                fg="yellow",
+            )
+        else:
+            io.secho(
+                f"  [!] Heartbeat Service SmcPromptBridge belum ditemukan di '{hb_path}'.\n"
+                f"      Pastikan MT5 aktif dan Service SmcPromptBridge berjalan.",
+                fg="yellow",
+            )
+
+        env_suffix = os.environ.get("MT5_SYMBOL_SUFFIX", "").strip()
+        entered_suffix = str(
+            io.prompt(
+                io.style("  Suffix simbol broker MT5 (mis. 'm' untuk EURUSDm, Enter jika tidak ada)", fg="bright_white"),
+                default=env_suffix,
+                show_default=bool(env_suffix),
+            )
+        ).strip()
+        mt5_symbol_suffix = entered_suffix or None
+
+    return _CredentialsChoice(
+        credentials=ProviderCredentials(
+            twelvedata_key=twelvedata_key,
+            oanda_token=oanda_token,
+            oanda_account_id=oanda_account_id,
+            oanda_env=cfg.OANDA_ENV_PRACTICE,
+            mt5_files_dir=mt5_files_dir,
+            mt5_symbol_suffix=mt5_symbol_suffix,
+        )
+    )
+
+
+def _collect_prompt_options(
+    io: WizardIO,
+    *,
+    provider: str,
+    local_tz: str | None,
+) -> _ModeOptionsChoice:
+    """Langkah 4 untuk mode ``prompt``: pilih preset gaya trading atau interval kustom."""
+
+    io.secho("[Langkah 4/5] Pengaturan Timeframe & Template Gaya Trading:", fg="yellow", bold=True)
+    step_now = datetime.now(timezone.utc)
+    step_snap, _ = describe_qt_moment(step_now, local_tz=local_tz)
+    io.secho(f"  Konteks QT saat ini: {format_qt_status_line(step_snap)}", fg="cyan")
+    preset_options = [
+        ("intraday", "Intraday Konservatif (1d / 1h / 15m) - Target PDH/PDL, filter noise"),
+        ("sniper", "Intraday Sniper / Killzone (4h / 1h / 5m) - Cepat tanggap 4H, entry presisi 5m tight SL"),
+        ("balanced", "Intraday Seimbang (4h / 1h / 15m) - Rasio harmonis 4x fraktal"),
+        ("swing", "Swing Trading (1d / 4h / 1h) - Trend makro beberapa hari s.d. minggu"),
+        ("scalp", "Scalping Cepat (1h / 15m / 5m) - Eksekusi menit, session extremes"),
+        ("custom", "Kustom Timeframe - Tentukan HTF, MTF, dan LTF sendiri"),
+    ]
+    preset_assessments: dict[str, QuarterlyAssessment] = {}
+    if provider != "csv":
+        for p_key in cfg.TIMEFRAME_PRESETS:
+            p_ass, _ = evaluate_qt_timing(
+                step_now,
+                preset=p_key,
+                provider=provider,
+                local_tz=local_tz,
+            )
+            preset_assessments[p_key] = p_ass
+
+    chosen_style = _prompt_preset_choice(
+        io,
+        "Pilih Template Gaya Trading:",
+        preset_options,
+        default_index=0,
+        snap=step_snap,
+        provider=provider,
+        assessments=preset_assessments,
+    )
+    if chosen_style != "custom":
+        htf_iv, mtf_iv, ltf_iv = cfg.TIMEFRAME_PRESETS[chosen_style]
+        io.echo(
+            f"  * Template aktif: {io.style(chosen_style.upper(), fg='cyan', bold=True)} "
+            f"({htf_iv} / {mtf_iv} / {ltf_iv})"
+        )
+        qt_assessment = None
+        if provider != "csv":
+            qt_assessment = preset_assessments.get(chosen_style)
+            if qt_assessment is None:
+                qt_assessment, _ = evaluate_qt_timing(
+                    step_now,
+                    preset=chosen_style,
+                    provider=provider,
+                    local_tz=local_tz,
+                )
+            _print_qt_assessment_box(io, qt_assessment)
+        return _ModeOptionsChoice(
+            action="prompt",
+            selected_preset=chosen_style,
+            htf_interval=htf_iv,
+            mtf_interval=mtf_iv,
+            ltf_interval=ltf_iv,
+            qt_assessment=qt_assessment,
+        )
+
+    htf_iv = str(io.prompt("HTF interval (e.g. 1d, 4h)", default=cfg.HTF_INTERVAL))
+    mtf_iv = str(io.prompt("MTF interval (e.g. 4h, 2h)", default=cfg.MTF_INTERVAL))
+    ltf_iv = str(io.prompt("LTF interval (e.g. 1h, 15m)", default=cfg.LTF_INTERVAL))
+    swing_lookback = int(
+        io.prompt("Swing lookback N (ganjil >= 3)", type=int, default=cfg.DEFAULT_SWING_LOOKBACK)
+    )
+    qt_assessment = None
+    if provider != "csv":
+        inferred = infer_preset_from_intervals(htf_iv, mtf_iv, ltf_iv)
+        if inferred is not None:
+            qt_assessment, _ = evaluate_qt_timing(
+                step_now,
+                preset=inferred,
+                provider=provider,
+                local_tz=local_tz,
+            )
+            _print_qt_assessment_box(io, qt_assessment)
+    return _ModeOptionsChoice(
+        action="prompt",
+        selected_preset=None,
+        htf_interval=htf_iv,
+        mtf_interval=mtf_iv,
+        ltf_interval=ltf_iv,
+        swing_lookback=swing_lookback,
+        qt_assessment=qt_assessment,
+    )
+
+
+def _collect_review_options(io: WizardIO) -> _ModeOptionsChoice:
+    """Langkah 4 untuk mode ``review``: interval candle dan jurnal pasca-trade."""
+
+    review_interval = cfg.DEFAULT_REVIEW_INTERVAL
+    review_candles = cfg.DEFAULT_REVIEW_CANDLES
+    review_direction: str | None = None
+    review_entry: float | None = None
+    review_entry2: float | None = None
+    review_sl: float | None = None
+    review_tp: float | None = None
+    review_tp2: float | None = None
+    review_outcome: str | None = None
+    review_notes: str | None = None
+    review_exit: float | None = None
+
+    io.secho("[Langkah 4/5] Pengaturan Review Pasca-Trade:", fg="yellow", bold=True)
+    io.echo(
+        f"  Setelan default: Interval {io.style(review_interval, fg='cyan')}, "
+        f"Jumlah {io.style(str(review_candles), fg='cyan')} candle"
+    )
+    use_default_review = io.confirm(
+        io.style("Gunakan setelan default di atas?", fg="bright_white"),
+        default=True,
+    )
+    if not use_default_review:
+        review_interval = str(io.prompt("Interval candle (e.g. 1h, 15m, 4h)", default=review_interval))
+        review_candles = int(
+            io.prompt("Jumlah closed candle yang diekspor", type=int, default=review_candles)
+        )
+
+    io.echo("")
+    fill_journal = io.confirm(
+        io.style("Ingin melengkapi jurnal & evaluasi trade sekarang? (Tekan Enter jika Ya)", fg="bright_white", bold=True),
+        default=True,
+    )
+    if fill_journal:
+        io.secho("  --- Input Data Jurnal & Evaluasi Trade ---", fg="cyan")
+        dir_opts = [
+            ("long", "Long (Beli / Naik)"),
+            ("short", "Short (Jual / Turun)"),
+        ]
+        review_direction = _prompt_choice(io, "Arah Posisi:", dir_opts, default_index=0)
+
+        entry_input = str(
+            io.prompt(
+                "Level Entry (harga masuk, kosongkan jika belum ada)",
+                default="",
+                show_default=False,
+            )
+        ).strip()
+        review_entry, review_entry2 = _parse_dual_float_input(entry_input)
+
+        sl_input = str(
+            io.prompt(
+                "Stop Loss (SL) (opsional, kosongkan jika belum ada)",
+                default="",
+                show_default=False,
+            )
+        ).strip()
+        review_sl, _ = _parse_dual_float_input(sl_input)
+
+        tp_input = str(
+            io.prompt(
+                "Take Profit (TP) (opsional, kosongkan jika belum ada)",
+                default="",
+                show_default=False,
+            )
+        ).strip()
+        review_tp, review_tp2 = _parse_dual_float_input(tp_input)
+
+        if review_entry is not None and (review_sl is not None or review_tp is not None):
+            try:
+                from .trade_plan import build_trade_plan
+
+                build_trade_plan(
+                    entry1=review_entry,
+                    entry2=review_entry2,
+                    tp1=review_tp,
+                    tp2=review_tp2,
+                    sl=review_sl,
+                    direction=review_direction,
+                )
+            except SmcPromptError as err:
+                io.secho(f"  [!] Perhatian susunan setup: {err}", fg="yellow")
+
+        outcome_opts = [
+            ("Hit TP", "Hit TP (Target Profit Tercapai)"),
+            ("Hit SL", "Hit SL (Stop Loss Kena)"),
+            ("BE", "BE (Break-Even / Impas)"),
+            ("Cut Manual", "Cut Manual (Ditutup Manual Sebelum TP/SL)"),
+        ]
+        review_outcome = _prompt_choice(io, "Hasil Akhir Trade:", outcome_opts, default_index=0)
+
+        exit_default = ""
+        exit_default_hint = "kosongkan jika belum ada"
+        if review_outcome == "Hit TP" and review_tp is not None:
+            exit_default = str(review_tp)
+            exit_default_hint = f"default TP = {review_tp}"
+        elif review_outcome == "Hit SL" and review_sl is not None:
+            exit_default = str(review_sl)
+            exit_default_hint = f"default SL = {review_sl}"
+        elif review_outcome == "BE" and review_entry is not None:
+            exit_default = str(review_entry)
+            exit_default_hint = f"default Entry = {review_entry}"
+
+        exit_input = str(
+            io.prompt(
+                f"Level Exit / Harga Hit ({exit_default_hint})",
+                default=exit_default,
+                show_default=bool(exit_default),
+            )
+        ).strip()
+        review_exit = _parse_optional_float(exit_input)
+
+        notes_input = str(
+            io.prompt(
+                "Evaluasi / Catatan (misal: reaksi harga di FVG, liquidity sweep, dll.)",
+                default="",
+                show_default=False,
+            )
+        ).strip()
+        if notes_input:
+            review_notes = notes_input
+
+    return _ModeOptionsChoice(
+        action="review",
+        candles_only=True,
+        review_interval=review_interval,
+        review_candles=review_candles,
+        review_direction=review_direction,
+        review_entry=review_entry,
+        review_entry2=review_entry2,
+        review_sl=review_sl,
+        review_tp=review_tp,
+        review_tp2=review_tp2,
+        review_outcome=review_outcome,
+        review_notes=review_notes,
+        review_exit=review_exit,
+    )
+
+
+def _collect_validate_options(io: WizardIO) -> _ModeOptionsChoice | None:
+    """Langkah 4 untuk mode ``validate``: kumpulkan & verifikasi parameter setup SMC v2."""
+
+    validate_interval = cfg.DEFAULT_VALIDATE_INTERVAL
+    validate_candles = cfg.DEFAULT_VALIDATE_CANDLES
+
+    io.secho("[Langkah 4/5] Parameter Setup Validasi (SMC v2):", fg="yellow", bold=True)
+    while True:
+        entry_price = float(io.prompt("Harga Rencana Entry 1 (Aggressive / Proximal Edge)", type=float))
+        e2_input = str(
+            io.prompt(
+                "Harga Rencana Entry 2 (Moderate / 50% CE/MT, opsional - Enter jika single entry)",
+                default="",
+                show_default=False,
+            )
+        )
+        entry2_price = _parse_optional_float(e2_input)
+
+        tp_price = float(io.prompt("Harga Target TP1 (Nearest DOL)", type=float))
+        tp2_input = str(
+            io.prompt(
+                "Harga Target TP2 (Main DOL, opsional - Enter jika tidak ada)",
+                default="",
+                show_default=False,
+            )
+        )
+        tp2_price = _parse_optional_float(tp2_input)
+
+        sl_input = str(
+            io.prompt("Harga Stop Loss (opsional, kosongkan jika belum ada)", default="", show_default=False)
+        )
+        sl_price = _parse_optional_float(sl_input)
+
+        try:
+            from .trade_plan import build_trade_plan
+
+            build_trade_plan(
+                entry1=entry_price,
+                entry2=entry2_price,
+                tp1=tp_price,
+                tp2=tp2_price,
+                sl=sl_price,
+            )
+            break
+        except SmcPromptError as err:
+            io.echo("")
+            io.secho(f"[!] Parameter setup tidak valid: {err}", fg="bright_red", bold=True)
+            io.secho(
+                "    Tips: Pastikan jumlah digit/desimal konsisten dan posisi SL/TP logis terhadap Entry.",
+                fg="yellow",
+            )
+            retry = io.confirm(
+                io.style("    Masukkan ulang parameter setup?", fg="bright_white", bold=True),
+                default=True,
+            )
+            if not retry:
+                io.secho("Proses dibatalkan oleh pengguna.", fg="yellow")
+                return None
+            io.echo("")
+
+    status_opts = [
+        ("unfilled", "Belum Terjemput (Limit order pending di bursa)"),
+        ("partial", "Terisi Sebagian (Entry 1 aktif 40%, Entry 2 pending 60%)"),
+        ("filled", "Sudah Terjemput (Posisi sedang aktif / running)"),
+    ]
+    order_status = _prompt_choice(io, "Status Order Anda:", status_opts, default_index=0)
+
+    use_default_val = io.confirm(
+        f"Gunakan interval default ({validate_interval}, {validate_candles} candle)?",
+        default=True,
+    )
+    if not use_default_val:
+        validate_interval = str(io.prompt("Interval validasi (e.g. 15m, 5m, 1h)", default=validate_interval))
+        validate_candles = int(io.prompt("Jumlah candle validasi", type=int, default=validate_candles))
+
+    return _ModeOptionsChoice(
+        action="validate",
+        validate_setup=True,
+        entry_price=entry_price,
+        entry2_price=entry2_price,
+        tp_price=tp_price,
+        tp2_price=tp2_price,
+        sl_price=sl_price,
+        order_status=order_status,
+        validate_interval=validate_interval,
+        validate_candles=validate_candles,
+    )
+
+
+def _print_wizard_summary(
+    io: WizardIO,
+    *,
+    raw_provider: str,
+    symbol: str,
+    creds: ProviderCredentials,
+    mode_opts: _ModeOptionsChoice,
+    one_liner: str,
+) -> None:
+    """Cetak kotak ringkasan pengaturan dan perintah one-liner sebelum eksekusi."""
+
+    io.secho("=" * 70, fg="cyan", bold=True)
+    io.secho("  RINGKASAN PENGATURAN", fg="bright_white", bold=True)
+    io.secho("=" * 70, fg="cyan", bold=True)
+    src_label = cfg.provider_label(raw_provider) if raw_provider != "csv" else "Offline CSV"
+    io.echo(f"  * Sumber Data    : {io.style(src_label, fg='bright_yellow', bold=True)}")
+    if raw_provider == cfg.PROVIDER_TWELVEDATA:
+        key_status = "Tersedia (via .env/environment)" if not creds.twelvedata_key else "Diberikan secara manual"
+        io.echo(f"  * Twelve Data Key: {io.style(key_status, fg='cyan')}")
+    elif raw_provider == cfg.PROVIDER_OANDA:
+        token_status = "Tersedia (via .env/environment)" if not creds.oanda_token else "Diberikan secara manual"
+        io.echo(f"  * Token OANDA    : {io.style(token_status, fg='cyan')}")
+    elif raw_provider == cfg.PROVIDER_MT5:
+        shown_dir = creds.mt5_files_dir or os.environ.get("MT5_FILES_DIR", "").strip() or cfg.default_mt5_files_dir()
+        io.echo(f"  * MT5 Files Dir  : {io.style(shown_dir, fg='cyan')}")
+        if creds.mt5_symbol_suffix:
+            io.echo(f"  * MT5 Suffix     : {io.style(creds.mt5_symbol_suffix, fg='cyan')}")
+    io.echo(f"  * Simbol Aset    : {io.style(symbol, fg='bright_green', bold=True)}")
+
+    action = mode_opts.action
+    action_label = (
+        "SMC/ICT Prompt Generator"
+        if action == "prompt"
+        else ("Review Pasca-Trade" if action == "review" else "Validasi Setup")
+    )
+    io.echo(f"  * Mode Tindakan  : {io.style(action_label, fg='bright_white')}")
+
+    if action == "prompt":
+        preset_badge = f" [{mode_opts.selected_preset.upper()}]" if mode_opts.selected_preset else " [CUSTOM]"
+        io.echo(
+            f"  * Timeframes     : HTF={mode_opts.htf_interval} ({mode_opts.htf_candles}c) | "
+            f"MTF={mode_opts.mtf_interval} ({mode_opts.mtf_candles}c) | "
+            f"LTF={mode_opts.ltf_interval} ({mode_opts.ltf_candles}c){preset_badge}"
+        )
+        if mode_opts.qt_assessment is not None:
+            _, qt_color = _QT_LEVEL_STYLES.get(mode_opts.qt_assessment.level, ("INFO", "bright_cyan"))
+            io.echo(
+                f"  * Timing QT      : "
+                f"{io.style(f'[{mode_opts.qt_assessment.level}] {mode_opts.qt_assessment.headline}', fg=qt_color, bold=True)}"
+            )
+    elif action == "review":
+        io.echo(f"  * Interval/Count : {mode_opts.review_interval} ({mode_opts.review_candles} candles)")
+        if (
+            mode_opts.review_direction
+            or mode_opts.review_entry is not None
+            or mode_opts.review_outcome
+            or mode_opts.review_exit is not None
+        ):
+            parts = []
+            if mode_opts.review_direction:
+                parts.append(f"Arah={mode_opts.review_direction.capitalize()}")
+            if mode_opts.review_entry is not None:
+                e_str = (
+                    f"{mode_opts.review_entry}"
+                    if mode_opts.review_entry2 is None
+                    else f"{mode_opts.review_entry}/{mode_opts.review_entry2}"
+                )
+                parts.append(f"Entry={e_str}")
+            if mode_opts.review_sl is not None:
+                parts.append(f"SL={mode_opts.review_sl}")
+            if mode_opts.review_tp is not None:
+                tp_str = (
+                    f"{mode_opts.review_tp}"
+                    if mode_opts.review_tp2 is None
+                    else f"{mode_opts.review_tp}/{mode_opts.review_tp2}"
+                )
+                parts.append(f"TP={tp_str}")
+            if mode_opts.review_exit is not None:
+                parts.append(f"Exit={mode_opts.review_exit}")
+            if mode_opts.review_outcome:
+                parts.append(f"Hasil={mode_opts.review_outcome}")
+            io.echo(f"  * Jurnal Trade   : {' | '.join(parts)}")
+        if mode_opts.review_notes:
+            preview = mode_opts.review_notes if len(mode_opts.review_notes) <= 50 else mode_opts.review_notes[:47] + "..."
+            io.echo(f"  * Catatan        : {preview}")
+    elif action == "validate":
+        e2_desc = f", Entry2={mode_opts.entry2_price}" if mode_opts.entry2_price is not None else ""
+        tp2_desc = f", TP2={mode_opts.tp2_price}" if mode_opts.tp2_price is not None else ""
+        io.echo(
+            f"  * Setup Params   : Entry1={mode_opts.entry_price}{e2_desc}, "
+            f"TP1={mode_opts.tp_price}{tp2_desc}, SL={mode_opts.sl_price or '-'}, Status={mode_opts.order_status}"
+        )
+
+    io.echo("  * Output         : File di folder output/ & Otomatis Copy ke Clipboard")
+    io.secho("-" * 70, fg="cyan")
+    io.echo("  Tips: Perintah one-liner yang ekuivalen:")
+    io.secho(f"    {one_liner}", fg="bright_cyan", bold=True)
+    io.secho("=" * 70, fg="cyan", bold=True)
+    io.echo("")
 
 
 def run_interactive_wizard(
     *,
     local_tz: str | None = None,
     runner: Callable[[RunRequest], RunResult] | None = None,
+    io: WizardIO | None = None,
 ) -> None:
     """Jalankan wizard terminal interaktif lalu eksekusi :class:`RunRequest` melalui ``runner``."""
+
     if runner is None:
         raise ConfigError("Runner eksekusi wizard tidak tersedia.")
+    active_io: WizardIO = io or _DEFAULT_IO
+
     try:
-        _banner()
+        _banner(active_io)
         wizard_now = datetime.now(timezone.utc)
         qt_snap, qt_tz_warn = describe_qt_moment(wizard_now, local_tz=local_tz)
         if qt_tz_warn:
-            click.secho(f"  [!] {qt_tz_warn}", fg="yellow")
-        click.secho(f"  [Waktu & QT] {format_qt_status_line(qt_snap)}", fg="bright_cyan")
-        click.echo("")
+            active_io.secho(f"  [!] {qt_tz_warn}", fg="yellow")
+        active_io.secho(f"  [Waktu & QT] {format_qt_status_line(qt_snap)}", fg="bright_cyan")
+        active_io.echo("")
 
-        # Step 1: Pilih Sumber Data (Data Provider)
-        provider_options = [
-            (cfg.PROVIDER_BINANCE, "Binance Futures (Crypto USDT-M, otomatis fallback jika terblokir)"),
-            (cfg.PROVIDER_BITUNIX, "Bitunix Futures (Crypto USDT-M, tanpa API key)"),
-            (cfg.PROVIDER_MEXC, "MEXC Futures (Crypto USDT-M, tanpa API key)"),
-            (cfg.PROVIDER_GATE, "Gate.io Futures (Crypto USDT-M, tanpa API key)"),
-            (cfg.PROVIDER_TWELVEDATA, "Twelve Data (Spot Forex & Logam Mulia seperti XAUUSD)"),
-            (cfg.PROVIDER_OANDA, "OANDA (Spot Forex & Logam Mulia seperti XAUUSD)"),
-            (cfg.PROVIDER_MT5, "MetaTrader 5 Lokal (Forex/Gold/Indeks langsung dari broker MT5 kamu)"),
-            ("csv", "Offline CSV (Membaca file data lokal di komputer)"),
-        ]
-        provider = _prompt_choice(
-            "[Langkah 1/5] Pilih Sumber Data (Data Provider):",
-            provider_options,
-            default_index=0,
-        )
-        click.echo("")
+        prov_sym = _collect_provider_and_symbol(active_io)
+        creds_choice = _collect_credentials(active_io, provider=prov_sym.provider)
 
-        # Step 2: Simbol / Ticker
-        default_symbol = "BTCUSDT"
-        symbol_hint = "Contoh: BTCUSDT, ETHUSDT, SOLUSDT"
-        if provider in (cfg.PROVIDER_TWELVEDATA, cfg.PROVIDER_OANDA, cfg.PROVIDER_MT5):
-            default_symbol = "XAUUSD"
-            symbol_hint = "Contoh: XAUUSD, EURUSD, GBPUSD"
-
-        input_csv: str | None = None
-        if provider == "csv":
-            click.secho("[Langkah 2/5] Tentukan Berkas CSV Lokal:", fg="yellow", bold=True)
-            input_csv = click.prompt(
-                click.style("Path file CSV (kolom: open_time,open,high,low,close,volume)", fg="bright_white"),
-                type=click.Path(exists=True, dir_okay=False),
-            ).strip()
-            symbol = click.prompt(
-                click.style("Label Simbol Aset", fg="bright_white"),
-                default="BTCUSDT",
-            ).strip().upper()
-        else:
-            click.secho(f"[Langkah 2/5] Masukkan Ticker / Simbol ({symbol_hint}):", fg="yellow", bold=True)
-            entered_symbol = click.prompt(
-                click.style("Ticker Simbol", fg="bright_white"),
-                default=default_symbol,
-            ).strip()
-            # Pertahankan kapitalisasi asli untuk MT5 karena suffix broker bisa case-sensitive (mis. EURUSDm).
-            symbol = entered_symbol if provider == cfg.PROVIDER_MT5 else entered_symbol.upper()
-        click.echo("")
-
-        # Validasi kredensial provider jika diperlukan (Twelve Data / OANDA)
-        twelvedata_key: str | None = None
-        oanda_token: str | None = None
-        oanda_account_id: str | None = None
-        oanda_env: str = cfg.OANDA_ENV_PRACTICE
-        mt5_files_dir: str | None = None
-        mt5_symbol_suffix: str | None = None
-
-        if provider == cfg.PROVIDER_TWELVEDATA:
-            existing_key = os.environ.get("TWELVEDATA_API_KEY", "").strip()
-            if not existing_key:
-                click.secho(
-                    "  [!] TWELVEDATA_API_KEY tidak terdeteksi di .env maupun shell environment.",
-                    fg="yellow",
-                    bold=True,
-                )
-                twelvedata_key = click.prompt(
-                    click.style("  Masukkan Twelve Data API Key", fg="bright_white"),
-                    type=str,
-                ).strip()
-
-        elif provider == cfg.PROVIDER_OANDA:
-            existing_token = os.environ.get("OANDA_API_TOKEN", "").strip()
-            if not existing_token:
-                click.secho(
-                    "  [!] OANDA_API_TOKEN tidak terdeteksi di .env maupun shell environment.",
-                    fg="yellow",
-                    bold=True,
-                )
-                oanda_token = click.prompt(
-                    click.style("  Masukkan OANDA API Token", fg="bright_white"),
-                    type=str,
-                ).strip()
-            oanda_account_id = os.environ.get("OANDA_ACCOUNT_ID", "").strip() or None
-
-        elif provider == cfg.PROVIDER_MT5:
-            env_mt5_dir = os.environ.get("MT5_FILES_DIR", "").strip()
-            candidate_dir = env_mt5_dir or cfg.default_mt5_files_dir()
-            if not os.path.isdir(candidate_dir):
-                click.secho(
-                    f"  [!] Direktori MQL5/Files MT5 tidak ditemukan di '{candidate_dir}'.",
-                    fg="yellow",
-                    bold=True,
-                )
-                mt5_files_dir = click.prompt(
-                    click.style("  Masukkan path direktori MQL5/Files MT5", fg="bright_white"),
-                    type=click.Path(exists=True, file_okay=False),
-                ).strip()
-            else:
-                mt5_files_dir = env_mt5_dir or None
-
-            active_dir = mt5_files_dir or candidate_dir
-            hb_active, hb_path, hb_age = check_mt5_heartbeat(active_dir)
-            if hb_active:
-                click.secho(f"  [+] Bridge MT5 terdeteksi aktif di: {active_dir}", fg="green")
-            elif hb_age is not None:
-                click.secho(
-                    f"  [!] Heartbeat Service SmcPromptBridge sudah kedaluwarsa ({hb_age:.0f}s lalu).\n"
-                    f"      Pastikan MT5 aktif dan Service SmcPromptBridge berjalan.",
-                    fg="yellow",
-                )
-            else:
-                click.secho(
-                    f"  [!] Heartbeat Service SmcPromptBridge belum ditemukan di '{hb_path}'.\n"
-                    f"      Pastikan MT5 aktif dan Service SmcPromptBridge berjalan.",
-                    fg="yellow",
-                )
-
-            env_suffix = os.environ.get("MT5_SYMBOL_SUFFIX", "").strip()
-            entered_suffix = click.prompt(
-                click.style("  Suffix simbol broker MT5 (mis. 'm' untuk EURUSDm, Enter jika tidak ada)", fg="bright_white"),
-                default=env_suffix,
-                show_default=bool(env_suffix),
-            ).strip()
-            mt5_symbol_suffix = entered_suffix or None
-
-        # Step 3: Mode Tindakan / Mau Ngapain
         action_options = [
             ("prompt", "Generate Prompt SMC/ICT (Trend, FVG, Liquidity Swings untuk LLM)"),
             ("review", "Review Pasca-Trade / Ekspor Candlestick Mentah (--candles-only)"),
             ("validate", "Validasi Setup / Checklist Sebelum Entry (--validate-setup)"),
         ]
         action = _prompt_choice(
+            active_io,
             "[Langkah 3/5] Mau ngapain? (Pilih Mode Tindakan):",
             action_options,
             default_index=0,
         )
-        click.echo("")
-
-        # Step 4: Timeframe & Parameter (Smart Defaults)
-        htf_interval = cfg.HTF_INTERVAL
-        mtf_interval = cfg.MTF_INTERVAL
-        ltf_interval = cfg.LTF_INTERVAL
-        htf_candles = cfg.DEFAULT_HTF_CANDLES
-        mtf_candles = cfg.DEFAULT_MTF_CANDLES
-        ltf_candles = cfg.DEFAULT_LTF_CANDLES
-        swing_lookback = cfg.DEFAULT_SWING_LOOKBACK
-
-        candles_only = False
-        review_interval = cfg.DEFAULT_REVIEW_INTERVAL
-        review_candles = cfg.DEFAULT_REVIEW_CANDLES
-        review_direction: str | None = None
-        review_entry: float | None = None
-        review_entry2: float | None = None
-        review_sl: float | None = None
-        review_tp: float | None = None
-        review_tp2: float | None = None
-        review_outcome: str | None = None
-        review_notes: str | None = None
-        review_exit: float | None = None     # Level Exit / Harga Hit riil
-
-        validate_setup = False
-        entry_price: float | None = None
-        entry2_price: float | None = None
-        tp_price: float | None = None
-        tp2_price: float | None = None
-        sl_price: float | None = None
-        order_status: str | None = None
-        validate_interval = cfg.DEFAULT_VALIDATE_INTERVAL
-        validate_candles = cfg.DEFAULT_VALIDATE_CANDLES
-
-        selected_preset: str | None = cfg.DEFAULT_PRESET
-        qt_assessment = None
+        active_io.echo("")
 
         if action == "prompt":
-            click.secho("[Langkah 4/5] Pengaturan Timeframe & Template Gaya Trading:", fg="yellow", bold=True)
-            step_now = datetime.now(timezone.utc)
-            step_snap, _ = describe_qt_moment(step_now, local_tz=local_tz)
-            click.secho(f"  Konteks QT saat ini: {format_qt_status_line(step_snap)}", fg="cyan")
-            preset_options = [
-                ("intraday", "Intraday Konservatif (1d / 1h / 15m) - Target PDH/PDL, filter noise"),
-                ("sniper", "Intraday Sniper / Killzone (4h / 1h / 5m) - Cepat tanggap 4H, entry presisi 5m tight SL"),
-                ("balanced", "Intraday Seimbang (4h / 1h / 15m) - Rasio harmonis 4x fraktal"),
-                ("swing", "Swing Trading (1d / 4h / 1h) - Trend makro beberapa hari s.d. minggu"),
-                ("scalp", "Scalping Cepat (1h / 15m / 5m) - Eksekusi menit, session extremes"),
-                ("custom", "Kustom Timeframe - Tentukan HTF, MTF, dan LTF sendiri"),
-            ]
-            preset_assessments: dict[str, QuarterlyAssessment] = {}
-            if provider != "csv":
-                for p_key in cfg.TIMEFRAME_PRESETS:
-                    p_ass, _ = evaluate_qt_timing(
-                        step_now,
-                        preset=p_key,
-                        provider=provider,
-                        local_tz=local_tz,
-                    )
-                    preset_assessments[p_key] = p_ass
-
-            chosen_style = _prompt_preset_choice(
-                "Pilih Template Gaya Trading:",
-                preset_options,
-                default_index=0,
-                snap=step_snap,
-                provider=provider,
-                assessments=preset_assessments,
+            mode_opts = _collect_prompt_options(
+                active_io, provider=prov_sym.provider, local_tz=local_tz
             )
-            if chosen_style != "custom":
-                selected_preset = chosen_style
-                htf_interval, mtf_interval, ltf_interval = cfg.TIMEFRAME_PRESETS[chosen_style]
-                click.echo(f"  * Template aktif: {click.style(chosen_style.upper(), fg='cyan', bold=True)} ({htf_interval} / {mtf_interval} / {ltf_interval})")
-                if provider != "csv":
-                    qt_assessment = preset_assessments.get(chosen_style)
-                    if qt_assessment is None:
-                        qt_assessment, _ = evaluate_qt_timing(
-                            step_now,
-                            preset=selected_preset,
-                            provider=provider,
-                            local_tz=local_tz,
-                        )
-                    _print_qt_assessment_box(qt_assessment)
-            else:
-                selected_preset = None
-                htf_interval = click.prompt("HTF interval (e.g. 1d, 4h)", default=htf_interval)
-                mtf_interval = click.prompt("MTF interval (e.g. 4h, 2h)", default=mtf_interval)
-                ltf_interval = click.prompt("LTF interval (e.g. 1h, 15m)", default=ltf_interval)
-                swing_lookback = int(click.prompt("Swing lookback N (ganjil >= 3)", type=int, default=swing_lookback))
-                if provider != "csv":
-                    inferred = infer_preset_from_intervals(
-                        htf_interval, mtf_interval, ltf_interval
-                    )
-                    if inferred is not None:
-                        qt_assessment, _ = evaluate_qt_timing(
-                            step_now,
-                            preset=inferred,
-                            provider=provider,
-                            local_tz=local_tz,
-                        )
-                        _print_qt_assessment_box(qt_assessment)
-
         elif action == "review":
-            candles_only = True
-            click.secho("[Langkah 4/5] Pengaturan Review Pasca-Trade:", fg="yellow", bold=True)
-            click.echo(f"  Setelan default: Interval {click.style(review_interval, fg='cyan')}, Jumlah {click.style(str(review_candles), fg='cyan')} candle")
-            use_default_review = click.confirm(
-                click.style("Gunakan setelan default di atas?", fg="bright_white"),
-                default=True,
-            )
-            if not use_default_review:
-                review_interval = click.prompt("Interval candle (e.g. 1h, 15m, 4h)", default=review_interval)
-                review_candles = click.prompt("Jumlah closed candle yang diekspor", type=int, default=review_candles)
+            mode_opts = _collect_review_options(active_io)
+        else:
+            collected_val = _collect_validate_options(active_io)
+            if collected_val is None:
+                return
+            mode_opts = collected_val
 
-            click.echo("")
-            fill_journal = click.confirm(
-                click.style("Ingin melengkapi jurnal & evaluasi trade sekarang? (Tekan Enter jika Ya)", fg="bright_white", bold=True),
-                default=True,
-            )
-            if fill_journal:
-                click.secho("  --- Input Data Jurnal & Evaluasi Trade ---", fg="cyan")
-                dir_opts = [
-                    ("long", "Long (Beli / Naik)"),
-                    ("short", "Short (Jual / Turun)"),
-                ]
-                review_direction = _prompt_choice("Arah Posisi:", dir_opts, default_index=0)
-
-                entry_input = click.prompt(
-                    "Level Entry (harga masuk, kosongkan jika belum ada)",
-                    default="",
-                    show_default=False,
-                ).strip()
-                review_entry, review_entry2 = _parse_dual_float_input(entry_input)
-
-                sl_input = click.prompt(
-                    "Stop Loss (SL) (opsional, kosongkan jika belum ada)",
-                    default="",
-                    show_default=False,
-                ).strip()
-                review_sl, _ = _parse_dual_float_input(sl_input)
-
-                tp_input = click.prompt(
-                    "Take Profit (TP) (opsional, kosongkan jika belum ada)",
-                    default="",
-                    show_default=False,
-                ).strip()
-                review_tp, review_tp2 = _parse_dual_float_input(tp_input)
-
-                # Verifikasi konsistensi trade plan secara proaktif jika data esensial diisi
-                if review_entry is not None and (review_sl is not None or review_tp is not None):
-                    try:
-                        from .trade_plan import build_trade_plan
-                        build_trade_plan(
-                            entry1=review_entry,
-                            entry2=review_entry2,
-                            tp1=review_tp,
-                            tp2=review_tp2,
-                            sl=review_sl,
-                            direction=review_direction,
-                        )
-                    except SmcPromptError as err:
-                        click.secho(f"  [!] Perhatian susunan setup: {err}", fg="yellow")
-
-                outcome_opts = [
-                    ("Hit TP", "Hit TP (Target Profit Tercapai)"),
-                    ("Hit SL", "Hit SL (Stop Loss Kena)"),
-                    ("BE", "BE (Break-Even / Impas)"),
-                    ("Cut Manual", "Cut Manual (Ditutup Manual Sebelum TP/SL)"),
-                ]
-                review_outcome = _prompt_choice("Hasil Akhir Trade:", outcome_opts, default_index=0)
-
-                # Prompt Level Exit / Harga Hit dengan smart default berbasis outcome
-                exit_default = ""
-                exit_default_hint = "kosongkan jika belum ada"
-                if review_outcome == "Hit TP" and review_tp is not None:
-                    exit_default = str(review_tp)
-                    exit_default_hint = f"default TP = {review_tp}"
-                elif review_outcome == "Hit SL" and review_sl is not None:
-                    exit_default = str(review_sl)
-                    exit_default_hint = f"default SL = {review_sl}"
-                elif review_outcome == "BE" and review_entry is not None:
-                    exit_default = str(review_entry)
-                    exit_default_hint = f"default Entry = {review_entry}"
-
-                exit_prompt_label = f"Level Exit / Harga Hit ({exit_default_hint})"
-                exit_input = click.prompt(
-                    exit_prompt_label,
-                    default=exit_default,
-                    show_default=bool(exit_default),
-                ).strip()
-                if exit_input:
-                    try:
-                        review_exit = float(exit_input)
-                    except ValueError:
-                        review_exit = None
-
-                notes_input = click.prompt(
-                    "Evaluasi / Catatan (misal: reaksi harga di FVG, liquidity sweep, dll.)",
-                    default="",
-                    show_default=False,
-                ).strip()
-                if notes_input:
-                    review_notes = notes_input
-
-        elif action == "validate":
-            validate_setup = True
-            click.secho("[Langkah 4/5] Parameter Setup Validasi (SMC v2):", fg="yellow", bold=True)
-            while True:
-                entry_price = click.prompt("Harga Rencana Entry 1 (Aggressive / Proximal Edge)", type=float)
-
-                e2_input = click.prompt(
-                    "Harga Rencana Entry 2 (Moderate / 50% CE/MT, opsional - Enter jika single entry)",
-                    default="",
-                    show_default=False,
-                ).strip()
-                if e2_input:
-                    try:
-                        entry2_price = float(e2_input)
-                    except ValueError:
-                        entry2_price = None
-                else:
-                    entry2_price = None
-
-                tp_price = click.prompt("Harga Target TP1 (Nearest DOL)", type=float)
-
-                tp2_input = click.prompt(
-                    "Harga Target TP2 (Main DOL, opsional - Enter jika tidak ada)",
-                    default="",
-                    show_default=False,
-                ).strip()
-                if tp2_input:
-                    try:
-                        tp2_price = float(tp2_input)
-                    except ValueError:
-                        tp2_price = None
-                else:
-                    tp2_price = None
-
-                sl_input = click.prompt("Harga Stop Loss (opsional, kosongkan jika belum ada)", default="", show_default=False).strip()
-                if sl_input:
-                    try:
-                        sl_price = float(sl_input)
-                    except ValueError:
-                        sl_price = None
-                else:
-                    sl_price = None
-
-                # Verifikasi konsistensi hierarki harga secara proaktif
-                try:
-                    from .trade_plan import build_trade_plan
-                    build_trade_plan(
-                        entry1=entry_price,
-                        entry2=entry2_price,
-                        tp1=tp_price,
-                        tp2=tp2_price,
-                        sl=sl_price,
-                    )
-                    break
-                except SmcPromptError as err:
-                    click.echo("")
-                    click.secho(f"[!] Parameter setup tidak valid: {err}", fg="bright_red", bold=True)
-                    click.secho("    Tips: Pastikan jumlah digit/desimal konsisten dan posisi SL/TP logis terhadap Entry.", fg="yellow")
-                    retry = click.confirm(
-                        click.style("    Masukkan ulang parameter setup?", fg="bright_white", bold=True),
-                        default=True,
-                    )
-                    if not retry:
-                        click.secho("Proses dibatalkan oleh pengguna.", fg="yellow")
-                        return
-                    click.echo("")
-
-            status_opts = [
-                ("unfilled", "Belum Terjemput (Limit order pending di bursa)"),
-                ("partial", "Terisi Sebagian (Entry 1 aktif 40%, Entry 2 pending 60%)"),
-                ("filled", "Sudah Terjemput (Posisi sedang aktif / running)"),
-            ]
-            order_status = _prompt_choice("Status Order Anda:", status_opts, default_index=0)
-
-            use_default_val = click.confirm(
-                f"Gunakan interval default ({validate_interval}, {validate_candles} candle)?",
-                default=True,
-            )
-            if not use_default_val:
-                validate_interval = click.prompt("Interval validasi (e.g. 15m, 5m, 1h)", default=validate_interval)
-                validate_candles = click.prompt("Jumlah candle validasi", type=int, default=validate_candles)
-
-        click.echo("")
-
-        # Step 5: Output Preference
-        click.secho("[Langkah 5/5] Opsi Tampilan Terminal:", fg="yellow", bold=True)
-        print_stdout = click.confirm(
-            click.style("Tampilkan seluruh isi teks prompt ke layar terminal (stdout)?", fg="bright_white"),
+        active_io.echo("")
+        active_io.secho("[Langkah 5/5] Opsi Tampilan Terminal:", fg="yellow", bold=True)
+        print_stdout = active_io.confirm(
+            active_io.style("Tampilkan seluruh isi teks prompt ke layar terminal (stdout)?", fg="bright_white"),
             default=False,
         )
-        click.echo("")
+        active_io.echo("")
 
-        actual_provider = cfg.PROVIDER_BINANCE if provider == "csv" else provider
-        resolved_entry = review_entry if action == "review" else entry_price
-        resolved_entry2 = review_entry2 if action == "review" else entry2_price
-        resolved_tp = review_tp if action == "review" else tp_price
-        resolved_tp2 = review_tp2 if action == "review" else tp2_price
-        resolved_sl = review_sl if action == "review" else sl_price
-        resolved_direction = review_direction if action == "review" else None
+        actual_provider = cfg.PROVIDER_BINANCE if prov_sym.provider == "csv" else prov_sym.provider
+        resolved_entry = mode_opts.review_entry if action == "review" else mode_opts.entry_price
+        resolved_entry2 = mode_opts.review_entry2 if action == "review" else mode_opts.entry2_price
+        resolved_tp = mode_opts.review_tp if action == "review" else mode_opts.tp_price
+        resolved_tp2 = mode_opts.review_tp2 if action == "review" else mode_opts.tp2_price
+        resolved_sl = mode_opts.review_sl if action == "review" else mode_opts.sl_price
+        resolved_direction = mode_opts.review_direction if action == "review" else None
 
         request = RunRequest(
-            symbol=symbol,
-            preset=selected_preset,
-            htf_candles=htf_candles,
-            mtf_candles=mtf_candles,
-            ltf_candles=ltf_candles,
-            htf_interval=htf_interval,
-            mtf_interval=mtf_interval,
-            ltf_interval=ltf_interval,
-            swing_lookback=swing_lookback,
+            symbol=prov_sym.symbol,
+            preset=mode_opts.selected_preset,
+            htf_candles=mode_opts.htf_candles,
+            mtf_candles=mode_opts.mtf_candles,
+            ltf_candles=mode_opts.ltf_candles,
+            htf_interval=mode_opts.htf_interval,
+            mtf_interval=mode_opts.mtf_interval,
+            ltf_interval=mode_opts.ltf_interval,
+            swing_lookback=mode_opts.swing_lookback,
             distance_reference=cfg.DISTANCE_REFERENCE_NEAREST,
             include_atr=True,
             output_dir=cfg.DEFAULT_OUTPUT_DIR,
             print_stdout=print_stdout,
             base_urls=cfg.DEFAULT_BASE_URLS,
-            input_csv=input_csv,
+            input_csv=prov_sym.input_csv,
             provider=actual_provider,
-            credentials=ProviderCredentials(
-                twelvedata_key=twelvedata_key,
-                oanda_token=oanda_token,
-                oanda_account_id=oanda_account_id,
-                oanda_env=oanda_env,
-                mt5_files_dir=mt5_files_dir,
-                mt5_symbol_suffix=mt5_symbol_suffix,
-            ),
-            candles_only=candles_only,
-            review_interval=review_interval,
-            review_candles=review_candles,
-            validate_setup=validate_setup,
+            credentials=creds_choice.credentials,
+            candles_only=mode_opts.candles_only,
+            review_interval=mode_opts.review_interval,
+            review_candles=mode_opts.review_candles,
+            validate_setup=mode_opts.validate_setup,
             entry=resolved_entry,
             entry2=resolved_entry2,
             tp=resolved_tp,
             tp2=resolved_tp2,
             sl=resolved_sl,
             direction=resolved_direction,
-            outcome=review_outcome,
-            notes=review_notes,
-            exit_price=review_exit,
-            order_status=order_status,
-            validate_interval=validate_interval,
-            validate_candles=validate_candles,
+            outcome=mode_opts.review_outcome,
+            notes=mode_opts.review_notes,
+            exit_price=mode_opts.review_exit,
+            order_status=mode_opts.order_status,
+            validate_interval=mode_opts.validate_interval,
+            validate_candles=mode_opts.validate_candles,
             local_tz=local_tz,
             emit_qt_warning=False,
         )
 
-        # Rakit perintah CLI satu baris langsung dari RunRequest
         one_liner = format_cli_command(request)
+        _print_wizard_summary(
+            active_io,
+            raw_provider=prov_sym.provider,
+            symbol=prov_sym.symbol,
+            creds=creds_choice.credentials,
+            mode_opts=mode_opts,
+            one_liner=one_liner,
+        )
 
-        # Summary box
-        click.secho("=" * 70, fg="cyan", bold=True)
-        click.secho("  RINGKASAN PENGATURAN", fg="bright_white", bold=True)
-        click.secho("=" * 70, fg="cyan", bold=True)
-        click.echo(f"  * Sumber Data    : {click.style(cfg.provider_label(provider) if provider != 'csv' else 'Offline CSV', fg='bright_yellow', bold=True)}")
-        if provider == cfg.PROVIDER_TWELVEDATA:
-            key_status = "Tersedia (via .env/environment)" if not twelvedata_key else "Diberikan secara manual"
-            click.echo(f"  * Twelve Data Key: {click.style(key_status, fg='cyan')}")
-        elif provider == cfg.PROVIDER_OANDA:
-            token_status = "Tersedia (via .env/environment)" if not oanda_token else "Diberikan secara manual"
-            click.echo(f"  * Token OANDA    : {click.style(token_status, fg='cyan')}")
-        elif provider == cfg.PROVIDER_MT5:
-            shown_dir = mt5_files_dir or os.environ.get("MT5_FILES_DIR", "").strip() or cfg.default_mt5_files_dir()
-            click.echo(f"  * MT5 Files Dir  : {click.style(shown_dir, fg='cyan')}")
-            if mt5_symbol_suffix:
-                click.echo(f"  * MT5 Suffix     : {click.style(mt5_symbol_suffix, fg='cyan')}")
-        click.echo(f"  * Simbol Aset    : {click.style(symbol, fg='bright_green', bold=True)}")
-        action_label = "SMC/ICT Prompt Generator" if action == "prompt" else ("Review Pasca-Trade" if action == "review" else "Validasi Setup")
-        click.echo(f"  * Mode Tindakan  : {click.style(action_label, fg='bright_white')}")
-        if action == "prompt":
-            preset_badge = f" [{selected_preset.upper()}]" if selected_preset else " [CUSTOM]"
-            click.echo(f"  * Timeframes     : HTF={htf_interval} ({htf_candles}c) | MTF={mtf_interval} ({mtf_candles}c) | LTF={ltf_interval} ({ltf_candles}c){preset_badge}")
-            if qt_assessment is not None:
-                _, qt_color = _QT_LEVEL_STYLES.get(qt_assessment.level, ("INFO", "bright_cyan"))
-                click.echo(f"  * Timing QT      : {click.style(f'[{qt_assessment.level}] {qt_assessment.headline}', fg=qt_color, bold=True)}")
-        elif action == "review":
-            click.echo(f"  * Interval/Count : {review_interval} ({review_candles} candles)")
-            if review_direction or review_entry is not None or review_outcome or review_exit is not None:
-                parts = []
-                if review_direction:
-                    parts.append(f"Arah={review_direction.capitalize()}")
-                if review_entry is not None:
-                    e_str = f"{review_entry}" if review_entry2 is None else f"{review_entry}/{review_entry2}"
-                    parts.append(f"Entry={e_str}")
-                if review_sl is not None:
-                    parts.append(f"SL={review_sl}")
-                if review_tp is not None:
-                    tp_str = f"{review_tp}" if review_tp2 is None else f"{review_tp}/{review_tp2}"
-                    parts.append(f"TP={tp_str}")
-                if review_exit is not None:
-                    parts.append(f"Exit={review_exit}")
-                if review_outcome:
-                    parts.append(f"Hasil={review_outcome}")
-                click.echo(f"  * Jurnal Trade   : {' | '.join(parts)}")
-            if review_notes:
-                preview = review_notes if len(review_notes) <= 50 else review_notes[:47] + "..."
-                click.echo(f"  * Catatan        : {preview}")
-        elif action == "validate":
-            e2_desc = f", Entry2={entry2_price}" if entry2_price is not None else ""
-            tp2_desc = f", TP2={tp2_price}" if tp2_price is not None else ""
-            click.echo(f"  * Setup Params   : Entry1={entry_price}{e2_desc}, TP1={tp_price}{tp2_desc}, SL={sl_price or '-'}, Status={order_status}")
-        click.echo(f"  * Output         : File di folder output/ & Otomatis Copy ke Clipboard")
-        click.secho("-" * 70, fg="cyan")
-        click.echo("  Tips: Perintah one-liner yang ekuivalen:")
-        click.secho(f"    {one_liner}", fg="bright_cyan", bold=True)
-        click.secho("=" * 70, fg="cyan", bold=True)
-        click.echo("")
-
-        execute = click.confirm(
-            click.style("Jalankan analisis sekarang?", fg="bright_white", bold=True),
+        execute = active_io.confirm(
+            active_io.style("Jalankan analisis sekarang?", fg="bright_white", bold=True),
             default=True,
         )
         if not execute:
-            click.secho("Proses dibatalkan oleh pengguna.", fg="yellow")
+            active_io.secho("Proses dibatalkan oleh pengguna.", fg="yellow")
             return
 
-        click.echo("")
-        click.secho(f"[*] Menjalankan analisis untuk {symbol} via {cfg.provider_label(provider) if provider != 'csv' else 'Offline CSV'}...", fg="green", bold=True)
-
+        active_io.echo("")
+        src_label = cfg.provider_label(prov_sym.provider) if prov_sym.provider != "csv" else "Offline CSV"
+        active_io.secho(
+            f"[*] Menjalankan analisis untuk {prov_sym.symbol} via {src_label}...",
+            fg="green",
+            bold=True,
+        )
         runner(request)
-        click.secho("\n[+] Selesai! Prompt siap dipaste (Ctrl+V) ke AI kesayangan Anda.", fg="bright_green", bold=True)
+        active_io.secho("\n[+] Selesai! Prompt siap dipaste (Ctrl+V) ke AI kesayangan Anda.", fg="bright_green", bold=True)
 
     except (click.Abort, KeyboardInterrupt):
-        click.echo("")
-        click.secho("Operasi dibatalkan (Ctrl+C).", fg="yellow")
+        active_io.echo("")
+        active_io.secho("Operasi dibatalkan (Ctrl+C).", fg="yellow")
         sys.exit(0)
     except SmcPromptError as exc:
-        click.echo("")
-        click.secho(f"[!] Error: {exc}", fg="bright_red", bold=True)
+        active_io.echo("")
+        active_io.secho(f"[!] Error: {exc}", fg="bright_red", bold=True)
         sys.exit(exit_code_for(exc))
     except Exception as exc:  # pragma: no cover - defensive
-        click.echo("")
-        click.secho(f"[!] Kesalahan tak terduga: {exc}", fg="bright_red", bold=True)
+        active_io.echo("")
+        active_io.secho(f"[!] Kesalahan tak terduga: {exc}", fg="bright_red", bold=True)
         sys.exit(1)

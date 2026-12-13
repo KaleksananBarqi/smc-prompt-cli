@@ -8,12 +8,69 @@ module.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from pathlib import Path
+from datetime import datetime
+from decimal import Decimal
 from typing import Sequence
 
 from .errors import ConfigError
+from .formatting import (
+    MAX_PRICE_DECIMALS,
+    PriceFormat,
+    decimals_from_tick_size,
+    fmt_atr,
+    fmt_atr_distance,
+    fmt_atr_pct,
+    fmt_distance,
+    fmt_generated_at,
+    fmt_htf_date,
+    fmt_ltf_datetime,
+    fmt_output_stamp,
+    fmt_output_stamp_hyphen,
+    fmt_price,
+    fmt_ratio,
+    fmt_relative_volume,
+    fmt_status_with_recency,
+    fmt_volume,
+    price_decimals,
+)
+from .providers_catalog import (
+    BITUNIX_HOST,
+    BITUNIX_INTERVAL_MAP,
+    CRYPTO_FAILOVER_CHAIN,
+    DEFAULT_BASE_URLS,
+    DEFAULT_MT5_TIMEOUT_SECONDS,
+    EXCHANGE_INFO_PATH,
+    FALLBACK_TICK_DECIMALS,
+    GATE_HOST,
+    GATE_INTERVAL_MAP,
+    KLINES_PATH,
+    MEXC_HOST,
+    MEXC_INTERVAL_MAP,
+    MT5_INTERVAL_MAP,
+    OANDA_ENV_LIVE,
+    OANDA_ENV_PRACTICE,
+    OANDA_ENVS,
+    OANDA_HOSTS,
+    OANDA_INTERVAL_MAP,
+    PROVIDER_BINANCE,
+    PROVIDER_BITUNIX,
+    PROVIDER_GATE,
+    PROVIDER_LABELS,
+    PROVIDER_MEXC,
+    PROVIDER_MT5,
+    PROVIDER_OANDA,
+    PROVIDER_SYMBOLS,
+    PROVIDER_TWELVEDATA,
+    PROVIDERS,
+    TICKER_PRICE_PATH,
+    TIME_PATH,
+    TWELVEDATA_HOST,
+    TWELVEDATA_INTERVAL_MAP,
+    default_mt5_files_dir,
+    provider_interval,
+    provider_label,
+    provider_symbol,
+)
 
 # --------------------------------------------------------------------------
 # Intervals / endpoint paths (no API key, read-only public market data only)
@@ -155,300 +212,6 @@ def is_intraday_interval(interval: str) -> bool:
 
     return interval.strip() not in DAILY_OR_ABOVE_INTERVALS
 
-
-KLINES_PATH: str = "/fapi/v1/klines"
-TICKER_PRICE_PATH: str = "/fapi/v1/ticker/price"
-EXCHANGE_INFO_PATH: str = "/fapi/v1/exchangeInfo"
-#: Binance server time (``GET /fapi/v1/time``). Preferring the exchange clock
-#: over the host clock keeps ``is_closed`` and ``GENERATED_AT_UTC`` immune to a
-#: skewed local clock. See ``data_fetcher.fetch_server_time``.
-TIME_PATH: str = "/fapi/v1/time"
-
-# --------------------------------------------------------------------------
-# Base URL fallback list (orchestrator decision, see brief §3 notes)
-# --------------------------------------------------------------------------
-
-#: Approved public hosts, tried in order. Fail over on connection errors,
-#: HTTP 451 (geo-block) and HTTP 403. Overridable constant.
-DEFAULT_BASE_URLS: tuple[str, ...] = (
-    "https://fapi.binance.com",
-)
-
-# --------------------------------------------------------------------------
-# Data providers (Binance / Twelve Data / OANDA)
-# --------------------------------------------------------------------------
-# The analysis pipeline is provider-agnostic: it consumes ``Sequence[Candle]``.
-# A provider is any class exposing the fetcher-parity seam
-# (``validate_symbol`` / ``fetch_klines`` / ``fetch_current_price`` /
-# ``fetch_server_time`` / ``price_notes`` / ``with_now``). Binance is the
-# default; the FX/metal providers make spot XAUUSD analyzable, which Binance
-# ST> cannot serve (no fiat/metal instruments listed).
-
-PROVIDER_BINANCE: str = "binance"
-PROVIDER_BITUNIX: str = "bitunix"
-PROVIDER_MEXC: str = "mexc"
-PROVIDER_GATE: str = "gate"
-PROVIDER_TWELVEDATA: str = "twelvedata"
-PROVIDER_OANDA: str = "oanda"
-PROVIDER_MT5: str = "mt5"
-PROVIDERS: tuple[str, ...] = (
-    PROVIDER_BINANCE,
-    PROVIDER_BITUNIX,
-    PROVIDER_MEXC,
-    PROVIDER_GATE,
-    PROVIDER_TWELVEDATA,
-    PROVIDER_OANDA,
-    PROVIDER_MT5,
-)
-
-#: Urutan prioritas rantai failover otomatis untuk provider crypto publik (USDT-M Futures).
-CRYPTO_FAILOVER_CHAIN: tuple[str, ...] = (
-    PROVIDER_BINANCE,
-    PROVIDER_BITUNIX,
-    PROVIDER_MEXC,
-    PROVIDER_GATE,
-)
-
-#: Human-readable provider names used in messages / the prompt banner.
-PROVIDER_LABELS: dict[str, str] = {
-    PROVIDER_BINANCE: "Binance",
-    PROVIDER_BITUNIX: "Bitunix",
-    PROVIDER_MEXC: "MEXC",
-    PROVIDER_GATE: "Gate.io",
-    PROVIDER_TWELVEDATA: "Twelve Data",
-    PROVIDER_OANDA: "OANDA",
-    PROVIDER_MT5: "MetaTrader 5 (Local)",
-}
-
-#: Canonical interval -> Bitunix ``interval`` parameter.
-BITUNIX_INTERVAL_MAP: dict[str, str] = {
-    "1m": "1m",
-    "5m": "5m",
-    "15m": "15m",
-    "30m": "30m",
-    "1h": "1h",
-    "2h": "2h",
-    "4h": "4h",
-    "6h": "6h",
-    "8h": "8h",
-    "12h": "12h",
-    "1d": "1d",
-    "3d": "3d",
-    "1w": "1w",
-}
-
-#: Canonical interval -> MEXC Futures ``interval`` parameter.
-MEXC_INTERVAL_MAP: dict[str, str] = {
-    "1m": "Min1",
-    "5m": "Min5",
-    "15m": "Min15",
-    "30m": "Min30",
-    "1h": "Min60",
-    "4h": "Hour4",
-    "8h": "Hour8",
-    "1d": "Day1",
-    "1w": "Week1",
-    "1M": "Month1",
-}
-
-#: Canonical interval -> Gate.io Futures ``interval`` parameter.
-GATE_INTERVAL_MAP: dict[str, str] = {
-    "1m": "1m",
-    "3m": "3m",
-    "5m": "5m",
-    "15m": "15m",
-    "30m": "30m",
-    "1h": "1h",
-    "2h": "2h",
-    "4h": "4h",
-    "6h": "6h",
-    "8h": "8h",
-    "12h": "12h",
-    "1d": "1d",
-    "7d": "7d",
-    "1w": "1w",
-    "30d": "30d",
-}
-
-#: Canonical (Binance-style) interval -> Twelve Data ``interval`` parameter.
-#: Twelve Data natively supports ``4h`` so the default trio maps 1:1.
-TWELVEDATA_INTERVAL_MAP: dict[str, str] = {
-    "1m": "1min",
-    "5m": "5min",
-    "15m": "15min",
-    "30m": "30min",
-    "1h": "1h",
-    "2h": "2h",
-    "4h": "4h",
-    "1d": "1day",
-    "1w": "1week",
-    "1M": "1month",
-}
-
-#: Canonical interval -> OANDA v20 ``granularity``. OANDA natively supports H4
-#: so the default trio maps 1:1.
-OANDA_INTERVAL_MAP: dict[str, str] = {
-    "1m": "M1",
-    "5m": "M5",
-    "15m": "M15",
-    "30m": "M30",
-    "1h": "H1",
-    "4h": "H4",
-    "1d": "D",
-    "1w": "W",
-    "1M": "M",
-}
-
-#: Pemetaan interval kanonis -> token timeframe MQL5 pada MetaTrader 5 Lokal.
-MT5_INTERVAL_MAP: dict[str, str] = {
-    "1m": "M1",
-    "5m": "M5",
-    "15m": "M15",
-    "30m": "M30",
-    "1h": "H1",
-    "2h": "H2",
-    "4h": "H4",
-    "6h": "H6",
-    "8h": "H8",
-    "12h": "H12",
-    "1d": "D1",
-    "1w": "W1",
-    "1M": "MN1",
-}
-
-#: Batas waktu tunggu default (detik) untuk respons bridge file-based MT5.
-DEFAULT_MT5_TIMEOUT_SECONDS: float = 10.0
-
-
-def default_mt5_files_dir() -> str:
-    """Kembalikan lokasi default direktori ``MQL5/Files`` pada instalasi MT5 Wine."""
-
-    return str(
-        Path.home()
-        / ".wine"
-        / "drive_c"
-        / "Program Files"
-        / "MetaTrader 5"
-        / "MQL5"
-        / "Files"
-    )
-
-#: Default Bitunix Futures host.
-BITUNIX_HOST: str = "https://fapi.bitunix.com"
-
-#: Default MEXC Futures host.
-MEXC_HOST: str = "https://api.mexc.com"
-
-#: Default Gate.io Futures host.
-GATE_HOST: str = "https://api.gateio.ws"
-
-#: Default OANDA v20 host. ``practice`` (demo) is the default because a free
-#: practice account is enough to read candles; ``live`` needs a funded account.
-OANDA_ENV_PRACTICE: str = "practice"
-OANDA_ENV_LIVE: str = "live"
-OANDA_ENVS: tuple[str, ...] = (OANDA_ENV_PRACTICE, OANDA_ENV_LIVE)
-OANDA_HOSTS: dict[str, str] = {
-    OANDA_ENV_PRACTICE: "https://api-fxpractice.oanda.com",
-    OANDA_ENV_LIVE: "https://api-fxtrade.oanda.com",
-}
-
-#: Default Twelve Data host.
-TWELVEDATA_HOST: str = "https://api.twelvedata.com"
-
-#: Canonical symbol -> provider spelling, for instruments whose provider code is
-#: not derivable by the generic FX heuristic (see :func:`provider_symbol`).
-PROVIDER_SYMBOLS: dict[str, dict[str, str]] = {
-    PROVIDER_TWELVEDATA: {"XAUUSD": "XAU/USD"},
-    PROVIDER_OANDA: {"XAUUSD": "XAU_USD"},
-}
-
-#: Price precision used when a provider has no exchange ``tickSize`` metadata.
-#: Spot XAUUSD quotes on 2 decimals at every mainstream venue.
-FALLBACK_TICK_DECIMALS: int = 2
-
-#: The provider display name reaches the prompt through the ``{{provider}}``
-#: render variable (see ``template_renderer.PROVIDER_NAME_VAR``) rather than a
-#: placeholder, so one byte-frozen template serves Binance, Twelve Data and
-#: OANDA. The mapping itself lives in :data:`PROVIDER_LABELS`.
-
-
-def provider_label(provider: str) -> str:
-    """Human-readable provider name (falls back to the raw slug)."""
-
-    return PROVIDER_LABELS.get(provider, provider)
-
-
-def provider_symbol(provider: str, symbol: str) -> str:
-    """Map a canonical uppercase symbol to the provider's instrument code.
-
-    Binance and Bitunix use the canonical spelling verbatim (e.g. ``BTCUSDT``).
-    MEXC and Gate Futures use underscore delimiters (e.g. ``BTC_USDT``).
-    The FX providers accept a separated form (``XAU/USD`` for Twelve Data,
-    ``XAU_USD`` for OANDA); the explicit :data:`PROVIDER_SYMBOLS` table covers
-    the metallic pairs, and a deterministic 6-letter FX heuristic (``EURUSD`` ->
-    ``EUR/USD`` / ``EUR_USD``) covers the common currency majors. Anything else
-    is passed through verbatim so a caller can supply the provider's own instrument code.
-    """
-
-    normalized = (symbol or "").strip().upper()
-    if provider == PROVIDER_MT5:
-        return (symbol or "").strip()
-    if provider in (PROVIDER_BINANCE, PROVIDER_BITUNIX):
-        return normalized
-
-    if provider in (PROVIDER_MEXC, PROVIDER_GATE):
-        if "_" in normalized:
-            return normalized
-        for suffix in ("USDT", "USDC", "USD", "BUSD"):
-            if normalized.endswith(suffix) and len(normalized) > len(suffix):
-                base = normalized[:-len(suffix)]
-                return f"{base}_{suffix}"
-        if len(normalized) == 6 and normalized.isalpha():
-            return f"{normalized[:3]}_{normalized[3:]}"
-        return normalized
-
-    explicit = PROVIDER_SYMBOLS.get(provider, {})
-    if normalized in explicit:
-        return explicit[normalized]
-
-    if len(normalized) == 6 and normalized.isalpha():
-        separator = "/" if provider == PROVIDER_TWELVEDATA else "_"
-        return f"{normalized[:3]}{separator}{normalized[3:]}"
-    return normalized
-
-
-def provider_interval(provider: str, interval: str) -> str:
-    """Translate a canonical interval into the provider's interval token.
-
-    Raises :class:`~smc_prompt.errors.ConfigError` (exit 2) naming the flag and
-    the provider's full allowed set when the interval is unsupported there.
-    """
-
-    if provider == PROVIDER_BINANCE:
-        return interval
-
-    if provider == PROVIDER_BITUNIX:
-        table = BITUNIX_INTERVAL_MAP
-    elif provider == PROVIDER_MEXC:
-        table = MEXC_INTERVAL_MAP
-    elif provider == PROVIDER_GATE:
-        table = GATE_INTERVAL_MAP
-    elif provider == PROVIDER_TWELVEDATA:
-        table = TWELVEDATA_INTERVAL_MAP
-    elif provider == PROVIDER_OANDA:
-        table = OANDA_INTERVAL_MAP
-    elif provider == PROVIDER_MT5:
-        table = MT5_INTERVAL_MAP
-    else:  # pragma: no cover - guarded by build_config
-        return interval
-
-    try:
-        return table[interval]
-    except KeyError as exc:
-        raise ConfigError(
-            f"Provider '{provider_label(provider)}' does not support the "
-            f"interval '{interval}'. Allowed: " + ", ".join(table) + "."
-        ) from exc
 
 # --------------------------------------------------------------------------
 # Numeric defaults
@@ -603,230 +366,6 @@ DISTANCE_REFERENCES: tuple[str, ...] = (
     DISTANCE_REFERENCE_NEAREST,
     DISTANCE_REFERENCE_MOST_RECENT,
 )
-
-# --------------------------------------------------------------------------
-# Formatting primitives (byte-stable, spec §8.1)
-# --------------------------------------------------------------------------
-
-
-#: Highest precision Binance ever expresses (tickSize strings carry 8 dp).
-MAX_PRICE_DECIMALS: int = 8
-
-
-def price_decimals(value: Decimal | float | int | str) -> int:
-    """Decimals chosen by magnitude: >=1000 -> 2dp, >=1 -> 4dp, else 8dp."""
-
-    magnitude = abs(Decimal(str(value)))
-    if magnitude >= Decimal("1000"):
-        return 2
-    if magnitude >= Decimal("1"):
-        return 4
-    return 8
-
-
-def decimals_from_tick_size(
-    tick_size: Decimal | float | int | str | None,
-) -> int | None:
-    """Derive the number of price decimals from a Binance ``tickSize``.
-
-    ``PRICE_FILTER.tickSize`` arrives as a decimal string such as
-    ``0.01000000`` (-> 2), ``0.00000100`` (-> 6) or ``1.00000000`` (-> 0). The
-    trailing zeros are ignored by normalizing the value first. Returns ``None``
-    when the tick is absent/unparseable or non-positive, so callers fall back to
-    the documented magnitude-bucketed :func:`price_decimals` rule.
-    """
-
-    if tick_size is None:
-        return None
-    try:
-        tick = Decimal(str(tick_size))
-    except (InvalidOperation, ValueError):
-        return None
-    if not tick.is_finite() or tick <= 0:
-        return None
-    exponent = tick.normalize().as_tuple().exponent
-    if not isinstance(exponent, int) or exponent >= 0:
-        return 0
-    return min(-exponent, MAX_PRICE_DECIMALS)
-
-
-def fmt_price(value: Decimal | float | int | str) -> str:
-    """Render a price using the magnitude-based decimal rule."""
-
-    dec = Decimal(str(value))
-    return f"{dec:.{price_decimals(dec)}f}"
-
-
-def fmt_atr(value: Decimal | float | int | str) -> str:
-    """Render ATR as a volatility scale figure (spec §12 oracle: ``145.00``).
-
-    The frozen rendered example shows ``1850.00`` and ``145.00`` — 2 dp for
-    unit-scale values — whereas magnitude-based ``fmt_price`` would render 145
-    as ``145.0000``. Sub-unit values keep their magnitude-based precision so
-    low-priced pairs do not collapse to ``0.00``.
-    """
-
-    dec = Decimal(str(value))
-    dp = 2 if abs(dec) >= Decimal("1") else price_decimals(dec)
-    return f"{dec:.{dp}f}"
-
-
-def fmt_distance(current: Decimal, reference: Decimal) -> str:
-    """Render signed distance as ``{sign}{pct:.2f}% ({sign}{abs})``.
-
-    The absolute part uses the decimal precision implied by the *reference*
-    price magnitude (spec §8.2 example: ``-0.52% (-330.00)`` from a 63450.00
-    swing high, even though 330 itself is < 1000).
-    """
-
-    abs_val = Decimal(current) - Decimal(reference)
-    pct = (abs_val / Decimal(reference)) * Decimal("100")
-    sign = "+" if abs_val >= 0 else "-"
-    dp = price_decimals(reference)
-    return f"{sign}{abs(pct):.2f}% ({sign}{abs(abs_val):.{dp}f})"
-
-
-@dataclass(frozen=True)
-class PriceFormat:
-    """Price rendering bound to the symbol's tick size (spec §8.1).
-
-    ``tick_decimals`` is derived from Binance ``PRICE_FILTER.tickSize`` via
-    :func:`decimals_from_tick_size`. When it is ``None`` (tick unknown, e.g.
-    ``exchangeInfo`` unavailable) formatting falls back to the documented
-    magnitude-bucketed :func:`price_decimals` rule. Both paths are fully
-    deterministic; for the frozen BTCUSDT sample the tick-derived precision
-    (2 dp) equals the magnitude rule for every rendered value, so the artifact
-    is byte-identical.
-    """
-
-    tick_decimals: int | None = None
-
-    def decimals(self, value: Decimal | float | int | str) -> int:
-        """Decimals for ``value``: tick-derived when known, else magnitude."""
-
-        if self.tick_decimals is not None:
-            return self.tick_decimals
-        return price_decimals(value)
-
-    def fmt(self, value: Decimal | float | int | str) -> str:
-        """Render ``value`` at this format's precision."""
-
-        dec = Decimal(str(value))
-        return f"{dec:.{self.decimals(dec)}f}"
-
-    def fmt_distance(self, current: Decimal, reference: Decimal) -> str:
-        """Render signed distance using this format's precision."""
-
-        abs_val = Decimal(current) - Decimal(reference)
-        pct = (abs_val / Decimal(reference)) * Decimal("100")
-        sign = "+" if abs_val >= 0 else "-"
-        dp = self.decimals(reference)
-        return f"{sign}{abs(pct):.2f}% ({sign}{abs(abs_val):.{dp}f})"
-
-
-def fmt_ratio(value: Decimal | float | int | str) -> str:
-    """Render a plain multiplier (e.g. ``0.1``) for prose (byte-stable).
-
-    Uses ``format(Decimal(...), "f")`` so ``Decimal("0.1")`` renders as ``0.1``
-    rather than the magnitude-based ``fmt_price`` form ``0.10000000``.
-    """
-
-    return format(Decimal(str(value)), "f")
-
-
-def fmt_volume(value: Decimal | float | int | str) -> str:
-    """Render a raw-candle volume deterministically (byte-stable integer).
-
-    Volume is rounded to the nearest integer (ROUND_HALF_UP) to compress
-    token output while maintaining byte-stability.
-    """
-
-    d = Decimal(str(value))
-    return str(d.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-
-
-def fmt_relative_volume(value: Decimal | float | int | str) -> str:
-    """Render a relative-volume ratio (Phase 5, #16) as a plain ``xN.NN``.
-
-    Always 2 dp with a lowercase ``x`` prefix, e.g. ``x1.25``. Uses
-    ``format(Decimal, "f")`` so no scientific notation can ever appear and the
-    output is byte-stable.
-    """
-
-    return "x" + format(Decimal(str(value)).quantize(Decimal("0.01")), "f")
-
-
-def fmt_atr_pct(atr: Decimal, price: Decimal) -> str:
-    """Render ``ATR`` as a percent of ``price`` (Phase 5, #6), 2 dp.
-
-    Result shape is ``2.87% of price``. Callers must guard against a
-    non-positive price before calling (division by zero).
-    """
-
-    pct = (Decimal(atr) / Decimal(price)) * Decimal("100")
-    return f"{abs(pct):.2f}% of price"
-
-
-def fmt_atr_distance(
-    current: Decimal, reference: Decimal, atr: Decimal
-) -> str:
-    """Render an ATR-normalized distance (Phase 5, #6), 2 dp, e.g. ``x1.25``.
-
-    ``|current - reference| / atr``. Callers must guard ``atr == 0`` before
-    calling (division by zero); :func:`build_payload` emits a ``0.00``-safe
-    ``x0.00`` in that case instead.
-    """
-
-    ratio = (
-        abs(Decimal(current) - Decimal(reference)) / Decimal(atr)
-    ).quantize(Decimal("0.01"))
-    return "x" + format(ratio, "f")
-
-
-def fmt_htf_date(moment: datetime) -> str:
-    """HTF date format: ``%m-%d`` (UTC)."""
-
-    return moment.astimezone(timezone.utc).strftime("%m-%d")
-
-
-def fmt_ltf_datetime(moment: datetime) -> str:
-    """LTF datetime format: ``%m-%d %H:%M`` (UTC)."""
-
-    return moment.astimezone(timezone.utc).strftime("%m-%d %H:%M")
-
-
-def fmt_status_with_recency(
-    status: str, sweep_age_candles: int | None
-) -> str:
-    """Format token status level dengan umur sweep ``(Nc)`` bila statusnya berupa sweep."""
-
-    if status in ("wick_sweep", "reclaim_sweep") and sweep_age_candles is not None:
-        return f"{status}({sweep_age_candles}c)"
-    return status
-
-
-def fmt_generated_at(moment: datetime) -> str:
-    """``GENERATED_AT_UTC`` format: ``%Y-%m-%dT%H:%M:%SZ``."""
-
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-
-def fmt_output_stamp(moment: datetime) -> str:
-    """Output filename stamp: ``%Y%m%dT%H%M%SZ``."""
-
-    return moment.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-
-
-def fmt_output_stamp_hyphen(moment: datetime) -> str:
-    """UTC filename stamp: ``YYYY-MM-DD-HH-MM-SS-UTC`` (filesystem-safe).
-
-    Colons (illegal on Windows) and the ISO ``Z`` suffix are replaced by
-    hyphens and a literal ``UTC`` token, so the stem is safe on both Windows and
-    POSIX. The instant is always normalized to UTC before formatting.
-    """
-
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d-%H-%M-%S-UTC")
 
 
 # --------------------------------------------------------------------------

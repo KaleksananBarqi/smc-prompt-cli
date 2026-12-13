@@ -724,5 +724,68 @@ def test_interactive_wizard_csv_hides_live_badges_and_custom_stays_plain(
     assert "6. custom - Kustom Timeframe - Tentukan HTF, MTF, dan LTF sendiri" in captured
 
 
+class _FakeWizardIO:
+    """Adapter in-memory untuk menguji WizardIO seam tanpa monkeypatch global click."""
+
+    def __init__(self, *, prompts: list[object], confirms: list[bool]) -> None:
+        self._prompts = iter(prompts)
+        self._confirms = iter(confirms)
+        self.lines: list[str] = []
+
+    def prompt(self, text: object, **kwargs: object) -> object:
+        return next(self._prompts)
+
+    def confirm(self, text: object, **kwargs: object) -> bool:
+        return next(self._confirms)
+
+    def echo(self, message: object = "", **kwargs: object) -> None:
+        self.lines.append(str(message))
+
+    def secho(self, message: object = "", **kwargs: object) -> None:
+        self.lines.append(str(message))
+
+    def style(self, text: str, **kwargs: object) -> str:
+        return text
+
+
+def test_interactive_wizard_via_injected_wizard_io_seam() -> None:
+    """Memastikan wizard dapat diuji bersih melalui adapter WizardIO tanpa patch click."""
+    captured, fake_runner = _make_capture_runner()
+    fake_io = _FakeWizardIO(
+        prompts=[
+            "2",          # Provider: bitunix
+            "ETHUSDT",    # Symbol
+            "3",          # Action: validate
+            "3400",       # Entry1
+            "3350",       # Entry2
+            "3600",       # TP1
+            "",           # TP2
+            "3300",       # SL
+            "2",          # Order status: partial
+        ],
+        confirms=[
+            True,   # interval validate default
+            True,   # stdout=True
+            True,   # execute=True
+        ],
+    )
+    interactive.run_interactive_wizard(
+        local_tz="Asia/Jakarta",
+        runner=fake_runner,  # type: ignore[arg-type]
+        io=fake_io,
+    )
+    assert len(captured) == 1
+    req = captured[0]
+    assert req.provider == cfg.PROVIDER_BITUNIX
+    assert req.symbol == "ETHUSDT"
+    assert req.validate_setup is True
+    assert req.entry == 3400.0
+    assert req.entry2 == 3350.0
+    assert req.order_status == "partial"
+    assert req.print_stdout is True
+    assert any("RINGKASAN PENGATURAN" in line for line in fake_io.lines)
+
+
+
 
 

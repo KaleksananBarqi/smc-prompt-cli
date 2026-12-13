@@ -83,6 +83,12 @@ class GateSource:
 
         return self._http.session
 
+    @property
+    def clock(self) -> Callable[[], datetime]:
+        """Fungsi jam UTC yang terikat pada adapter ini."""
+
+        return self._now
+
     def with_now(self, moment: datetime) -> "GateSource":
         """Kembalikan instance fetcher ekuivalen yang terikat pada waktu referensi acuan."""
 

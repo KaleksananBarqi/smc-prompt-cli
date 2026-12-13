@@ -16,14 +16,14 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, Literal, Protocol, Sequence
 
 import requests
 
 from . import config as cfg
 from .models import Candle, SwingType
 from .provider_factory import build_crypto_source, is_standard_crypto_adapter
-from .quarterly_theory import (
+from .ssmt_detector import (
     SSMTResult,
     detect_advanced_smt_cracks,
     detect_sequential_smt,
@@ -227,6 +227,107 @@ def _save_oi_records(cache_path: Path, records: Sequence[dict[str, Any]]) -> Non
         return
 
 
+class OiSnapshotStore(Protocol):
+    """Kontrak penyimpanan snapshot Open Interest untuk perhitungan ``OI Delta ~4H``."""
+
+    def resolve_delta(
+        self,
+        provider: str,
+        symbol: str,
+        current_oi: Decimal | float | int | str | None,
+        *,
+        now_utc: datetime | None = None,
+    ) -> str: ...
+
+
+def _compute_and_update_oi_records(
+    records: list[dict[str, Any]],
+    current_dec: Decimal,
+    now_ts: float,
+) -> tuple[str, bool]:
+    """Hitung ``OI Delta ~4H`` dari daftar snapshot dan perbarui daftar bila perlu disimpan."""
+
+    previous = _pick_previous_oi(records, now_ts)
+    delta_str = format_oi_delta(previous, current_dec, label="~4H") if previous is not None else ""
+    latest_ts = max((float(r["ts"]) for r in records), default=None)
+    changed = False
+    if latest_ts is None or (now_ts - latest_ts) >= _OI_CACHE_APPEND_GAP_S:
+        records.append({"ts": round(now_ts, 3), "oi": str(current_dec)})
+        records.sort(key=lambda r: float(r["ts"]))
+        changed = True
+    return delta_str, changed
+
+
+class DiskOiSnapshotStore:
+    """Adapter store snapshot OI berbasis disk (``~/.cache/smc-prompt-cli/oi_snapshots/``)."""
+
+    def __init__(self, cache_dir: Path | None = None) -> None:
+        self._cache_dir = cache_dir
+
+    def resolve_delta(
+        self,
+        provider: str,
+        symbol: str,
+        current_oi: Decimal | float | int | str | None,
+        *,
+        now_utc: datetime | None = None,
+    ) -> str:
+        """Catat snapshot OI ke disk dan hitung estimasi ``OI Delta ~4H`` (fail-open)."""
+
+        if self._cache_dir is None and _oi_cache_disabled():
+            return ""
+        current_dec = _to_decimal(current_oi)
+        if current_dec is None or current_dec <= 0:
+            return ""
+
+        now_dt = now_utc or datetime.now(timezone.utc)
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        now_ts = now_dt.timestamp()
+
+        cache_path = _oi_cache_path(provider, symbol, self._cache_dir)
+        records = _load_oi_records(cache_path, now_ts)
+        delta_str, changed = _compute_and_update_oi_records(records, current_dec, now_ts)
+        if changed:
+            _save_oi_records(cache_path, records)
+        return delta_str
+
+
+class InMemoryOiSnapshotStore:
+    """Adapter store snapshot OI in-memory untuk pengujian tanpa efek samping disk."""
+
+    def __init__(self) -> None:
+        self._records: dict[tuple[str, str], list[dict[str, Any]]] = {}
+
+    def resolve_delta(
+        self,
+        provider: str,
+        symbol: str,
+        current_oi: Decimal | float | int | str | None,
+        *,
+        now_utc: datetime | None = None,
+    ) -> str:
+        """Catat snapshot OI di memori dan hitung estimasi ``OI Delta ~4H``."""
+
+        current_dec = _to_decimal(current_oi)
+        if current_dec is None or current_dec <= 0:
+            return ""
+
+        now_dt = now_utc or datetime.now(timezone.utc)
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        now_ts = now_dt.timestamp()
+
+        key = (provider.strip().lower(), symbol.strip().upper())
+        raw_records = self._records.setdefault(key, [])
+        records = [
+            r for r in raw_records if 0 <= now_ts - float(r["ts"]) <= _OI_CACHE_RETENTION_S
+        ]
+        delta_str, _ = _compute_and_update_oi_records(records, current_dec, now_ts)
+        self._records[key] = records
+        return delta_str
+
+
 def resolve_cached_oi_delta(
     provider: str,
     symbol: str,
@@ -237,31 +338,12 @@ def resolve_cached_oi_delta(
 ) -> str:
     """Catat snapshot OI lokal dan hitung estimasi ``OI Delta ~4H`` (fail-open) untuk exchange tanpa REST OI history."""
 
-    if cache_dir is None and _oi_cache_disabled():
-        return ""
-
-    current_dec = _to_decimal(current_oi)
-    if current_dec is None or current_dec <= 0:
-        return ""
-
-    now_dt = now_utc or datetime.now(timezone.utc)
-    if now_dt.tzinfo is None:
-        now_dt = now_dt.replace(tzinfo=timezone.utc)
-    now_ts = now_dt.timestamp()
-
-    cache_path = _oi_cache_path(provider, symbol, cache_dir)
-    records = _load_oi_records(cache_path, now_ts)
-
-    previous = _pick_previous_oi(records, now_ts)
-    delta_str = format_oi_delta(previous, current_dec, label="~4H") if previous is not None else ""
-
-    latest_ts = max((float(r["ts"]) for r in records), default=None)
-    if latest_ts is None or (now_ts - latest_ts) >= _OI_CACHE_APPEND_GAP_S:
-        records.append({"ts": round(now_ts, 3), "oi": str(current_dec)})
-        records.sort(key=lambda r: float(r["ts"]))
-        _save_oi_records(cache_path, records)
-
-    return delta_str
+    return DiskOiSnapshotStore(cache_dir=cache_dir).resolve_delta(
+        provider,
+        symbol,
+        current_oi,
+        now_utc=now_utc,
+    )
 
 
 def format_basis_pct(
@@ -359,9 +441,9 @@ def format_adapter_derivatives_info(
     info: Any,
     *,
     default_label: str,
-    oi_cache_key: tuple[str, str] | None = None,
+    oi_delta_override: str | None = None,
 ) -> str:
-    """Format payload hasil ``fetch_derivatives_info()`` dari adapter bursa menjadi satu baris."""
+    """Format payload hasil ``fetch_derivatives_info()`` dari adapter bursa menjadi satu baris murni."""
 
     if isinstance(info, str) and info.strip():
         return info.strip()
@@ -374,12 +456,8 @@ def format_adapter_derivatives_info(
         latest_oi = info.get("latest_open_interest")
         if prev_oi is not None and latest_oi is not None:
             oi_delta = format_oi_delta(prev_oi, latest_oi)
-        elif oi_cache_key is not None and info.get("open_interest") is not None:
-            oi_delta = resolve_cached_oi_delta(
-                oi_cache_key[0],
-                oi_cache_key[1],
-                info.get("open_interest"),
-            )
+        elif oi_delta_override:
+            oi_delta = oi_delta_override
 
     return format_derivatives_context_line(
         source_label=str(info.get("source_label") or default_label),
@@ -414,6 +492,7 @@ def fetch_derivatives_context(
     active_fetcher: Any = None,
     session: requests.Session | None = None,
     offline_mode: bool = False,
+    oi_store: OiSnapshotStore | None = None,
 ) -> str:
     """Ambil baris konteks derivatif dengan strategi Binance-First melalui adapter bursa."""
 
@@ -473,12 +552,29 @@ def fetch_derivatives_context(
                 )
             )
             if fallback_adapter is not None:
+                fallback_info = fallback_adapter.fetch_derivatives_info()
+                oi_delta_override: str | None = None
+                if (
+                    isinstance(fallback_info, dict)
+                    and not fallback_info.get("oi_delta_4h")
+                    and not (
+                        fallback_info.get("prev_open_interest") is not None
+                        and fallback_info.get("latest_open_interest") is not None
+                    )
+                    and fallback_info.get("open_interest") is not None
+                ):
+                    store = oi_store or DiskOiSnapshotStore()
+                    oi_delta_override = store.resolve_delta(
+                        config.provider,
+                        config.symbol,
+                        fallback_info.get("open_interest"),
+                    )
                 return format_adapter_derivatives_info(
-                    fallback_adapter.fetch_derivatives_info(),
+                    fallback_info,
                     default_label=config.provider_label,
-                    oi_cache_key=(config.provider, config.symbol),
+                    oi_delta_override=oi_delta_override,
                 )
-    except (Exception, AssertionError):
+    except Exception:
         return ""
 
     return ""
@@ -621,6 +717,40 @@ def resolve_smt_peers(
     return [single] if single else []
 
 
+def evaluate_pair_ssmt(
+    asset_candles: Sequence[Candle],
+    pair_candles: Sequence[Candle],
+    *,
+    interval: str,
+    pair_label: str,
+    inverse: bool = False,
+    cycle: Literal["90m", "Daily", "Weekly", "Monthly"] | None = None,
+) -> list[SSMTResult]:
+    """Jalankan evaluasi terpadu Normal/Hidden SSMT dan Cracks in Correlation lanjutan."""
+
+    resolved_cycle = cycle or ssmt_cycle_for_interval(interval)
+    if resolved_cycle is None or not asset_candles or not pair_candles:
+        return []
+    results = detect_sequential_smt(
+        asset_candles,
+        pair_candles,
+        timeframe=interval,
+        cycle=resolved_cycle,
+        benchmark_label=pair_label,
+        inverse=inverse,
+    )
+    results.extend(
+        detect_advanced_smt_cracks(
+            asset_candles,
+            pair_candles,
+            timeframe=interval,
+            benchmark_label=pair_label,
+            inverse=inverse,
+        )
+    )
+    return results
+
+
 def compute_offline_smt_context(
     *,
     pair_label: str,
@@ -634,22 +764,13 @@ def compute_offline_smt_context(
     cycle = ssmt_cycle_for_interval(interval)
     if cycle is None or not asset_candles or not pair_candles:
         return ""
-    results = detect_sequential_smt(
+    results = evaluate_pair_ssmt(
         asset_candles,
         pair_candles,
-        timeframe=interval,
-        cycle=cycle,
-        benchmark_label=pair_label,
+        interval=interval,
+        pair_label=pair_label,
         inverse=inverse,
-    )
-    results.extend(
-        detect_advanced_smt_cracks(
-            asset_candles,
-            pair_candles,
-            timeframe=interval,
-            benchmark_label=pair_label,
-            inverse=inverse,
-        )
+        cycle=cycle,
     )
     summary = _summarize_ssmt_results(results, checked=True)
     inv_suffix = " · Invers" if inverse else ""
@@ -674,83 +795,41 @@ def _compute_ssmt_summary(
     results: list[SSMTResult] = []
     checked = False
 
-    if asset_htf_raw is not None and btc_htf_raw is not None:
-        htf_cycle = ssmt_cycle_for_interval(btc_config.htf_interval)
-        if htf_cycle is not None:
-            try:
-                checked = True
-                results.extend(
-                    detect_sequential_smt(
-                        asset_htf_raw,
-                        btc_htf_raw,
-                        timeframe=btc_config.htf_interval,
-                        cycle=htf_cycle,
-                        benchmark_label="BTC",
-                    )
+    tier_specs: tuple[
+        tuple[str, Sequence[Candle] | None, Sequence[Candle] | None, bool], ...
+    ] = (
+        (btc_config.htf_interval, asset_htf_raw, btc_htf_raw, False),
+        (btc_config.mtf_interval, asset_mtf_raw, btc_mtf_raw, False),
+        (btc_config.ltf_interval, asset_ltf_raw, None, True),
+    )
+    for interval, asset_raw, preloaded_btc_raw, fetch_from_fetcher in tier_specs:
+        if asset_raw is None:
+            continue
+        cycle = ssmt_cycle_for_interval(interval)
+        if cycle is None:
+            continue
+        if not fetch_from_fetcher and preloaded_btc_raw is None:
+            continue
+        try:
+            btc_raw = (
+                btc_fetcher.fetch_klines(interval, btc_config.ltf_fetch_limit)
+                if fetch_from_fetcher
+                else preloaded_btc_raw
+            )
+            if btc_raw is None:
+                continue
+            checked = True
+            results.extend(
+                evaluate_pair_ssmt(
+                    asset_raw,
+                    btc_raw,
+                    interval=interval,
+                    pair_label="BTC",
+                    cycle=cycle,
                 )
-                results.extend(
-                    detect_advanced_smt_cracks(
-                        asset_htf_raw,
-                        btc_htf_raw,
-                        timeframe=btc_config.htf_interval,
-                        benchmark_label="BTC",
-                    )
-                )
-            except (Exception, AssertionError):
-                pass
-
-    if asset_mtf_raw is not None:
-        mtf_cycle = ssmt_cycle_for_interval(btc_config.mtf_interval)
-        if mtf_cycle is not None:
-            try:
-                checked = True
-                results.extend(
-                    detect_sequential_smt(
-                        asset_mtf_raw,
-                        btc_mtf_raw,
-                        timeframe=btc_config.mtf_interval,
-                        cycle=mtf_cycle,
-                        benchmark_label="BTC",
-                    )
-                )
-                results.extend(
-                    detect_advanced_smt_cracks(
-                        asset_mtf_raw,
-                        btc_mtf_raw,
-                        timeframe=btc_config.mtf_interval,
-                        benchmark_label="BTC",
-                    )
-                )
-            except (Exception, AssertionError):
-                pass
-
-    if asset_ltf_raw is not None:
-        ltf_cycle = ssmt_cycle_for_interval(btc_config.ltf_interval)
-        if ltf_cycle is not None:
-            try:
-                btc_ltf_raw = btc_fetcher.fetch_klines(
-                    btc_config.ltf_interval, btc_config.ltf_fetch_limit
-                )
-                checked = True
-                results.extend(
-                    detect_sequential_smt(
-                        asset_ltf_raw,
-                        btc_ltf_raw,
-                        timeframe=btc_config.ltf_interval,
-                        cycle=ltf_cycle,
-                        benchmark_label="BTC",
-                    )
-                )
-                results.extend(
-                    detect_advanced_smt_cracks(
-                        asset_ltf_raw,
-                        btc_ltf_raw,
-                        timeframe=btc_config.ltf_interval,
-                        benchmark_label="BTC",
-                    )
-                )
-            except (Exception, AssertionError):
-                pass
+            )
+        except Exception:
+            pass
 
     return _summarize_ssmt_results(results, checked=checked)
 
@@ -876,12 +955,8 @@ def fetch_btc_benchmark_context(
 
         http_session = _resolve_http_session(session, active_fetcher)
 
-        now_fn = (
-            getattr(active_fetcher, "_now", None)
-            if active_fetcher is not None
-            and callable(getattr(active_fetcher, "_now", None))
-            else None
-        )
+        clock_attr = getattr(active_fetcher, "clock", None) if active_fetcher is not None else None
+        now_fn = clock_attr if callable(clock_attr) else None
 
         btc_config = replace(
             config,
@@ -922,7 +997,7 @@ def fetch_btc_benchmark_context(
                 )
                 if line:
                     return line
-        except (Exception, AssertionError):
+        except Exception:
             pass
 
         # 2. Fallback ke penyedia kripto aktif apabila bukan Binance
@@ -953,7 +1028,7 @@ def fetch_btc_benchmark_context(
             asset_mtf_raw=asset_mtf_raw,
             asset_ltf_raw=asset_ltf_raw,
         )
-    except (Exception, AssertionError):
+    except Exception:
         return ""
 
 
@@ -1082,7 +1157,7 @@ def fetch_smt_correlation_context(
                     meta = pair_fetcher.validate_symbol()
                     if getattr(meta, "symbol", ""):
                         pair_display = str(meta.symbol)
-                except (Exception, AssertionError):
+                except Exception:
                     continue
 
             inverse_mode = is_inverse_smt_symbol(
@@ -1095,25 +1170,16 @@ def fetch_smt_correlation_context(
                     pair_raw = pair_fetcher.fetch_klines(interval, fetch_limit)
                     peer_checked = True
                     peer_results.extend(
-                        detect_sequential_smt(
+                        evaluate_pair_ssmt(
                             asset_raw,
                             pair_raw,
-                            timeframe=interval,
+                            interval=interval,
+                            pair_label=pair_display,
+                            inverse=inverse_mode,
                             cycle=cycle,
-                            benchmark_label=pair_display,
-                            inverse=inverse_mode,
                         )
                     )
-                    peer_results.extend(
-                        detect_advanced_smt_cracks(
-                            asset_raw,
-                            pair_raw,
-                            timeframe=interval,
-                            benchmark_label=pair_display,
-                            inverse=inverse_mode,
-                        )
-                    )
-                except (Exception, AssertionError):
+                except Exception:
                     continue
 
             if peer_checked:
@@ -1135,5 +1201,5 @@ def fetch_smt_correlation_context(
                 f"{cracked_peers}/{checked_peers} konfirmasi crack):** {summary}"
             )
         return f"- **Korelasi SSMT (vs {peers_str} · {config.provider_label}):** {summary}"
-    except (Exception, AssertionError):
+    except Exception:
         return ""

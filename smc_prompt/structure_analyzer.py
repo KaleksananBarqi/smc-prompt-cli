@@ -32,6 +32,14 @@ from typing import Sequence
 import pandas as pd
 
 from . import config as cfg
+from .formatting import (
+    PriceFormat,
+    fmt_atr_distance,
+    fmt_atr_pct,
+    fmt_htf_date,
+    fmt_ltf_datetime,
+    fmt_relative_volume,
+)
 from .ny_session import to_ny_datetime
 from .errors import InsufficientDataError
 from .models import (
@@ -1128,7 +1136,7 @@ def detect_clean_turtle_soup(
     candles: Sequence[Candle],
     swings: Sequence[SwingPoint],
     *,
-    price_format: cfg.PriceFormat | None = None,
+    price_format: PriceFormat | None = None,
     max_age: int = 3,
 ) -> str | None:
     """Deteksi Clean Turtle Soup segar (sweep likuiditas + body close penolakan kuat).
@@ -1140,7 +1148,7 @@ def detect_clean_turtle_soup(
     if not candles or not swings:
         return None
 
-    fmt = (price_format or cfg.PriceFormat()).fmt
+    fmt = (price_format or PriceFormat()).fmt
     best_candidate: tuple[int, str] | None = None
 
     for s in reversed(swings):
@@ -1180,7 +1188,7 @@ def detect_cisd(
     candles: Sequence[Candle],
     swings: Sequence[SwingPoint],
     *,
-    price_format: cfg.PriceFormat | None = None,
+    price_format: PriceFormat | None = None,
     max_age: int = 8,
 ) -> StructureSignal | None:
     """Deteksi Change in State of Delivery (CISD) mekanis pasca-sweep likuiditas."""
@@ -1188,7 +1196,7 @@ def detect_cisd(
     if not candles or not swings:
         return None
 
-    fmt = (price_format or cfg.PriceFormat()).fmt
+    fmt = (price_format or PriceFormat()).fmt
     n = len(candles)
     best: StructureSignal | None = None
 
@@ -1250,7 +1258,7 @@ def detect_mss_events(
     swings: Sequence[SwingPoint],
     fvgs: Sequence[FVG] = (),
     *,
-    price_format: cfg.PriceFormat | None = None,
+    price_format: PriceFormat | None = None,
     max_age: int = 10,
 ) -> StructureSignal | None:
     """Deteksi event Market Structure Shift (MSS / CHoCH) deterministik pasca-sweep."""
@@ -1258,7 +1266,7 @@ def detect_mss_events(
     if not candles or len(swings) < 2:
         return None
 
-    fmt = (price_format or cfg.PriceFormat()).fmt
+    fmt = (price_format or PriceFormat()).fmt
     n = len(candles)
     best: StructureSignal | None = None
 
@@ -1337,11 +1345,11 @@ def compute_distance_metrics(
     swings: Sequence[SwingPoint],
     *,
     mode: str = cfg.DISTANCE_REFERENCE_NEAREST,
-    price_format: cfg.PriceFormat | None = None,
+    price_format: PriceFormat | None = None,
 ) -> tuple[SwingPoint, SwingPoint, DistanceMetrics, DistanceMetrics]:
     """Return (ref_high, ref_low, dist_to_high, dist_to_low)."""
 
-    pf = price_format or cfg.PriceFormat()
+    pf = price_format or PriceFormat()
     ref_high = select_reference(swings, SwingType.HIGH, current_price, mode)
     ref_low = select_reference(swings, SwingType.LOW, current_price, mode)
     dist_high = DistanceMetrics(
@@ -1374,7 +1382,7 @@ def _format_reference(
     *,
     htf: bool,
     status: str,
-    price_format: cfg.PriceFormat | None = None,
+    price_format: PriceFormat | None = None,
 ) -> str:
     """Render one reference level string, payload-ready and byte-stable.
 
@@ -1382,11 +1390,11 @@ def _format_reference(
     where ``<stamp>`` is ``%Y-%m-%d`` for HTF and ``%Y-%m-%d %H:%M`` for LTF.
     """
 
-    pf = price_format or cfg.PriceFormat()
+    pf = price_format or PriceFormat()
     stamp = (
-        cfg.fmt_htf_date(swing.open_time)
+        fmt_htf_date(swing.open_time)
         if htf
-        else cfg.fmt_ltf_datetime(swing.open_time)
+        else fmt_ltf_datetime(swing.open_time)
     )
     direction = _direction_word(current_price, swing.price)
     return (
@@ -1549,7 +1557,7 @@ def atr_normalized_distance(
 
     if atr is None or atr == 0:
         return "n/a"
-    return cfg.fmt_atr_distance(current, reference, atr)
+    return fmt_atr_distance(current, reference, atr)
 
 
 def atr_pct_of_price(analysis: TimeframeAnalysis, current_price: Decimal) -> str:
@@ -1558,7 +1566,7 @@ def atr_pct_of_price(analysis: TimeframeAnalysis, current_price: Decimal) -> str
     atr = analysis.atr
     if atr is None or atr == 0 or current_price <= 0:
         return "n/a"
-    return cfg.fmt_atr_pct(atr, current_price)
+    return fmt_atr_pct(atr, current_price)
 
 
 def volume_relative(analysis: TimeframeAnalysis) -> str:
@@ -1566,7 +1574,7 @@ def volume_relative(analysis: TimeframeAnalysis) -> str:
 
     if analysis.volume is None:
         return "n/a"
-    return cfg.fmt_relative_volume(analysis.volume.relative)
+    return fmt_relative_volume(analysis.volume.relative)
 
 
 def volume_spike(analysis: TimeframeAnalysis) -> str:
@@ -2052,7 +2060,7 @@ def build_reference_facts(
     recent_low: SwingPoint,
     nearest_high: SwingPoint | None = None,
     nearest_low: SwingPoint | None = None,
-    price_format: cfg.PriceFormat | None = None,
+    price_format: PriceFormat | None = None,
     atr: Decimal | None = None,
 ) -> ReferenceFacts:
     """Build the recent/nearest/window-extreme reference strings.
@@ -2092,47 +2100,54 @@ def build_reference_facts(
     window_high_fact = _level_fact(window_high, SwingType.HIGH) if window_high is not None else None
     window_low_fact = _level_fact(window_low, SwingType.LOW) if window_low is not None else None
 
+    win_high_status = (
+        window_high_fact.status if window_high_fact is not None else nearest_high_fact.status
+    )
+    win_low_status = (
+        window_low_fact.status if window_low_fact is not None else nearest_low_fact.status
+    )
+
     return ReferenceFacts(
         recent_high=_format_reference(
             current_price,
             recent_high,
             htf=htf,
-            status=compute_level_status(candles, recent_high, SwingType.HIGH),
+            status=recent_high_fact.status,
             price_format=price_format,
         ),
         recent_low=_format_reference(
             current_price,
             recent_low,
             htf=htf,
-            status=compute_level_status(candles, recent_low, SwingType.LOW),
+            status=recent_low_fact.status,
             price_format=price_format,
         ),
         nearest_high=_format_reference(
             current_price,
             nearest_high,
             htf=htf,
-            status=compute_level_status(candles, nearest_high, SwingType.HIGH),
+            status=nearest_high_fact.status,
             price_format=price_format,
         ),
         nearest_low=_format_reference(
             current_price,
             nearest_low,
             htf=htf,
-            status=compute_level_status(candles, nearest_low, SwingType.LOW),
+            status=nearest_low_fact.status,
             price_format=price_format,
         ),
         window_high=_format_reference(
             current_price,
             win_high_pt,
             htf=htf,
-            status=compute_level_status(candles, win_high_pt, SwingType.HIGH),
+            status=win_high_status,
             price_format=price_format,
         ),
         window_low=_format_reference(
             current_price,
             win_low_pt,
             htf=htf,
-            status=compute_level_status(candles, win_low_pt, SwingType.LOW),
+            status=win_low_status,
             price_format=price_format,
         ),
         recent_high_fact=recent_high_fact,

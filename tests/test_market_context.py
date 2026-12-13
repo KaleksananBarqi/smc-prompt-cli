@@ -1473,6 +1473,56 @@ def test_fetch_smt_correlation_context_runs_4h_monthly_ssmt_on_balanced_preset(
     assert "15m" in requested_intervals
 
 
+def test_in_memory_oi_snapshot_store_and_pure_formatter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Memastikan seam OiSnapshotStore in-memory bekerja tanpa menyentuh disk dan formatter tetap murni."""
+    from datetime import datetime, timedelta, timezone
+    from smc_prompt.market_context import (
+        InMemoryOiSnapshotStore,
+        fetch_derivatives_context,
+        format_adapter_derivatives_info,
+    )
+
+    store = InMemoryOiSnapshotStore()
+    now = datetime.now(timezone.utc)
+    assert store.resolve_delta("mexc", "ETHUSDT", "200000", now_utc=now - timedelta(hours=4)) == ""
+
+    class _FailBinance:
+        def __init__(self, *a, **kw):
+            pass
+
+        def fetch_derivatives_info(self):
+            return {}
+
+    class _StubMexc:
+        def __init__(self, *a, **kw):
+            pass
+
+        def fetch_derivatives_info(self):
+            return {
+                "source_label": "MEXC Futures",
+                "funding_rate": "0.0001",
+                "open_interest": "220000",
+            }
+
+    monkeypatch.setattr("smc_prompt.provider_factory.DataFetcher", _FailBinance)
+    monkeypatch.setattr("smc_prompt.provider_factory.MexcSource", _StubMexc)
+
+    eth_cfg = cfg.build_config("ETHUSDT", provider=cfg.PROVIDER_MEXC)
+    line = fetch_derivatives_context(eth_cfg, oi_store=store)
+    assert "(+10.00% ~4H)" in line
+
+    # Formatter murni hanya memakai oi_delta_override tanpa menulis cache
+    pure_line = format_adapter_derivatives_info(
+        {"funding_rate": "0.0001", "open_interest": "220000"},
+        default_label="MEXC",
+        oi_delta_override="(+5.00% ~4H)",
+    )
+    assert "(+5.00% ~4H)" in pure_line
+
+
+
 
 
 

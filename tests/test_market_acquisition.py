@@ -221,8 +221,6 @@ def test_acquire_market_snapshot_server_time_fallback_and_single_tf_slicing() ->
     assert snapshot.server_time is None
     assert len(snapshot.closed_candles) == 30
     assert len(snapshot.selected_candles) == 30
-    assert snapshot.single_tf_analysis is not None
-    assert snapshot.single_tf_analysis.timeframe == "15m"
     assert any("server time unavailable" in w for w in emitted_warns)
     assert any("Reduced table to 30" in w for w in snapshot.warnings)
     assert any("BREAK" in w for w in snapshot.warnings)
@@ -293,8 +291,8 @@ def test_acquire_market_snapshot_syncs_qt_and_smt_to_review_and_offline_smt_csv(
         smt_pair="ETHUSDT",
         smt_csv=str(LTF_CSV),
     )
-    assert "**Konteks Waktu QT" in snap.qt_context_block
     assert "Korelasi SSMT (vs ETHUSDT · Offline CSV)" in snap.smt_context_line
+    assert len(snap.selected_candles) == 40
 
 
 def test_acquire_market_snapshot_single_tf_aligns_ltf_interval_for_ssmt(

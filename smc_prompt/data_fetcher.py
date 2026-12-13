@@ -86,6 +86,12 @@ class DataFetcher:
 
         return self._session
 
+    @property
+    def clock(self) -> Callable[[], datetime]:
+        """Fungsi jam UTC yang terikat pada adapter ini."""
+
+        return self._now
+
     def with_now(self, moment: datetime) -> "DataFetcher":
         """Return an equivalent fetcher bound to a fixed ``now`` instant.
 

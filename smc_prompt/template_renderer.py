@@ -641,8 +641,6 @@ def _resolve_dealing_range(
 ) -> str:
     """Ambil ringkasan dealing range dari analysis facts atau fallback berbasis swing high/low."""
     facts = analysis.reference_facts
-    if facts is not None and facts.dealing_range_summary:
-        return facts.dealing_range_summary
     if facts is not None and facts.range_low_point is not None and facts.range_high_point is not None:
         return format_dealing_range_summary(
             current_price,
@@ -719,9 +717,7 @@ def _build_dealing_range_block(
         current_price, analysis, price_format=price_format
     )
     dr_lines = [dealing_range]
-    if facts is not None and facts.ote_sd_summary:
-        dr_lines.append(facts.ote_sd_summary)
-    elif facts is not None and facts.range_low_point is not None and facts.range_high_point is not None:
+    if facts is not None and facts.range_low_point is not None and facts.range_high_point is not None:
         ote_sd_summary = format_ote_and_sd_summary(
             current_price,
             facts.range_low_point,
@@ -754,47 +750,34 @@ def _format_ref_summary_for_tier(
     if facts is None:
         return ""
     if swing_type is SwingType.HIGH:
-        if facts.ref_high_summary:
-            return facts.ref_high_summary
-        if facts.recent_high_fact is not None and facts.nearest_high_fact is not None:
-            return format_ref_summary(
-                current_price,
-                facts.recent_high_fact.point,
-                facts.nearest_high_fact.point,
-                facts.window_high_fact.point if facts.window_high_fact is not None else None,
-                SwingType.HIGH,
-                candles,
-                htf=is_daily,
-                atr=atr,
-                price_format=price_format,
-                precomputed_facts=(
-                    facts.recent_high_fact,
-                    facts.nearest_high_fact,
-                    facts.window_high_fact,
-                ),
-            )
-        return f"- Ref HIGH: {facts.recent_high}"
+        recent_fact, nearest_fact, window_fact = (
+            facts.recent_high_fact,
+            facts.nearest_high_fact,
+            facts.window_high_fact,
+        )
+        fallback_label, fallback_text = "HIGH", facts.recent_high
+    else:
+        recent_fact, nearest_fact, window_fact = (
+            facts.recent_low_fact,
+            facts.nearest_low_fact,
+            facts.window_low_fact,
+        )
+        fallback_label, fallback_text = "LOW", facts.recent_low
 
-    if facts.ref_low_summary:
-        return facts.ref_low_summary
-    if facts.recent_low_fact is not None and facts.nearest_low_fact is not None:
+    if recent_fact is not None and nearest_fact is not None:
         return format_ref_summary(
             current_price,
-            facts.recent_low_fact.point,
-            facts.nearest_low_fact.point,
-            facts.window_low_fact.point if facts.window_low_fact is not None else None,
-            SwingType.LOW,
+            recent_fact.point,
+            nearest_fact.point,
+            window_fact.point if window_fact is not None else None,
+            swing_type,
             candles,
             htf=is_daily,
             atr=atr,
             price_format=price_format,
-            precomputed_facts=(
-                facts.recent_low_fact,
-                facts.nearest_low_fact,
-                facts.window_low_fact,
-            ),
+            precomputed_facts=(recent_fact, nearest_fact, window_fact),
         )
-    return f"- Ref LOW: {facts.recent_low}"
+    return f"- Ref {fallback_label}: {fallback_text}"
 
 
 def _build_timeframe_payload(

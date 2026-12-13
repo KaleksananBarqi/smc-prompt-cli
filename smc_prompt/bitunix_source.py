@@ -85,6 +85,12 @@ class BitunixSource:
 
         return self._http.session
 
+    @property
+    def clock(self) -> Callable[[], datetime]:
+        """Fungsi jam UTC yang terikat pada adapter ini."""
+
+        return self._now
+
     def with_now(self, moment: datetime) -> "BitunixSource":
         """Return an equivalent source bound to a fixed ``now`` instant."""
 
