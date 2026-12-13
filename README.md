@@ -57,7 +57,7 @@ tinggal menjalankan satu perintah lalu menempelkan hasilnya ke LLM mana pun.
   - **Fakta ICT Tambahan di Layer A (`[FAKTA]` mekanis):** *Breaker/Mitigation/Rejection Block*, **BPR** (irisan Bull+Bear FVG), **CISD** & **MSS/CHoCH** event, **OTE** (`0.618/0.705/0.786`) + proyeksi **SD** (`-1/-2/-2.5/-4`), **NDOG/NWOG** & *Volume Imbalance*, serta `PDH/PDL`, `PWH/PWL`, range `London Q2` / `NY AM Q3`. Lihat `docs/adr/0009-core-ict-breakers-cisd-mss-ote-and-gaps.md`.
   - **Tag Sesi pada FVG Intraday (`1m`–`30m`):** Killzone `[KZ-LDN]` (`02–05 NY`), `[KZ-NYO]` (`07–10 NY`), `[KZ-LC]` (`10–12 NY`) dan Silver Bullet `[SB-LDN]` (`03–04`), `[SB-AM]` (`10–11`), `[SB-PM]` (`14–15 NY`), semuanya DST-aware.
   - **Acuan Struktur BTC & Deteksi SMT Divergence (`BTC_BENCHMARK`):** Saat menganalisis *altcoin* (simbol kripto selain BTC), sistem otomatis menyertakan ringkasan struktur HTF/MTF `BTCUSDT` beserta status swing terbarunya agar LLM dapat memvalidasi *Smart Money Technique (SMT) Divergence* secara kuantitatif.
-- **Kerangka Analisis SMC/ICT v2 Terstruktur & Dual-Playbook Sideways:** Template prompt membimbing LLM melalui pemisahan tegas antara **Inducement (IDM / *internal liquidity trap*)** vs **Draw on Liquidity (DOL / target eksternal)**, **Sesi & Killzone UTC** (Asian Range, London Open, NY AM/PM), **3 Mode Eksekusi Otomatis** (`Mode Continuation / Breakout` dengan syarat kumulatif `broken ≥2 close + displacement + retest`, `Mode Sweep / Reversal`, serta **`Mode Range Mean-Reversion`** berbasis *Deviation-First* di zona ekstrem `≤25%` / `≥75%` sambil memblokir `Middle Chop 25%–75%`), **Dual-Entry (`Entry 1 Aggressive`, `Entry 2 Moderate`, `Entry` Blended)**, kalkulasi **Position Sizing `1R` & Buffer Taker Fee**, **Rubrik Skor Konfluensi Adaptif (0–5)** (cabang Trend/Breakout/Sweep dan cabang khusus Range Mean-Reversion) dengan batas tegas `NO VALID SETUP` jika skor `≤ 2/5` atau regime `Broadening/Chop`, serta ringkasan **Trade Thesis (1–2 Kalimat)** yang merangkum konteks, pemicu entry, dan target DOL utama.
+- **Kerangka Analisis SMC/ICT v2 Terstruktur (Continuation-First) & Dual-Playbook Sideways:** Template prompt membimbing LLM melalui pemisahan tegas antara **Inducement (IDM / *internal liquidity trap*)** vs **Draw on Liquidity (DOL / target eksternal)**, **Sesi & Killzone UTC** (Asian Range, London Open, NY AM/PM), **3 Mode Eksekusi Prioritas Continuation-First** (`Mode Continuation / Breakout` sebagai prioritas utama dengan syarat kumulatif `broken ≥2 close + displacement + retest`; `Mode Sweep / Pullback` sebagai mode sekunder berpagar ketat dengan syarat sweep `[KZ-*]`—sweep `[DEAD-ZONE]` dilarang—serta *Hard Filter* waktu QT pada `Daily Q1`, `90m Q1`, dan `NY Equity Open Chaos 09:30–10:00 NY`; serta **`Mode Range Mean-Reversion`** berbasis *Deviation-First* di zona ekstrem `≤25%` / `≥75%` sambil memblokir `Middle Chop 25%–75%`), **Opsi Dual-Entry (`Entry 1 Aggressive`, `Entry 2 Moderate`, `Entry` Blended)** (Continuation boleh *split* `40%/60%`, sedangkan Sweep/Pullback wajib pilih satu `E1 ATAU E2` dan dilarang *layering*), kalkulasi **Position Sizing `1R` dengan Kalibrasi Round-Trip Taker Fee (`~0.10%`) & `BEP + buffer fee`**, **Rubrik Skor Konfluensi Adaptif (0–5) Continuation-First** (cabang `Continuation/Breakout`, cabang `Sweep/Pullback` dengan *cap* maks `4/5`, dan cabang `Range Mean-Reversion`) dengan batas tegas `NO VALID SETUP` jika skor `≤ 2/5` atau regime `Broadening/Chop`, serta ringkasan **Trade Thesis (1–2 Kalimat)** yang merangkum konteks, pemicu entry, dan target DOL utama.
 - **Dua lapisan payload** yang disuntikkan ke prompt:
   - **Layer A — Computed Summary:** harga saat ini, swing high/low terdeteksi
     (harga + timestamp), **sequence swing berlabel** (HH/HL/LH/LL/EQH/EQL) lengkap dengan **status likuiditas 5 level + Sweep Recency** (`untested`, `wick_sweep(Nc)`, `reclaim_sweep(Nc)`, `pending_break`, `broken`),
@@ -320,8 +320,8 @@ Untuk provider Binance (`binance`), CLI mencoba host secara berurutan dan berpin
 1. Host override via `--base-url` (bila diberikan)
 2. `https://fapi.binance.com` (host default)
 
-Daftar host tersimpan di [`smc_prompt/config.py`](smc_prompt/config.py) sebagai
-konstanta `DEFAULT_BASE_URLS`.
+Daftar host tersimpan di [`smc_prompt/providers_catalog.py`](smc_prompt/providers_catalog.py) sebagai
+konstanta `DEFAULT_BASE_URLS` (dan tetap di-re-export lewat [`smc_prompt/config.py`](smc_prompt/config.py)).
 
 ### Format Output
 
@@ -1089,15 +1089,18 @@ Karena `smc-prompt` hanya memproses **closed candles** (render tail 40 candle LT
 | **`swing`** | `1d / 4h / 1h` *(~40 jam)* | **Selasa `12:01`** *(Weekly Q2)* & **Rabu `12:01`** *(Weekly Q3)* | **Selasa `11:01`** & **Rabu `11:01`** | Fokus ekspansi mingguan pasca *True Week Open* (`Senin 18:00 NY`); hindari open posisi swing baru pada Kamis sore / Jumat. |
 
 **Kapan sebaiknya TIDAK nge-prompt agresif / skip entry:**
-- Di tengah **Q1 Asia** (`06:00–12:00 WIB` Winter) untuk preset `scalp`/`sniper` (rawan *chop* dan sapuan saat London buka).
+- Di tengah **Q1 Asia** (`06:00–12:00 WIB` Winter) atau **`90m Q1 Pra-True Open`** untuk preset `scalp`/`sniper`/`intraday` (rawan *chop* dan sapuan pra-True Open; tahan status maksimal `PENDING`).
+- Pada jendela **`NY Equity Open Chaos` (`09:30–10:00 NY`)** saat pembukaan bursa saham AS memicu *whipsaw* dua arah — dilarang keras status `ACTIVE`, tunggu struktur tutup setelah `10:00 NY`.
 - Tepat 15 menit menjelang rilis *red-folder news* (`08:30 NY` / `14:00 NY` FOMC); tunggu candle news tutup terlebih dahulu.
+- Pada hari **Jumat (`Friday Reversal/Profit-Taking Risk`)** tanpa konfirmasi struktur ketat (waspadai pembalikan/profit-taking mingguan dan pertimbangkan *reduced risk*).
 - Setelah **PDH/PDL atau DOL utama harian** sudah tersapu bersih dan harga masuk Q4 Late NY.
 
 ### 4. Konteks QT di Payload Prompt, Soft Warning CLI & Pengaturan Zona Waktu (`--tz` / `SMC_LOCAL_TZ`)
 
 CLI mengintegrasikan fakta **Quarterly Theory** pada dua lapisan:
 - **Di Dalam Payload Prompt `.md` (`QT_CONTEXT_BLOCK`, IFVG, Turtle Soup & Multi-Asset Auto-SSMT):**
-  - Python mengekstrak secara deterministik dari jendela *fetch* penuh: fase siklus aktif (`Daily`, `90m`, `Weekly`, `Macro Window`), **True Opens NY** (`TWO` Senin `18:00`, `TDO 00:00`, `TLO 01:30`, `TNYO 07:30 NY`) beserta relasi `DI ATAS`/`DI BAWAH` & catatan *cross/reclaim* TDO, **Asia Q1 Range (`18:00–00:00 NY`)** + barometer terhadap `ATR_1d` + status sweep, sinyal **Clean Turtle Soup** & **Inverse FVG (`inverted_bull`/`inverted_bear`)**.
+  - Python mengekstrak secara deterministik dari jendela *fetch* penuh: fase siklus aktif (`Daily`, `90m`, `Weekly`, `Macro Window`), **Guard Waktu QT** (menandai fakta jendela aktif seperti `NY Equity Open Chaos (09:30–10:00 NY)`, `90m Q1 Pra-True Open`, dan `Friday Reversal/Profit-Taking Risk`), **True Opens NY** (`TWO` Senin `18:00`, `TDO 00:00`, `TLO 01:30`, `TNYO 07:30 NY`) beserta relasi `DI ATAS`/`DI BAWAH` & catatan *cross/reclaim* TDO, **Asia Q1 Range (`18:00–00:00 NY`)** + barometer terhadap `ATR_1d` + status sweep, sinyal **Clean Turtle Soup** & **Inverse FVG (`inverted_bull`/`inverted_bear`)**.
+  - **Tag Sesi Sweep pada Level QT (`[KZ-*]` vs `[DEAD-ZONE]`):** Status `wick_sweep(Nc)` / `reclaim_sweep(Nc)` pada level likuiditas QT (`Asia Q1`, `London Q2`, `NY AM Q3`, `PDH/PDL`, `PWH/PWL`) untuk seri intraday (`≤ 60m`) otomatis diberi tag `[KZ-LDN]`/`[KZ-NYO]`/`[KZ-LC]` atau `[DEAD-ZONE]`. Sweep bertanda `[DEAD-ZONE]` tidak valid sebagai pemicu `Mode Sweep / Pullback`.
   - **Multi-Asset Auto Normal & Hidden SSMT:** mendeteksi divergensi kuartalan pada siklus `90m` (`5m`), `Daily` (`15m`), dan `Weekly` (`1h`/`4h`, termasuk Senin–Jumat):
     - **Altcoin → `BTCUSDT`:** terintegrasi pada baris `BTC_BENCHMARK_LINE` bersama struktur HTF/MTF BTC.
     - **Pair Non-Altcoin (`SSMT-Focused` via `SMT_CONTEXT_LINE`):** memakai peta pasangan positif dua arah (`XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, `BTC*↔ETH*` termasuk `ETHUSDm↔BTCUSDm` / `ETH_USD↔BTC_USD`, dan `US100/NAS100/USTEC↔US500/SPX500`), hanya menarik maks. 2 timeframe sinkron yang aktif agar cepat dan bebas *noise*.
@@ -1116,7 +1119,7 @@ CLI mengintegrasikan fakta **Quarterly Theory** pada dua lapisan:
     - `smc-prompt --qt-schedule --preset sniper` *(fokus detail preset tertentu)*
     - `smc-prompt --qt-schedule --tz Asia/Makassar --provider mt5` *(konversi ke WITA + status pasar FX/Logam)*
   - **Wizard Interaktif (Langkah 4/5):** Sebelum memilih template gaya trading, tiap preset langsung menampilkan badge status live (`[IDEAL]`, `[INFO]`, `[WARN]`) dan baris **`Jam pas (<TZ>):`** dalam zona waktu lokal aktif (khusus `csv`, badge live disembunyikan dan `custom` tetap polos 1 baris). Setelah memilih preset, kotak evaluasi menampilkan jam saran preset, slot terdekat, dan alternatif preset yang lebih cocok bila statusnya `WARN`.
-  - **One-Liner CLI (`stderr` & `--dry-run`):** Pada run normal (non-offline), `stderr` selalu menginformasikan konteks QT agar cepat dihafal: baris ringkas `QT [IDEAL]` / `QT [INFO]` (atau `QT [CUSTOM]` jika interval kustom tidak cocok preset mana pun) saat kondisi aman, serta `WARN:` lengkap (alasan, jam pas preset, slot terdekat, dan saran alternatif) saat `WARN`. Status `emit_qt_warning` hanya mengontrol `stderr`, sehingga isi berkas `.md` tetap identik. Info `qt_timing` & `qt_recommended_hours` juga tampil pada `--dry-run`.
+  - **One-Liner CLI (`stderr` & `--dry-run`):** Pada run normal (non-offline), `stderr` selalu menginformasikan konteks QT agar cepat dihafal: baris ringkas `QT [IDEAL]` / `QT [INFO]` (atau `QT [CUSTOM]` jika interval kustom tidak cocok preset mana pun) saat kondisi aman, serta `WARN:` lengkap (alasan, jam pas preset, slot terdekat, dan saran alternatif) saat `WARN`. Untuk preset `intraday` dan `balanced` pada hari Jumat, `evaluate_qt_timing()` juga menyertakan catatan peringatan **`Friday Reversal/Profit-Taking Risk`**. Status `emit_qt_warning` hanya mengontrol `stderr`, sehingga isi berkas `.md` tetap identik. Info `qt_timing` & `qt_recommended_hours` juga tampil pada `--dry-run`.
 - **Mengubah Zona Waktu Lokal:** Default adalah **`Asia/Jakarta` (WIB)**. Kamu bisa menggantinya lewat:
   - `.env` atau shell: `SMC_LOCAL_TZ=Asia/Makassar` (WITA) / `Asia/Jayapura` (WIT) / `UTC`
   - Flag CLI per perintah: `smc-prompt XAUUSD --provider mt5 --preset sniper --tz Asia/Makassar`
@@ -1281,7 +1284,7 @@ aman dipakai sebagai fallback tanpa mengganggu override sesekali.
 - Bila key tetap kosong setelah semua sumber, provider gagal cepat dengan
   `ConfigError` (exit `2`).
 
-Konstanta penting (`smc_prompt/config.py`):
+Konstanta penting (`smc_prompt/config.py`, termasuk konstanta yang di-re-export dari [`smc_prompt/providers_catalog.py`](smc_prompt/providers_catalog.py) dan [`smc_prompt/formatting.py`](smc_prompt/formatting.py)):
 
 | Konstanta | Default | Keterangan |
 |---|---|---|
@@ -1345,27 +1348,35 @@ smc_prompt/
 ├── __init__.py            # konstanta versi paket
 ├── __main__.py            # memungkinkan `python -m smc_prompt`
 ├── bitunix_source.py      # data source Bitunix USDT-M Futures publik (fapi.bitunix.com)
-├── cli.py                 # entrypoint Click CLI + orkestrasi perintah
-├── config.py              # default imutabel, string interval, aturan format, PriceFormat (tickSize)
-├── csv_source.py          # adapter data candle CSV lokal
+├── cli.py                 # entrypoint Click CLI & shell terminal tipis (orkestrasi ke pipeline.py)
+├── config.py              # default imutabel, preset trading, serta re-export formatting & providers_catalog
+├── csv_source.py          # adapter data candle CSV lokal offline deterministik (--input-csv)
 ├── data_fetcher.py        # klien REST Binance (klines/ticker/exchangeInfo/time) via ProviderHttp
-├── dotenv_loader.py       # pemuat kredensial .env opsional dengan prioritas flag > env > .env
+├── env_loader.py          # pemuat kredensial .env opsional dengan prioritas flag > env > .env
 ├── errors.py              # hierarki exception (memetakan exit code) + warning non-fatal
+├── formatting.py          # primitif pemformatan byte-stable (PriceFormat, tickSize, harga/ATR/volume/timestamp)
 ├── gate_source.py         # data source Gate.io USDT-M Futures publik (api.gateio.ws)
-├── interactive.py         # Terminal Interactive Wizard (-i / tanpa argumen) & format_cli_command
-├── local_source.py        # pembaca CSV OHLCV offline deterministik (--input-csv)
+├── interactive.py         # Terminal Interactive Wizard (-i / tanpa argumen) di balik seam WizardIO & format_cli_command
 ├── market_acquisition.py  # snapshot pasar multi-timeframe terisolasi & failover chain
 ├── market_context.py      # pengayaan derivatif (Funding/OI), BTC benchmark, & korelasi Multi-Asset SSMT
 ├── mexc_source.py         # data source MEXC USDT-M Futures publik (api.mexc.com)
 ├── models.py              # dataclass / kontrak payload bertipe
 ├── mt5_source.py          # data source MetaTrader 5 Lokal berbasis file bridge
+├── ny_session.py          # kalender sesi NY (DST-aware), Killzone, Silver Bullet, & is_ny_equity_open_chaos
 ├── oanda_source.py        # data source OANDA v20 (XAU_USD, H4 native, flag `complete`)
 ├── output.py              # tulis berkas .md + salin clipboard (best-effort)
+├── pipeline.py            # deep module orkestrasi pipeline eksekusi (prepare_plan, execute_plan) lintas 3 mode
 ├── provider_base.py       # scaffolding provider bersama: ProviderHttp, SymbolMetadata, MarketDataSource
+├── provider_factory.py    # factory tunggal untuk membangun & mengkloning adapter sumber data pasar
+├── providers_catalog.py   # katalog provider pasar: URL host, pemetaan simbol, & pemetaan interval
 ├── qt_bridge.py           # jembatan JSON dua arah smc_qt_state.v1 (QuarterlyTheory.pine <-> CLI)
-├── quarterly_theory.py    # evaluator waktu & siklus QT (DST-aware), True Opens, Asia Q1, & detektor SSMT
+├── qt_clock.py            # evaluator waktu, jadwal preset, & status siklus Quarterly Theory (DST-aware)
+├── qt_context.py          # ekstraktor konteks harga QT (True Opens, Asia Q1, likuiditas kunci, Guard Waktu QT)
+├── quarterly_theory.py    # facade kompatibilitas QT yang mere-ekspor qt_clock, qt_context, & ssmt_detector
+├── request.py             # kontrak RunRequest, RunResult, & AcquisitionMode lintas CLI dan Wizard
 ├── review_renderer.py     # perender laporan review pasca-trade & ekskursi MFE/MAE
 ├── setup_validator.py     # analisis validasi setup & deteksi front-run (--validate-setup)
+├── ssmt_detector.py       # detektor Sequential SMT (Normal/Hidden) & Cracks lanjutan (PSP/PC/PG/SMT Fill/MSS)
 ├── structure_analyzer.py  # deteksi swing, dealing range, OB, FVG/IFVG, Turtle Soup, sweep/BOS, regime, ATR
 ├── template_renderer.py   # pembangun placeholder + render Jinja2 byte-frozen
 ├── trade_plan.py          # domain model TradePlan & kalkulasi metrik ekskursi MFE/MAE
@@ -1405,7 +1416,7 @@ tanpa mock; jalur data memakai sumber CSV offline). Suite mencakup:
 (sign/magnitudo), `prepare_series` + `InsufficientDataError`, `enforce_alternation`,
 `detect_equal_levels` (termasuk penyaringan level `broken` dan validasi sisi harga), `detect_fvg` (bounds/birth_time/filled/sub-noise),
 `detect_order_blocks` & penyaringan OB aktif (`unmitigated`/`tapped`), `compute_level_status` (wick sweep vs BOS), pengayaan `market_context` (Funding/OI & BTC benchmark), derivasi
-`tickSize → desimal`, skema CSV + parity data source, failover chain multi-exchange, detektor Layer A ICT (Breaker/BPR/CISD/MSS/OTE/NDOG), SSMT lanjutan (Triad, invers, *cracks*), tag Killzone/Silver Bullet pada FVG, adapter derivatif fallback + cache snapshot OI, serta jembatan JSON `smc_qt_state.v1` (`tests/test_qt_bridge.py`).
+`tickSize → desimal`, skema CSV + parity data source, failover chain multi-exchange, orkestrasi `pipeline` (`tests/test_pipeline.py`), alur `WizardIO` interaktif (`tests/test_interactive.py`), detektor Layer A ICT (Breaker/BPR/CISD/MSS/OTE/NDOG), SSMT lanjutan (Triad, invers, *cracks*), tag Killzone/Silver Bullet pada FVG, Guard Waktu QT (`NY Equity Open Chaos`, `90m Q1`, `Friday Risk`) & tag `[KZ-*]`/`[DEAD-ZONE]` pada sweep QT (`tests/test_quarterly_theory.py`), adapter derivatif fallback + cache snapshot OI, serta jembatan JSON `smc_qt_state.v1` (`tests/test_qt_bridge.py`).
 
 ```bash
 # Pasang extra dev (pytest) lalu jalankan suite
@@ -1417,8 +1428,8 @@ Fixture deterministik ada di `tests/fixtures/` (`htf_daily.csv`, `mtf_4h.csv`,
 `ltf_hourly.csv`). Regenerasi dengan
 `python tests/fixtures/generate_fixtures.py` lalu tinjau diff-nya. Hash golden
 yang dipatok adalah
-`5c053dae47019e534a7b006f49f31c86866e5fe895fc8d0933c175310f26edbf`
-(`29656` byte). Bila template atau placeholder berubah, regenerasi berkas
+`4433f5ecb3b4442e487b789690cf9d797f904e0ef27f10aacd9f177353ec973d`
+(`32348` byte). Bila template atau placeholder berubah, regenerasi berkas
 lalu perbarui `GOLDEN_SHA256`/`GOLDEN_BYTES` di
 [`tests/conftest.py`](tests/conftest.py) setelah meninjau diff byte-for-byte.
 
