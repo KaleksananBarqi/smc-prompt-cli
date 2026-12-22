@@ -26,3 +26,4 @@ Accepted
 ## Konsekuensi
 - **Positif:** Akurasi *body*, *wick*, spread, dan timestamp candle 100% cocok dengan terminal eksekusi pengguna tanpa dependensi tambahan di Wine.
 - **Risiko yang dimitigasi:** Catatan eksplisit pada `price_notes` mencegah salah tafsir antara `real_volume` dan `tick_volume`, sementara *heartbeat check* menjamin fail-fast saat MT5 tertutup.
+- **Catatan Sinkronisasi (2026-12-22):** Agar konteks `Bid/Ask/spread` dan keterangan `tick_volume` broker benar-benar terbaca oleh LLM (bukan hanya tercetak sebagai warning terminal), ringkasan eksekusi MT5 disuntikkan ke header prompt utama dan template validasi melalui variabel render opsional `MARKET_EXECUTION_NOTE_LINE` pada `AuxiliaryContext`.

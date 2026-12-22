@@ -592,3 +592,43 @@ def test_trade_plan_requests_named_reasoning(tmp_path: Path) -> None:
         assert marker in prompt
     assert "RRR aktual (TP1)" not in prompt
     assert "RRR aktual (TP2)" not in prompt
+
+
+def test_required_placeholders_count_and_cost_model_switch() -> None:
+    """Memastikan jumlah REQUIRED_PLACEHOLDERS tetap 62 dan toggle biaya FX/CFD bekerja."""
+    from smc_prompt.models import REQUIRED_PLACEHOLDERS
+
+    assert len(REQUIRED_PLACEHOLDERS) == 62
+
+    dummy_payload = {key: "val" for key in REQUIRED_PLACEHOLDERS}
+    dummy_payload["HTF_ATR14"] = "1.0"
+    dummy_payload["MTF_ATR14"] = "0.5"
+    dummy_payload["LTF_ATR14"] = "0.2"
+
+    crypto_rendered = render(dummy_payload, include_atr=True, is_fx_cfd_cost_model=False).text
+    assert "~0.10%" in crypto_rendered
+    assert "Definisi R & Fee Taker" in crypto_rendered
+    assert "spread aktual broker + komisi ECN" not in crypto_rendered
+    assert "SSMT & Cracks in Correlation (QT)" not in crypto_rendered
+
+    fx_rendered = render(
+        dummy_payload,
+        include_atr=True,
+        provider_name="MetaTrader 5 (Local)",
+        is_fx_cfd_cost_model=True,
+        execution_note_line="- **Konteks Eksekusi MT5:** Bid=1.08450 | Ask=1.08458 | Spread=8 pts.",
+        smt_context_line="- **Korelasi Triad (GBPUSDm + USDX [Invers] · MetaTrader 5 (Local) | 2/2 konfirmasi crack):** Bullish Normal SSMT",
+    ).text
+    assert "spread aktual broker + komisi ECN" in fx_rendered
+    assert "BEP + buffer spread/komisi" in fx_rendered
+    assert "Konteks Eksekusi MT5:" in fx_rendered
+    assert "SSMT & Cracks in Correlation (QT)" in fx_rendered
+    for token in ("Normal SSMT", "Hidden SSMT", "PSP", "PG", "PC", "SMT Fill", "SMT MSS", "Triad"):
+        assert token in fx_rendered
+
+    btc_only_rendered = render(
+        dummy_payload,
+        include_atr=True,
+        btc_benchmark_line="- **Benchmark BTCUSDT (Binance):** 95000.00",
+    ).text
+    assert "SSMT & Cracks in Correlation (QT)" in btc_only_rendered

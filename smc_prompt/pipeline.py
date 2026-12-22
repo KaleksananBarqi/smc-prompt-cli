@@ -838,11 +838,13 @@ def _render_prompt_mode(
         ltf_candles=ltf_table,
         config=config,
     )
+    is_fx_cfd_cost_model = config.provider not in cfg.CRYPTO_FAILOVER_CHAIN
     rendered = render(
         payload,
         include_atr=config.include_atr,
         provider_name=config.provider_label,
         auxiliary_context=prompt_aux,
+        is_fx_cfd_cost_model=is_fx_cfd_cost_model,
     )
     prompt_text = rendered.text
     for note in prompt_size_notes(prompt_text, config):

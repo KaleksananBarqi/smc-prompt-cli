@@ -60,6 +60,7 @@ def test_interactive_wizard_default_run() -> None:
             "BTCUSDT",   # Symbol
             "1",         # Action: SMC/ICT prompt
             "1",         # Step 4: Preset choice (1 -> intraday default)
+            "1",         # Mode Korelasi SMT/SSMT (1 -> auto)
         ]
         # Step 5: Print stdout? (False)
         # Final: Execute? (True)
@@ -156,6 +157,7 @@ def test_interactive_wizard_bitunix_selection() -> None:
             "ETHUSDT",   # Symbol
             "1",         # Action: SMC/ICT prompt
             "1",         # Preset: Intraday
+            "1",         # Mode SMT: auto
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -179,6 +181,7 @@ def test_interactive_wizard_abort_before_execution() -> None:
             "BTCUSDT",
             "1",
             "1",  # Preset: Intraday
+            "1",  # Mode SMT: auto
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -216,6 +219,7 @@ def test_interactive_wizard_mexc_selection() -> None:
             "SOLUSDT",   # Symbol
             "1",         # Action: SMC/ICT prompt
             "1",         # Preset: Intraday
+            "1",         # Mode SMT: auto
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -238,6 +242,7 @@ def test_interactive_wizard_gate_selection() -> None:
             "DOGEUSDT",  # Symbol
             "1",         # Action: SMC/ICT prompt
             "1",         # Preset: Intraday
+            "1",         # Mode SMT: auto
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -261,6 +266,7 @@ def test_interactive_wizard_twelvedata_with_env(monkeypatch: pytest.MonkeyPatch)
             "XAUUSD",    # Symbol
             "1",         # Action: SMC/ICT prompt
             "1",         # Preset: Intraday
+            "1",         # Mode SMT: auto
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -286,6 +292,7 @@ def test_interactive_wizard_twelvedata_prompts_when_missing_key(monkeypatch: pyt
             "manual-td-key",   # Twelve Data API Key prompted manually
             "1",               # Action: SMC/ICT prompt
             "1",               # Preset: Intraday
+            "1",               # Mode SMT: auto
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -385,6 +392,7 @@ def test_interactive_wizard_handles_smc_prompt_error() -> None:
             "BTCUSDT",   # Symbol
             "1",         # Action: SMC/ICT prompt
             "1",         # Preset: Intraday
+            "1",         # Mode SMT: auto
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -520,6 +528,7 @@ def test_interactive_wizard_preset_sniper_selection() -> None:
             "BTCUSDT",   # Symbol
             "1",         # Action: SMC/ICT prompt
             "2",         # Preset: 2 (sniper -> 4h / 1h / 5m)
+            "1",         # Mode SMT: auto
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -550,6 +559,7 @@ def test_interactive_wizard_custom_timeframe_selection() -> None:
             "1d",        # MTF
             "4h",        # LTF
             "7",         # Swing lookback
+            "1",         # Mode SMT: auto
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -670,6 +680,7 @@ def test_interactive_wizard_shows_qt_badges_and_hours_in_menu(
             "BTCUSDT",  # Symbol
             "1",        # Action: prompt
             "2",        # Preset: sniper (WARN saat Q1 Asia)
+            "1",        # Mode SMT: auto
         ]
         mock_confirm.side_effect = [False, False]  # stdout=False, abort execute
         interactive.run_interactive_wizard(local_tz="Asia/Makassar", runner=fake_runner)  # type: ignore[arg-type]
@@ -786,6 +797,43 @@ def test_interactive_wizard_via_injected_wizard_io_seam() -> None:
     assert any("RINGKASAN PENGATURAN" in line for line in fake_io.lines)
 
 
+@pytest.mark.parametrize(
+    ("smt_choice", "extra_prompts", "extra_confirms", "expected"),
+    [
+        ("1", [], [], (False, None, False, False)),
+        ("2", [], [], (True, None, False, False)),
+        ("3", ["GBPUSD,DXY"], [True], (False, "GBPUSD,DXY", True, False)),
+        ("3", ["GBPUSD"], [False], (False, "GBPUSD", False, False)),
+        ("4", [], [], (False, None, False, True)),
+    ],
+)
+def test_interactive_wizard_smt_mode_options(
+    smt_choice: str,
+    extra_prompts: list[object],
+    extra_confirms: list[bool],
+    expected: tuple[bool, str | None, bool, bool],
+) -> None:
+    """Memastikan pilihan mode SMT/SSMT pada alur prompt live dipetakan tepat ke RunRequest."""
+    captured, fake_runner = _make_capture_runner()
+    fake_io = _FakeWizardIO(
+        prompts=["1", "BTCUSDT", "1", "1", smt_choice, *extra_prompts],
+        confirms=[*extra_confirms, False, True],
+    )
+    interactive.run_interactive_wizard(
+        local_tz="Asia/Jakarta",
+        runner=fake_runner,  # type: ignore[arg-type]
+        io=fake_io,
+    )
+    assert len(captured) == 1
+    req = captured[0]
+    assert (req.smt_triad, req.smt_pair, req.smt_inverse, req.no_smt) == expected
 
 
-
+def test_format_cli_command_with_smt_options() -> None:
+    assert "--smt-triad" in interactive.format_cli_command(RunRequest(symbol="EURUSD", provider="mt5", smt_triad=True))
+    custom_cmd = interactive.format_cli_command(
+        RunRequest(symbol="EURUSD", provider="mt5", smt_pair="GBPUSD,DXY", smt_inverse=True)
+    )
+    assert "--smt-pair GBPUSD,DXY" in custom_cmd
+    assert "--smt-inverse" in custom_cmd
+    assert "--no-smt" in interactive.format_cli_command(RunRequest(symbol="BTCUSDT", no_smt=True))

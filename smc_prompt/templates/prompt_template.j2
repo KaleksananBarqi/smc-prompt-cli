@@ -16,6 +16,9 @@ Bertindaklah sebagai **Senior ICT/SMC Trading Analyst**. Analisis dilakukan meng
 {% if SMT_CONTEXT_LINE %}
 {{SMT_CONTEXT_LINE}}
 {% endif %}
+{% if MARKET_EXECUTION_NOTE_LINE %}
+{{MARKET_EXECUTION_NOTE_LINE}}
+{% endif %}
 {% if QT_CONTEXT_BLOCK %}
 {{QT_CONTEXT_BLOCK}}
 {% endif %}
@@ -29,6 +32,9 @@ Bertindaklah sebagai **Senior ICT/SMC Trading Analyst**. Analisis dilakukan meng
 > - **FVG Mekanis:** Kolom `stamp,tipe,lower,upper,ce,status`. Tipe: `BULL`=Bullish FVG, `BEAR`=Bearish FVG. `ce`=Consequent Encroachment (50% midpoint). Status: `unfilled`, `filled` (<=3c), `inverted_bull(Nc)` (Bearish FVG ditembus body close ke atas → menjadi Bullish Inverse FVG/IFVG), atau `inverted_bear(Nc)` (Bullish FVG ditembus body close ke bawah → menjadi Bearish IFVG). Tag `[KZ-LDN]`/`[KZ-NYO]`/`[KZ-LC]` menandai Killzone aktif (`02-05`, `07-10`, `10-12 NY`) dan `[SB-LDN]`/`[SB-AM]`/`[SB-PM]` menandai jendela ICT Silver Bullet (`03-04`, `10-11`, `14-15 NY`).
 > - **Order Block Aktif:** Kolom `stamp,tipe,lower,upper,mt,status`. Tipe: `BULL_OB`=Bullish OB, `BEAR_OB`=Bearish OB (`unmitigated`/`tapped`), `BULL_BREAKER`/`BEAR_BREAKER` (`breaker(Nc)`: OB terinvalidasi pasca-sweep yang berbalik fungsi), atau `BULL_MITIGATION`/`BEAR_MITIGATION` (`mitigation(Nc)`: OB terinvalidasi pasca-*failure swing*). `mt`=Mean Threshold (50% level).
 > - **MSS / CHoCH (Market Structure Shift):** Penembusan candle close melampaui swing berlawanan terakhir pasca terjadinya liquidity sweep pada zona Inducement.
+{% if SMT_CONTEXT_LINE or BTC_BENCHMARK_LINE %}
+> - **SSMT & Cracks in Correlation (QT):** `Normal SSMT` (satu aset menyapu high/low kuartal sebelumnya, pasangan gagal), `Hidden SSMT` (keduanya menyapu wick, hanya satu yang body-close menembus close ekstrem kuartal sebelumnya), `[Invers]` (korelasi terbalik, mis. EURUSD vs DXY). *Cracks*: `PSP` (Precision Swing Point 3-candle berlawanan arah close), `PG` (Point of Gapping — satu aset cetak FVG, pasangan tidak), `PC` (Point of Convergence), `SMT Fill` (satu aset isi FVG, pasangan memantul sebelum isi), `SMT MSS` (satu aset cetak MSS lebih dulu). `Korelasi Triad (X/2 konfirmasi crack)` menandakan jumlah peer yang mengonfirmasi divergensi (`2/2` = konfluensi terkuat).
+{% endif %}
 > - **CISD / BPR / OTE / Gap:** `CISD` (Change in State of Delivery — close menembus Open rangkaian candle searah sebelum sweep), `BPR` (Balanced Price Range — irisan Bull+Bear FVG), `Rejection` (`BULL_RB`/`BEAR_RB` — wick ≥50% range swing aktif), `OTE` (Optimal Trade Entry `0.618/0.705/0.786`), `SD` (Standard Deviation `-1/-2/-2.5/-4` dari manipulation leg / Asia Q1), serta `NDOG`/`NWOG`/`VI` (Opening Gap & Volume Imbalance). Gunakan sebagai `[FAKTA]` bila muncul di ringkasan Layer A.
 > - **Candle Mentah:** Kolom `stamp,open,high,low,close,volume` (volume dibulatkan integer).
 
@@ -204,7 +210,11 @@ Isi tabel di bawah menggunakan 2 opsi tingkat harga entry (`Entry 1 — Aggressi
 - **Entry 1 (Aggressive — Opsi Agresif / 40% bila split):** Batas terluar (_Proximal Edge_) FVG/OB LTF terdekat + _Front-Run Buffer_ `0.10x ATR(14) LTF` (Long: `upper + 0.10×ATR_LTF` | Short: `lower - 0.10×ATR_LTF`). **Guard Limit Order:** Untuk status `PENDING`, `Entry 1` tidak boleh melampaui `Current price` (Long: `≤ Current price`, Short: `≥ Current price`). RRR minimal ke TP1 dari Entry 1 adalah `1:1.2`.
 - **Entry 2 (Moderate — Opsi Moderat / 60% bila split):** Level 50% _Consequent Encroachment_ (`ce` FVG / BPR / NDOG / NWOG), 50% _Mean Threshold_ (`mt` OB / Breaker), zona **OTE (`0.618–0.786`, titik manis `0.705`)**, atau zona pasca-_sweep_ IDM.
 - **Entry (Blended Entry):** Harga rata-rata tertimbang `(0.4 × Entry 1) + (0.6 × Entry 2)` sebagai titik acuan kalkulasi `1R` dan `RRR` (bila memilih single-entry di Mode Sweep/Pullback, hitung `1R` berdasarkan opsi entry terpilih).
+{% if IS_FX_CFD_COST_MODEL %}
+- **Definisi R & Biaya Eksekusi:** `R = |Entry − Stop Loss|` (menggunakan baris `Entry`). Untuk tiap target, `R multiple TPn = |TPn − Entry| / R`. Kalkulasi *position sizing* wajib memperhitungkan **spread aktual broker + komisi ECN (dalam pip/poin)** — **bukan** persentase *taker fee* kripto `0.10%` — agar kerugian saat SL tidak melampaui `-1.00R`. Tunjukkan angka R eksplisit beserta dasarnya.
+{% else %}
 - **Definisi R & Fee Taker:** `R = |Entry − Stop Loss|` (menggunakan baris `Entry`). Untuk tiap target, `R multiple TPn = |TPn − Entry| / R`. Kalkulasi *position sizing* wajib menyertakan estimasi *round-trip taker fee* (`~0.10%` dari notional) agar kerugian saat SL tidak membengkak di atas `-1.00R`. Tunjukkan angka R eksplisit beserta dasarnya.
+{% endif %}
 
 | Parameter | Nilai |
 |---|---|
@@ -215,8 +225,13 @@ Isi tabel di bawah menggunakan 2 opsi tingkat harga entry (`Entry 1 — Aggressi
 | Entry | [level spesifik = Blended Entry (0.4×E1 + 0.6×E2) — acuan 1R & RRR; Mode Sweep/Pullback pilih E1 ATAU E2] |
 | Alasan Entry | [justifikasi E1, E2, aturan alokasi mode, & kondisi konfirmasi + label [FAKTA]/[INFERENSI]/[SPEKULASI]] |
 | Stop Loss | [level spesifik] |
+{% if IS_FX_CFD_COST_MODEL %}
+| Jarak Risiko (1R) | [`|Entry - SL|` = nominal poin/pip → Pos Size (lot) = Risk($) / ((Jarak SL + estimasi spread & komisi) × nilai per poin)] |
+| Alasan SL | [invalidasi struktur di luar swing/wick deviation + buffer spread aktual broker; geser SL ke `BEP + buffer spread/komisi` saat mengamankan posisi, bukan tepat di harga entry] |
+{% else %}
 | Jarak Risiko (1R) | [`|Entry - SL|` = nominal poin (SL% dari Entry) → Pos Size = Risk($) / (SL% + ~0.10% round-trip fee)] |
 | Alasan SL | [invalidasi struktur di luar swing/wick deviation + buffer spread/taker fee ~0.05%–0.10%; geser SL ke `BEP + buffer fee` saat mengamankan posisi, bukan tepat di harga entry] |
+{% endif %}
 | TP1 | [level spesifik = pool DOL terdekat dari poin 3, atau EQ (50%) Range Box untuk Mode Range] |
 | R multiple TP1 | [mis. 1.6R (Blended) / 1.2R (E1) — jelaskan dasar angka R ini] |
 | Alasan TP1 | [pool likuiditas DOL / Unfilled FVG / EQ Range Box yang dituju] |
@@ -228,10 +243,10 @@ Isi tabel di bawah menggunakan 2 opsi tingkat harga entry (`Entry 1 — Aggressi
 
 ## 6. Kesimpulan, Rubrik Confidence & Invalidasi
 
-- **Skor Konfluensi (0–5) — Rubrik Continuation-First:** Pilih rubrik sesuai Mode Eksekusi aktif:
-  - *Mode Continuation / Breakout (Prioritas Utama — dapat mencapai High 4–5/5 & `ACTIVE`):* (+1) HTF DOL searah atau Breakout valid (`broken` ≥2 close + displacement) | (+1) Harga di zona Premium/Discount MTF yang tepat thd EQ 50% | (+1) Alignment LTF searah + POI dekat ≤1.5x ATR | (+1) Konfluensi POI LTF (`ce`/`mt`/IFVG/MSS), filter True Open/Macro QT & di luar jendela *Hard Filter* (atau SSMT/Funding ekstrem) | (+1) RRR Blended ke TP2 (Main DOL) ≥ 1:2 (dengan TP1 ≥ 1:1.2 dari E1).
-  - *Mode Sweep / Pullback (Sekunder — Pagar Ketat, Cap Maksimal 4/5):* (+1) HTF/MTF di Extreme Discount/Premium (≤25%/≥75% atau OTE) | (+1) Sweep IDM/Asia Q1 segar bertanda `[KZ-*]` (bila `[DEAD-ZONE]` → wajib `NO VALID SETUP`) | (+1) Konfirmasi *close* displacement + MSS/CHoCH/IFVG/Turtle Soup searah HTF | (+1) Filter True Open/Macro QT & di luar jendela *Hard Filter* | (+1) RRR ke TP2 ≥ 1:2. **Cap Skor & Confidence Mode Sweep/Pullback:** skor akhir di-cap maksimal pada **`4/5` (High Confidence)** meskipun 5 poin di atas terpenuhi, dan hanya boleh **`4/5`** bila *seluruh* syarat ketat terpenuhi (sweep `[KZ-*]` + displacement & MSS/IFVG close + Extreme HTF/MTF); bila belum lengkap → maksimal **Medium (3/5) `PENDING`**; bila sweep `[DEAD-ZONE]` atau melawan HTF Trending tanpa Extreme HTF POI → wajib **`NO VALID SETUP`**.
-  - *Mode Range Mean-Reversion:* (+1) Regime `Horizontal Range` valid (`Width ≥ 2.0xATR`, bukan `Broadening/Chop`) & selaras HTF (atau HTF sendiri Range) | (+1) Lokasi harga di Extreme Zone (`≤25%` / `≥75%`) atau baru *reclaim* dari luar batas range | (+1) *Deviation Sweep* segar (`≤5c` MTF / `≤8c` LTF) pada batas range/Asia Q1 + konfirmasi MSS/CHoCH/IFVG/Turtle Soup LTF | (+1) Konfluensi POI LTF (FVG `ce`/OB `mt`/Breaker pasca-reclaim), True Open & di luar jendela *Hard Filter* (atau SSMT/Funding ekstrem) | (+1) RRR ke TP2 (Opposite Range) ≥ 1:2 (dengan TP1 EQ ≥ 1:1.2 dari E1).
+- **Skor Konfluensi (0–5) — Rubrik Continuation-First:** Pilih rubrik sesuai Mode Eksekusi aktif. Pada poin ke-4 semua mode, bobot konfluensi `SSMT / Cracks / Triad` berlaku seragam: `Triad 2/2` atau `Normal/Hidden SSMT` searah = penguat konfluensi; bila berlawanan arah setup → turunkan confidence.
+  - *Mode Continuation / Breakout (Prioritas Utama — dapat mencapai High 4–5/5 & `ACTIVE`):* (+1) HTF DOL searah atau Breakout valid (`broken` ≥2 close + displacement) | (+1) Harga di zona Premium/Discount MTF yang tepat thd EQ 50% | (+1) Alignment LTF searah + POI dekat ≤1.5x ATR | (+1) Konfluensi POI LTF (`ce`/`mt`/IFVG/MSS), filter True Open/Macro QT & di luar jendela *Hard Filter* (serta SSMT/Cracks/Triad atau Funding ekstrem) | (+1) RRR Blended ke TP2 (Main DOL) ≥ 1:2 (dengan TP1 ≥ 1:1.2 dari E1).
+  - *Mode Sweep / Pullback (Sekunder — Pagar Ketat, Cap Maksimal 4/5):* (+1) HTF/MTF di Extreme Discount/Premium (≤25%/≥75% atau OTE) | (+1) Sweep IDM/Asia Q1 segar bertanda `[KZ-*]` (bila `[DEAD-ZONE]` → wajib `NO VALID SETUP`) | (+1) Konfirmasi *close* displacement + MSS/CHoCH/IFVG/Turtle Soup searah HTF | (+1) Filter True Open/Macro QT & di luar jendela *Hard Filter* (serta SSMT/Cracks/Triad) | (+1) RRR ke TP2 ≥ 1:2. **Cap Skor & Confidence Mode Sweep/Pullback:** skor akhir di-cap maksimal pada **`4/5` (High Confidence)** meskipun 5 poin di atas terpenuhi, dan hanya boleh **`4/5`** bila *seluruh* syarat ketat terpenuhi (sweep `[KZ-*]` + displacement & MSS/IFVG close + Extreme HTF/MTF); bila belum lengkap → maksimal **Medium (3/5) `PENDING`**; bila sweep `[DEAD-ZONE]` atau melawan HTF Trending tanpa Extreme HTF POI → wajib **`NO VALID SETUP`**.
+  - *Mode Range Mean-Reversion:* (+1) Regime `Horizontal Range` valid (`Width ≥ 2.0xATR`, bukan `Broadening/Chop`) & selaras HTF (atau HTF sendiri Range) | (+1) Lokasi harga di Extreme Zone (`≤25%` / `≥75%`) atau baru *reclaim* dari luar batas range | (+1) *Deviation Sweep* segar (`≤5c` MTF / `≤8c` LTF) pada batas range/Asia Q1 + konfirmasi MSS/CHoCH/IFVG/Turtle Soup LTF | (+1) Konfluensi POI LTF (FVG `ce`/OB `mt`/Breaker pasca-reclaim), True Open & di luar jendela *Hard Filter* (serta SSMT/Cracks/Triad atau Funding ekstrem) | (+1) RRR ke TP2 (Opposite Range) ≥ 1:2 (dengan TP1 EQ ≥ 1:1.2 dari E1).
 - **Confidence Level:** High (4–5 poin) / Medium (3 poin) / Low (≤2 poin → wajib NO VALID SETUP).
 - **Trade Thesis (1–2 Kalimat):** Ringkas logika utama trade ini dalam kalimat bersih (tanpa tag `[FAKTA]`/`[INFERENSI]` inline dan tanpa spekulasi/klaim absolut) yang memuat: (1) konteks/regime HTF–MTF, (2) mekanisme/trigger entry (POI/sweep), dan (3) target DOL utama. Jika `NO VALID SETUP`, jelaskan alasan penolakan utamanya serta kondisi spesifik yang harus ditunggu.
 - **Invalidasi & Skenario Flip (1 Kalimat):** Level harga spesifik yang membatalkan setup ini beserta syarat singkat jika struktur berbalik arah (flip bias atau skenario sisi seberang saat HTF Range).

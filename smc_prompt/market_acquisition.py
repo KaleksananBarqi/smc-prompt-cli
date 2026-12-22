@@ -238,6 +238,7 @@ def _resolve_smt_context_line(
     asset_ltf_raw: Sequence[Candle] | None = None,
     offline_sync_interval: str | None = None,
     offline_sync_candles: Sequence[Candle] | None = None,
+    warn_callback: Callable[[str], None] | None = None,
 ) -> str:
     """Bangun baris korelasi SSMT & Cracks Lanjutan untuk jalur offline CSV maupun live."""
 
@@ -268,6 +269,7 @@ def _resolve_smt_context_line(
             no_smt=no_smt,
             offline_mode=offline_mode,
             mt5_symbol_suffix=(mt5_symbol_suffix or "").strip(),
+            warn_callback=warn_callback,
         )
     except Exception:
         return ""
@@ -331,6 +333,11 @@ def acquire_market_snapshot(
     def _emit_realtime_warn(msg: str) -> None:
         if warn_callback is not None:
             warn_callback(msg)
+
+    def _record_warn(msg: str, *, emit_now: bool) -> None:
+        warnings.append(msg)
+        if emit_now:
+            _emit_realtime_warn(msg)
 
     # 1. Tentukan kandidat provider dalam rantai failover
     if offline_mode or no_fallback or config.provider not in cfg.CRYPTO_FAILOVER_CHAIN:
@@ -556,6 +563,12 @@ def acquire_market_snapshot(
             asset_ltf_raw=closed_candles,
             offline_sync_interval=single_interval,
             offline_sync_candles=closed_candles,
+            warn_callback=lambda msg: _record_warn(msg, emit_now=True),
+        )
+        exec_note = (
+            str(getattr(selected_fetcher, "execution_context_note", "") or "")
+            if mode == "validate_setup"
+            else ""
         )
 
         return MarketSnapshot(
@@ -572,6 +585,7 @@ def acquire_market_snapshot(
                 derivatives_line=deriv_line,
                 btc_benchmark_line=btc_line,
                 smt_context_line=smt_line,
+                execution_note_line=exec_note,
             ),
         )
 
@@ -608,6 +622,8 @@ def acquire_market_snapshot(
         sync_iv, sync_asset = resolved_config.mtf_interval, mtf_raw
     else:
         sync_iv, sync_asset = resolved_config.htf_interval, htf_raw
+    # Mode prompt memancarkan seluruh snapshot.warnings di _render_prompt_mode,
+    # jadi cukup append agar warning peer MT5 tidak tercetak dua kali.
     smt_line = _resolve_smt_context_line(
         resolved_config,
         selected_fetcher=selected_fetcher,
@@ -623,7 +639,9 @@ def acquire_market_snapshot(
         asset_ltf_raw=ltf_raw,
         offline_sync_interval=sync_iv,
         offline_sync_candles=sync_asset,
+        warn_callback=lambda msg: _record_warn(msg, emit_now=False),
     )
+    exec_note = str(getattr(selected_fetcher, "execution_context_note", "") or "")
 
     return MarketSnapshot(
         mode="prompt",
@@ -642,5 +660,6 @@ def acquire_market_snapshot(
             derivatives_line=deriv_line,
             btc_benchmark_line=btc_line,
             smt_context_line=smt_line,
+            execution_note_line=exec_note,
         ),
     )

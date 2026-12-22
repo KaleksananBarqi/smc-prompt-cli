@@ -1522,11 +1522,141 @@ def test_in_memory_oi_snapshot_store_and_pure_formatter(
     assert "(+5.00% ~4H)" in pure_line
 
 
+def test_build_mt5_symbol_candidates_with_aliases_and_dedup() -> None:
+    """Memastikan kandidat fallback simbol MT5 mengurutkan suffix, tanpa suffix, dan alias."""
+    from smc_prompt.market_context import build_mt5_symbol_candidates
+
+    assert build_mt5_symbol_candidates("DXYm", suffix="m") == [
+        "DXYm",
+        "DXY",
+        "USDXm",
+        "USDX",
+        "USDOLLARm",
+        "USDOLLAR",
+        "DXYUSDm",
+        "DXYUSD",
+    ]
+    assert build_mt5_symbol_candidates("US100", suffix="") == ["US100", "NAS100", "USTEC"]
+    assert build_mt5_symbol_candidates("GBPUSDm", suffix="m") == ["GBPUSDm", "GBPUSD"]
 
 
+def test_fetch_smt_correlation_context_mt5_alias_fallback_and_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Saat broker MT5 menolak DXYm tetapi menerima USDX, fallback alias & mode Invers aktif."""
+    from smc_prompt.errors import SymbolNotFoundError
+    from smc_prompt.market_context import fetch_smt_correlation_context
+    from smc_prompt.provider_base import SymbolMetadata
+    from tests.conftest import make_candle
+
+    class _MockPeerFetcher:
+        def __init__(self, symbol: str) -> None:
+            self._symbol = symbol
+
+        def validate_symbol(self) -> SymbolMetadata:
+            if self._symbol in ("GBPUSDm", "USDX"):
+                return SymbolMetadata(symbol=self._symbol, status="TRADING", tick_size="0.00001")
+            raise SymbolNotFoundError(f"Simbol {self._symbol} tidak ditemukan")
+
+        def fetch_klines(self, interval: str, limit: int):
+            return [make_candle(i, "105", "95", open_="100", close="102") for i in range(10)]
+
+    monkeypatch.setattr(
+        "smc_prompt.market_context._build_pair_fetcher",
+        lambda pair_cfg, **kw: _MockPeerFetcher(pair_cfg.symbol),
+    )
+
+    mt5_cfg = cfg.build_config("EURUSDm", provider=cfg.PROVIDER_MT5, preset="balanced")
+    sample = [make_candle(i, "105", "95", open_="100", close="102") for i in range(10)]
+    warnings: list[str] = []
+
+    line = fetch_smt_correlation_context(
+        mt5_cfg,
+        asset_htf_raw=sample,
+        asset_mtf_raw=sample,
+        asset_ltf_raw=sample,
+        smt_triad=True,
+        mt5_symbol_suffix="m",
+        warn_callback=warnings.append,
+    )
+    assert "Korelasi Triad (GBPUSDm + USDX [Invers]" in line
+    assert "0/2 konfirmasi crack" in line or "konfirmasi crack" in line
+    assert warnings == []
+
+    # Semua kandidat DXY gagal -> fail-open + warning non-fatal
+    class _RejectDxyFetcher(_MockPeerFetcher):
+        def validate_symbol(self) -> SymbolMetadata:
+            if self._symbol == "GBPUSDm":
+                return SymbolMetadata(symbol="GBPUSDm", status="TRADING", tick_size="0.00001")
+            raise SymbolNotFoundError(f"Simbol {self._symbol} tidak ditemukan")
+
+    monkeypatch.setattr(
+        "smc_prompt.market_context._build_pair_fetcher",
+        lambda pair_cfg, **kw: _RejectDxyFetcher(pair_cfg.symbol),
+    )
+    warnings_missing: list[str] = []
+    line_partial = fetch_smt_correlation_context(
+        mt5_cfg,
+        asset_htf_raw=sample,
+        asset_mtf_raw=sample,
+        asset_ltf_raw=sample,
+        smt_triad=True,
+        mt5_symbol_suffix="m",
+        warn_callback=warnings_missing.append,
+    )
+    assert "Korelasi SSMT (vs GBPUSDm" in line_partial
+    assert len(warnings_missing) == 1
+    assert "SMT peer MT5 'DXYm' tidak ditemukan" in warnings_missing[0]
 
 
+def test_acquire_market_snapshot_prompt_records_smt_warn_without_double_emit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pada mode prompt, warning peer MT5 masuk snapshot.warnings tanpa emit ganda ke warn_callback."""
+    from smc_prompt.market_acquisition import acquire_market_snapshot
+    from smc_prompt.provider_base import SymbolMetadata
+    from tests.conftest import make_candle
 
+    class _FakeMt5Fetcher:
+        price_notes = ()
 
+        def __init__(self, cfg_obj: cfg.Config) -> None:
+            self._cfg = cfg_obj
 
+        def validate_symbol(self) -> SymbolMetadata:
+            return SymbolMetadata(symbol=self._cfg.symbol, status="TRADING", tick_size="0.00001")
 
+        def fetch_server_time(self):
+            return make_candle(0, "1.08", "1.07").open_time
+
+        def with_now(self, moment):
+            return self
+
+        def fetch_klines(self, interval: str, limit: int):
+            return [
+                make_candle(i, "1.082", "1.078", open_="1.080", close="1.081")
+                for i in range(40)
+            ]
+
+        def fetch_current_price(self, **kwargs) -> Decimal:
+            return Decimal("1.08100")
+
+    def _fake_smt_ctx(*args, warn_callback=None, **kwargs) -> str:
+        if warn_callback is not None:
+            warn_callback("SMT peer MT5 'DXYm' tidak ditemukan (simulasi).")
+        return ""
+
+    monkeypatch.setattr(
+        "smc_prompt.market_acquisition.fetch_smt_correlation_context",
+        _fake_smt_ctx,
+    )
+
+    emitted: list[str] = []
+    mt5_cfg = cfg.build_config("EURUSDm", provider=cfg.PROVIDER_MT5, preset="balanced")
+    snapshot = acquire_market_snapshot(
+        mt5_cfg,
+        source_factory=lambda *a, **kw: _FakeMt5Fetcher(a[1]),
+        warn_callback=emitted.append,
+    )
+    assert any("SMT peer MT5 'DXYm'" in w for w in snapshot.warnings)
+    assert emitted == []

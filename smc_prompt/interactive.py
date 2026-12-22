@@ -80,6 +80,16 @@ class _CredentialsChoice:
 
 
 @dataclass(frozen=True)
+class SmtOptions:
+    """Bundel pilihan mode korelasi SMT/SSMT pada alur prompt live."""
+
+    smt_triad: bool = False
+    smt_pair: str | None = None
+    smt_inverse: bool = False
+    no_smt: bool = False
+
+
+@dataclass(frozen=True)
 class _ModeOptionsChoice:
     action: str
     selected_preset: str | None = cfg.DEFAULT_PRESET
@@ -112,6 +122,10 @@ class _ModeOptionsChoice:
     order_status: str | None = None
     validate_interval: str = cfg.DEFAULT_VALIDATE_INTERVAL
     validate_candles: int = cfg.DEFAULT_VALIDATE_CANDLES
+    smt_triad: bool = False
+    smt_pair: str | None = None
+    smt_inverse: bool = False
+    no_smt: bool = False
 
 
 def _banner(io: WizardIO) -> None:
@@ -379,6 +393,14 @@ def format_cli_command(
                 cli_parts.append(f"--ltf-interval {ltf_iv}")
         if req.swing_lookback != cfg.DEFAULT_SWING_LOOKBACK:
             cli_parts.append(f"--swing-lookback {req.swing_lookback}")
+        if req.no_smt:
+            cli_parts.append("--no-smt")
+        elif req.smt_triad:
+            cli_parts.append("--smt-triad")
+        elif req.smt_pair:
+            cli_parts.append(f"--smt-pair {req.smt_pair}")
+            if req.smt_inverse:
+                cli_parts.append("--smt-inverse")
 
     if req.print_stdout:
         cli_parts.append("--stdout")
@@ -625,11 +647,56 @@ def _collect_credentials(io: WizardIO, *, provider: str) -> _CredentialsChoice:
     )
 
 
+def _prompt_smt_options(
+    io: WizardIO,
+    *,
+    provider: str,
+    symbol: str,
+) -> SmtOptions:
+    """Pilihan opsional mode korelasi SMT/SSMT pada alur prompt live."""
+
+    io.echo("")
+    smt_options = [
+        ("auto", "Auto 1-pair (bawaan)"),
+        ("triad", "Triad 3-aset (--smt-triad)"),
+        ("custom", "Custom pair (--smt-pair)"),
+        ("off", "Nonaktif (--no-smt)"),
+    ]
+    choice = _prompt_choice(
+        io,
+        f"Mode Korelasi SMT/SSMT ({symbol} · {cfg.provider_label(provider)}):",
+        smt_options,
+        default_index=0,
+    )
+    if choice == "triad":
+        return SmtOptions(smt_triad=True)
+    if choice == "custom":
+        raw_pair = str(
+            io.prompt(
+                io.style("  Simbol peer (pisahkan koma maks. 2, mis. GBPUSD,DXY)", fg="bright_white"),
+                default="",
+                show_default=False,
+            )
+        ).strip()
+        if not raw_pair:
+            return SmtOptions()
+        is_inverse = io.confirm(
+            io.style("  Mode invers (mis. DXY)?", fg="bright_white"),
+            default=False,
+        )
+        return SmtOptions(smt_pair=raw_pair, smt_inverse=is_inverse)
+    if choice == "off":
+        return SmtOptions(no_smt=True)
+    return SmtOptions()
+
+
 def _collect_prompt_options(
     io: WizardIO,
     *,
     provider: str,
     local_tz: str | None,
+    symbol: str = "",
+    input_csv: str | None = None,
 ) -> _ModeOptionsChoice:
     """Langkah 4 untuk mode ``prompt``: pilih preset gaya trading atau interval kustom."""
 
@@ -682,40 +749,45 @@ def _collect_prompt_options(
                     local_tz=local_tz,
                 )
             _print_qt_assessment_box(io, qt_assessment)
-        return _ModeOptionsChoice(
-            action="prompt",
-            selected_preset=chosen_style,
-            htf_interval=htf_iv,
-            mtf_interval=mtf_iv,
-            ltf_interval=ltf_iv,
-            qt_assessment=qt_assessment,
+        selected_preset: str | None = chosen_style
+        swing_lookback = cfg.DEFAULT_SWING_LOOKBACK
+    else:
+        htf_iv = str(io.prompt("HTF interval (e.g. 1d, 4h)", default=cfg.HTF_INTERVAL))
+        mtf_iv = str(io.prompt("MTF interval (e.g. 4h, 2h)", default=cfg.MTF_INTERVAL))
+        ltf_iv = str(io.prompt("LTF interval (e.g. 1h, 15m)", default=cfg.LTF_INTERVAL))
+        swing_lookback = int(
+            io.prompt("Swing lookback N (ganjil >= 3)", type=int, default=cfg.DEFAULT_SWING_LOOKBACK)
         )
+        qt_assessment = None
+        if provider != "csv":
+            inferred = infer_preset_from_intervals(htf_iv, mtf_iv, ltf_iv)
+            if inferred is not None:
+                qt_assessment, _ = evaluate_qt_timing(
+                    step_now,
+                    preset=inferred,
+                    provider=provider,
+                    local_tz=local_tz,
+                )
+                _print_qt_assessment_box(io, qt_assessment)
+        selected_preset = None
 
-    htf_iv = str(io.prompt("HTF interval (e.g. 1d, 4h)", default=cfg.HTF_INTERVAL))
-    mtf_iv = str(io.prompt("MTF interval (e.g. 4h, 2h)", default=cfg.MTF_INTERVAL))
-    ltf_iv = str(io.prompt("LTF interval (e.g. 1h, 15m)", default=cfg.LTF_INTERVAL))
-    swing_lookback = int(
-        io.prompt("Swing lookback N (ganjil >= 3)", type=int, default=cfg.DEFAULT_SWING_LOOKBACK)
+    smt_opts = (
+        _prompt_smt_options(io, provider=provider, symbol=symbol)
+        if input_csv is None and provider != "csv"
+        else SmtOptions()
     )
-    qt_assessment = None
-    if provider != "csv":
-        inferred = infer_preset_from_intervals(htf_iv, mtf_iv, ltf_iv)
-        if inferred is not None:
-            qt_assessment, _ = evaluate_qt_timing(
-                step_now,
-                preset=inferred,
-                provider=provider,
-                local_tz=local_tz,
-            )
-            _print_qt_assessment_box(io, qt_assessment)
     return _ModeOptionsChoice(
         action="prompt",
-        selected_preset=None,
+        selected_preset=selected_preset,
         htf_interval=htf_iv,
         mtf_interval=mtf_iv,
         ltf_interval=ltf_iv,
         swing_lookback=swing_lookback,
         qt_assessment=qt_assessment,
+        smt_triad=smt_opts.smt_triad,
+        smt_pair=smt_opts.smt_pair,
+        smt_inverse=smt_opts.smt_inverse,
+        no_smt=smt_opts.no_smt,
     )
 
 
@@ -1089,7 +1161,11 @@ def run_interactive_wizard(
 
         if action == "prompt":
             mode_opts = _collect_prompt_options(
-                active_io, provider=prov_sym.provider, local_tz=local_tz
+                active_io,
+                provider=prov_sym.provider,
+                local_tz=local_tz,
+                symbol=prov_sym.symbol,
+                input_csv=prov_sym.input_csv,
             )
         elif action == "review":
             mode_opts = _collect_review_options(active_io)
@@ -1149,6 +1225,10 @@ def run_interactive_wizard(
             order_status=mode_opts.order_status,
             validate_interval=mode_opts.validate_interval,
             validate_candles=mode_opts.validate_candles,
+            smt_triad=mode_opts.smt_triad,
+            smt_pair=mode_opts.smt_pair,
+            smt_inverse=mode_opts.smt_inverse,
+            no_smt=mode_opts.no_smt,
             local_tz=local_tz,
             emit_qt_warning=False,
         )

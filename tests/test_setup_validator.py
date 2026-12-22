@@ -700,3 +700,41 @@ def test_render_validation_prompt_includes_qt_and_smt_context() -> None:
     )
     assert "Korelasi SSMT (vs GBPUSD · OANDA)" in prompt
     assert "**Konteks Waktu QT (EST):** Daily Q3 (NY AM)" in prompt
+
+
+def test_render_validation_prompt_includes_execution_note_only_when_present() -> None:
+    """Memastikan MARKET_EXECUTION_NOTE_LINE hanya dirender saat tersedia di mode validasi."""
+    setup = SetupSpec(
+        symbol="EURUSDm",
+        direction="long",
+        entry_price=Decimal("1.08000"),
+        tp_price=Decimal("1.09000"),
+        sl_price=Decimal("1.07500"),
+    )
+    candles = [make_candle(0, open_="1.08100", high="1.08200", low="1.08050", close="1.08150")]
+    analysis = analyze_setup(setup, candles)
+    exec_note = (
+        "- **Konteks Eksekusi MT5:** Bid=1.08450 | Ask=1.08458 | Spread=8 pts; "
+        "kolom volume memakai tick_volume broker (bukan volume transaksi terpusat)."
+    )
+
+    with_note = render_validation_prompt(
+        setup=setup,
+        analysis=analysis,
+        candles=candles,
+        interval="15m",
+        provider_label="MetaTrader 5 (Local)",
+        generated_at=datetime(2026, 12, 8, 14, 50, tzinfo=timezone.utc),
+        execution_note_line=exec_note,
+    )
+    assert exec_note in with_note
+
+    without_note = render_validation_prompt(
+        setup=setup,
+        analysis=analysis,
+        candles=candles,
+        interval="15m",
+        provider_label="Binance",
+        generated_at=datetime(2026, 12, 8, 14, 50, tzinfo=timezone.utc),
+    )
+    assert "Konteks Eksekusi MT5" not in without_note

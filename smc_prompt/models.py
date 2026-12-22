@@ -407,12 +407,13 @@ class RenderedPrompt:
 
 @dataclass(frozen=True)
 class AuxiliaryContext:
-    """Amplop terpadu untuk seluruh konteks pasar opsional (derivatif, BTC, SSMT, dan QT)."""
+    """Amplop terpadu untuk seluruh konteks pasar opsional (derivatif, BTC, SSMT, eksekusi MT5, dan QT)."""
 
     derivatives_line: str = ""
     btc_benchmark_line: str = ""
     smt_context_line: str = ""
     qt_context_block: str = ""
+    execution_note_line: str = ""
     qt_context: Any = None
     bridge_warnings: tuple[str, ...] = ()
 
@@ -425,6 +426,7 @@ class AuxiliaryContext:
         btc_benchmark_line: str = "",
         smt_context_line: str = "",
         qt_context_block: str = "",
+        execution_note_line: str = "",
     ) -> "AuxiliaryContext":
         """Kembalikan ``auxiliary_context`` bila tersedia, atau rakit dari argumen lepas."""
 
@@ -435,6 +437,7 @@ class AuxiliaryContext:
             btc_benchmark_line=btc_benchmark_line,
             smt_context_line=smt_context_line,
             qt_context_block=qt_context_block,
+            execution_note_line=execution_note_line,
         )
 
 

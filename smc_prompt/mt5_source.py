@@ -134,6 +134,7 @@ class Mt5Source:
         self._digits: int | None = None
         self._volume_note: str | None = None
         self._price_notes: list[str] = []
+        self._last_quote: tuple[Decimal, str, str] | None = None
 
     @property
     def bridge_dir(self) -> Path:
@@ -153,6 +154,22 @@ class Mt5Source:
                 notes.append(item)
         return tuple(notes)
 
+    @property
+    def execution_context_note(self) -> str:
+        """Ringkasan 1 baris konteks eksekusi MT5 (kuotasi & tick_volume) untuk disisipkan ke prompt."""
+
+        parts: list[str] = []
+        if self._last_quote is not None:
+            bid, ask_str, spread_str = self._last_quote
+            parts.append(f"Bid={bid} | Ask={ask_str} | Spread={spread_str} pts")
+        if self._volume_note:
+            parts.append(
+                "kolom volume memakai tick_volume broker (bukan volume transaksi terpusat)"
+            )
+        if not parts:
+            return ""
+        return f"- **Konteks Eksekusi MT5:** {'; '.join(parts)}."
+
     def with_now(self, moment: datetime) -> "Mt5Source":
         """Kembalikan salinan sumber data yang terikat pada waktu ``moment``."""
 
@@ -170,6 +187,7 @@ class Mt5Source:
         clone._digits = self._digits
         clone._volume_note = self._volume_note
         clone._price_notes = list(self._price_notes)
+        clone._last_quote = self._last_quote
         return clone
 
     def with_config(
@@ -330,6 +348,22 @@ class Mt5Source:
     # API Publik (kompatibel penuh dengan MarketDataSource)
     # ------------------------------------------------------------------
 
+    def _capture_quote(self, data: dict[str, Any]) -> None:
+        """Simpan kuotasi Bid/Ask/spread terbaru dari respons MT5 bila valid."""
+
+        raw_bid = data.get("bid")
+        ask_raw = data.get("ask")
+        spread_raw = data.get("spread_points")
+        if raw_bid is None or ask_raw is None or spread_raw is None:
+            return
+        try:
+            bid = parse_decimal(raw_bid, field="bid", context="kuotasi MT5")
+        except NetworkError:
+            return
+        if bid <= 0:
+            return
+        self._last_quote = (bid, str(ask_raw), str(spread_raw))
+
     def validate_symbol(self) -> SymbolMetadata:
         """Validasi ketersediaan simbol di MT5 dan ekstrak presisi harga."""
 
@@ -346,6 +380,7 @@ class Mt5Source:
             self._digits = int(data.get("digits")) if data.get("digits") is not None else None
         except (TypeError, ValueError):
             self._digits = None
+        self._capture_quote(data)
 
         tick_size = self._derive_tick_size(data)
         return SymbolMetadata(
@@ -365,6 +400,7 @@ class Mt5Source:
             {"symbol": target_symbol, "suffix": self._symbol_suffix},
             status_label=f"{target_symbol} (sinkronisasi waktu)",
         )
+        self._capture_quote(data)
         gmt_epoch = data.get("gmt_time")
         if gmt_epoch is None:
             return datetime.now(timezone.utc)
@@ -484,6 +520,7 @@ class Mt5Source:
         """Ambil harga Bid terkini dari MT5 (konsisten dengan OHLC chart MT5)."""
 
         self._price_notes = []
+        self._last_quote = None
         target_symbol = self._resolved_symbol or cfg.provider_symbol(
             cfg.PROVIDER_MT5, self._config.symbol
         )
@@ -506,6 +543,7 @@ class Mt5Source:
                     f"Harga Bid MT5 {bid} berada di luar rentang candle closed terakhir ± ATR."
                 )
 
+            self._capture_quote(data)
             ask_raw = data.get("ask")
             spread_raw = data.get("spread_points")
             if ask_raw is not None and spread_raw is not None:

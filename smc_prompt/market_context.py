@@ -16,7 +16,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Literal, Protocol, Sequence
+from typing import Any, Callable, Literal, Protocol, Sequence
 
 import requests
 
@@ -71,6 +71,64 @@ _MT5_BASE_SUFFIX_RE = re.compile(
     r"^(BTCUSDT|ETHUSDT|BTCUSDC|ETHUSDC|BTCBUSD|ETHBUSD|US100|NAS100|USTEC|US500|SPX500|[A-Za-z]{6})"
     r"([a-z._+#-][A-Za-z0-9._+#-]*)?$"
 )
+
+# Peta alias indeks & USD index broker MT5 untuk fallback pencarian simbol peer Triad/SSMT.
+_MT5_SYMBOL_ALIASES: dict[str, tuple[str, ...]] = {
+    "DXY": ("USDX", "USDOLLAR", "DXYUSD"),
+    "USDX": ("DXY", "USDOLLAR", "DXYUSD"),
+    "US100": ("NAS100", "USTEC"),
+    "NAS100": ("US100", "USTEC"),
+    "USTEC": ("US100", "NAS100"),
+    "US500": ("SPX500",),
+    "SPX500": ("US500",),
+    "US30": ("DJ30", "WS30"),
+}
+
+
+def _strip_mt5_suffix(symbol: str, suffix: str) -> tuple[str, str, bool]:
+    """Potong suffix broker MT5 secara case-sensitive bila cocok dengan akhiran simbol."""
+
+    raw = (symbol or "").strip()
+    clean_suffix = (suffix or "").strip()
+    if clean_suffix and raw.endswith(clean_suffix) and len(raw) > len(clean_suffix):
+        return raw[: -len(clean_suffix)], clean_suffix, True
+    return raw, clean_suffix, False
+
+
+def _extract_mt5_core_and_suffix(symbol: str, configured_suffix: str = "") -> tuple[str, str]:
+    """Pisahkan nama dasar simbol MT5 dan suffix broker (mengutamakan suffix terkonfigurasi)."""
+
+    stripped, clean_cfg_suffix, matched = _strip_mt5_suffix(symbol, configured_suffix)
+    if matched:
+        return stripped, clean_cfg_suffix
+    match = _MT5_BASE_SUFFIX_RE.match(stripped)
+    if match:
+        return match.group(1), match.group(2) or clean_cfg_suffix
+    return stripped, clean_cfg_suffix
+
+
+def build_mt5_symbol_candidates(peer_symbol: str, *, suffix: str = "") -> list[str]:
+    """Bangun daftar kandidat simbol MT5 berurutan tanpa duplikat (beserta alias broker)."""
+
+    base_raw, clean_suffix, _ = _strip_mt5_suffix(peer_symbol, suffix)
+    if not base_raw:
+        return []
+    base_key = _normalize_symbol_key(base_raw)
+
+    ordered: list[str] = []
+
+    def _add(candidate: str) -> None:
+        if candidate and candidate not in ordered:
+            ordered.append(candidate)
+
+    if clean_suffix:
+        _add(f"{base_raw}{clean_suffix}")
+    _add(base_raw)
+    for alias in _MT5_SYMBOL_ALIASES.get(base_key, ()):
+        if clean_suffix:
+            _add(f"{alias}{clean_suffix}")
+        _add(alias)
+    return ordered
 
 
 def _normalize_symbol_key(symbol: str) -> str:
@@ -601,17 +659,7 @@ def resolve_default_smt_pair(
     suffix = ""
     core = raw
     if provider == cfg.PROVIDER_MT5:
-        clean_cfg_suffix = (mt5_symbol_suffix or "").strip()
-        if clean_cfg_suffix and raw.endswith(clean_cfg_suffix) and len(raw) > len(clean_cfg_suffix):
-            core = raw[: -len(clean_cfg_suffix)]
-            suffix = clean_cfg_suffix
-        else:
-            m = _MT5_BASE_SUFFIX_RE.match(raw)
-            if m:
-                core = m.group(1)
-                suffix = m.group(2) or clean_cfg_suffix
-            elif clean_cfg_suffix:
-                suffix = clean_cfg_suffix
+        core, suffix = _extract_mt5_core_and_suffix(raw, mt5_symbol_suffix)
 
     base = _normalize_symbol_key(core)
     target = _DEFAULT_SMT_PAIRS.get(base)
@@ -693,13 +741,7 @@ def resolve_smt_peers(
         suffix = ""
         core = raw
         if provider == cfg.PROVIDER_MT5:
-            clean_cfg_suffix = (mt5_symbol_suffix or "").strip()
-            m = _MT5_BASE_SUFFIX_RE.match(raw)
-            if m:
-                core = m.group(1)
-                suffix = m.group(2) or clean_cfg_suffix
-            elif clean_cfg_suffix:
-                suffix = clean_cfg_suffix
+            core, suffix = _extract_mt5_core_and_suffix(raw, mt5_symbol_suffix)
         base = _normalize_symbol_key(core)
         triad = _DEFAULT_SMT_TRIADS.get(base)
         if triad:
@@ -1079,6 +1121,7 @@ def fetch_smt_correlation_context(
     offline_mode: bool = False,
     mt5_symbol_suffix: str = "",
     session: requests.Session | None = None,
+    warn_callback: Callable[[str], None] | None = None,
 ) -> str:
     """Ambil ringkasan korelasi SSMT & Cracks Lanjutan (1-on-1 atau Triad 3-Aset, fail-open)."""
 
@@ -1141,23 +1184,58 @@ def fetch_smt_correlation_context(
         cracked_peers = 0
         checked_peers = 0
 
-        for peer_symbol in peers:
-            pair_config = replace(config, symbol=peer_symbol, retry_max=1)
-            pair_fetcher = _build_pair_fetcher(
-                pair_config,
-                active_fetcher=active_fetcher,
-                session=session,
-            )
-            if pair_fetcher is None:
-                continue
+        _, effective_mt5_suffix = (
+            _extract_mt5_core_and_suffix(config.symbol, mt5_symbol_suffix)
+            if config.provider == cfg.PROVIDER_MT5
+            else ("", "")
+        )
 
+        for peer_symbol in peers:
+            pair_fetcher: Any = None
             pair_display = peer_symbol
-            if config.provider == cfg.PROVIDER_MT5 and hasattr(pair_fetcher, "validate_symbol"):
-                try:
-                    meta = pair_fetcher.validate_symbol()
-                    if getattr(meta, "symbol", ""):
-                        pair_display = str(meta.symbol)
-                except Exception:
+
+            if config.provider == cfg.PROVIDER_MT5:
+                candidates = build_mt5_symbol_candidates(
+                    peer_symbol, suffix=effective_mt5_suffix
+                )
+                for candidate in candidates:
+                    cand_config = replace(config, symbol=candidate, retry_max=1)
+                    cand_fetcher = _build_pair_fetcher(
+                        cand_config,
+                        active_fetcher=active_fetcher,
+                        session=session,
+                    )
+                    if cand_fetcher is None:
+                        continue
+                    if hasattr(cand_fetcher, "validate_symbol"):
+                        try:
+                            meta = cand_fetcher.validate_symbol()
+                            pair_display = str(getattr(meta, "symbol", "") or candidate)
+                            pair_fetcher = cand_fetcher
+                            break
+                        except Exception:
+                            continue
+                    pair_display = candidate
+                    pair_fetcher = cand_fetcher
+                    break
+
+                if pair_fetcher is None:
+                    if warn_callback is not None:
+                        tried = ", ".join(candidates)
+                        warn_callback(
+                            f"SMT peer MT5 '{peer_symbol}' tidak ditemukan "
+                            f"(kandidat dicoba: {tried}); evaluasi dilanjutkan "
+                            f"dengan peer lain yang tersedia."
+                        )
+                    continue
+            else:
+                pair_config = replace(config, symbol=peer_symbol, retry_max=1)
+                pair_fetcher = _build_pair_fetcher(
+                    pair_config,
+                    active_fetcher=active_fetcher,
+                    session=session,
+                )
+                if pair_fetcher is None:
                     continue
 
             inverse_mode = is_inverse_smt_symbol(

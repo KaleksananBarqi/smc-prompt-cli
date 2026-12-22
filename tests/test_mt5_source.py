@@ -530,3 +530,175 @@ def test_mt5_preserves_symbol_case_and_negative_offset_and_monthly_edge(tmp_path
     assert candles[0].open_time == jan31_utc
     assert candles[0].close_time == datetime(2026, 2, 28, 22, 0, tzinfo=timezone.utc)
     assert candles[0].is_closed is True
+
+
+def test_mt5_execution_context_note_and_fx_cfd_cost_model_in_prompt(tmp_path: Path) -> None:
+    """Memastikan MT5 menyuntikkan MARKET_EXECUTION_NOTE_LINE dan memakai profil biaya FX/CFD."""
+    files_dir = tmp_path / "mt5_files"
+    files_dir.mkdir()
+    out_dir = tmp_path / "out"
+    now_utc = datetime.now(timezone.utc)
+
+    def handler(req: dict[str, Any]) -> dict[str, Any]:
+        action = req["action"]
+        if action == "symbol_info":
+            return {
+                "ok": True,
+                "id": req["id"],
+                "resolved_symbol": "EURUSDm",
+                "digits": 5,
+                "point": "0.00001",
+                "tick_size": "0.00001",
+                "bid": "1.08450",
+                "ask": "1.08458",
+                "spread_points": 8,
+                "server_time": int(now_utc.timestamp()) + 7200,
+                "gmt_time": int(now_utc.timestamp()),
+                "utc_offset_seconds": 7200,
+            }
+        if action == "price":
+            return {
+                "ok": True,
+                "id": req["id"],
+                "resolved_symbol": "EURUSDm",
+                "bid": "1.08450",
+                "ask": "1.08458",
+                "spread_points": 8,
+                "server_time": int(now_utc.timestamp()) + 7200,
+                "gmt_time": int(now_utc.timestamp()),
+                "utc_offset_seconds": 7200,
+            }
+        if action == "klines":
+            tf = req["timeframe"]
+            step = {"D1": 86400, "H4": 14400, "H1": 3600, "M15": 900}[tf]
+            limit = int(req["limit"])
+            base = now_utc - timedelta(seconds=step * limit)
+            rows = _sample_candles_payload(
+                count=limit,
+                base_utc=base,
+                step_seconds=step,
+                utc_offset_seconds=7200,
+                real_volume=0,
+                tick_volume=120,
+                price_base=Decimal("1.08000"),
+            )
+            # Skala agar selaras dengan Bid 1.08450
+            for idx, row in enumerate(rows):
+                p = Decimal("1.08000") + Decimal(idx % 5) * Decimal("0.00100")
+                row["open"] = f"{p:.5f}"
+                row["high"] = f"{p + Decimal('0.00200'):.5f}"
+                row["low"] = f"{p - Decimal('0.00150'):.5f}"
+                row["close"] = f"{p + Decimal('0.00050'):.5f}"
+            return {
+                "ok": True,
+                "id": req["id"],
+                "resolved_symbol": "EURUSDm",
+                "timeframe": tf,
+                "digits": 5,
+                "bar_period_seconds": step,
+                "server_time": int(now_utc.timestamp()) + 7200,
+                "gmt_time": int(now_utc.timestamp()),
+                "utc_offset_seconds": 7200,
+                "candles": rows,
+            }
+        raise AssertionError(f"Unexpected action: {action}")
+
+    with _MockMt5Bridge(files_dir, handler):
+        result = cli.run(
+            "EURUSDm",
+            provider=cfg.PROVIDER_MT5,
+            mt5_files_dir=str(files_dir),
+            mt5_timeout_seconds=3.0,
+            htf_candles=20,
+            mtf_candles=25,
+            ltf_candles=30,
+            output_dir=str(out_dir),
+            no_smt=True,
+        )
+
+    assert (
+        "- **Konteks Eksekusi MT5:** Bid=1.08450 | Ask=1.08458 | Spread=8 pts; "
+        "kolom volume memakai tick_volume broker (bukan volume transaksi terpusat)."
+    ) in result.prompt
+    assert "spread aktual broker + komisi ECN" in result.prompt
+    assert "BEP + buffer spread/komisi" in result.prompt
+    assert "bukan** persentase *taker fee* kripto `0.10%`" in result.prompt
+    assert "SSMT & Cracks in Correlation (QT)" not in result.prompt
+
+
+def test_mt5_validate_setup_includes_bid_ask_spread_and_tick_volume(tmp_path: Path) -> None:
+    """Mode validate_setup MT5 live tetap memuat Bid/Ask/Spread meski tidak memanggil fetch_current_price()."""
+    files_dir = tmp_path / "mt5_files"
+    files_dir.mkdir()
+    out_dir = tmp_path / "out"
+    now_utc = datetime.now(timezone.utc)
+
+    def handler(req: dict[str, Any]) -> dict[str, Any]:
+        action = req["action"]
+        if action in ("symbol_info", "price"):
+            return {
+                "ok": True,
+                "id": req["id"],
+                "resolved_symbol": "EURUSDm",
+                "digits": 5,
+                "point": "0.00001",
+                "tick_size": "0.00001",
+                "bid": "1.08450",
+                "ask": "1.08459",
+                "spread_points": 9,
+                "server_time": int(now_utc.timestamp()) + 7200,
+                "gmt_time": int(now_utc.timestamp()),
+                "utc_offset_seconds": 7200,
+            }
+        if action == "klines":
+            step = 900
+            limit = int(req["limit"])
+            base = now_utc - timedelta(seconds=step * limit)
+            rows = _sample_candles_payload(
+                count=limit,
+                base_utc=base,
+                step_seconds=step,
+                utc_offset_seconds=7200,
+                real_volume=0,
+                tick_volume=100,
+                price_base=Decimal("1.08000"),
+            )
+            for idx, row in enumerate(rows):
+                p = Decimal("1.08000") + Decimal(idx % 5) * Decimal("0.00100")
+                row["open"] = f"{p:.5f}"
+                row["high"] = f"{p + Decimal('0.00150'):.5f}"
+                row["low"] = f"{p - Decimal('0.00120'):.5f}"
+                row["close"] = f"{p + Decimal('0.00040'):.5f}"
+            return {
+                "ok": True,
+                "id": req["id"],
+                "resolved_symbol": "EURUSDm",
+                "timeframe": req["timeframe"],
+                "digits": 5,
+                "bar_period_seconds": step,
+                "server_time": int(now_utc.timestamp()) + 7200,
+                "gmt_time": int(now_utc.timestamp()),
+                "utc_offset_seconds": 7200,
+                "candles": rows,
+            }
+        raise AssertionError(f"Unexpected action: {action}")
+
+    with _MockMt5Bridge(files_dir, handler):
+        result = cli.run(
+            "EURUSDm",
+            provider=cfg.PROVIDER_MT5,
+            mt5_files_dir=str(files_dir),
+            mt5_timeout_seconds=3.0,
+            validate_setup=True,
+            entry=1.08000,
+            tp=1.09000,
+            sl=1.07500,
+            unfilled=True,
+            output_dir=str(out_dir),
+            no_smt=True,
+        )
+
+    assert (
+        "- **Konteks Eksekusi MT5:** Bid=1.08450 | Ask=1.08459 | Spread=9 pts; "
+        "kolom volume memakai tick_volume broker (bukan volume transaksi terpusat)."
+    ) in result.prompt

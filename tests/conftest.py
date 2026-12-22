@@ -35,9 +35,10 @@ LTF_CSV = FIXTURE_DIR / "ltf_hourly.csv"
 #:
 #: Diregenerasi dari 3-fixture offline render (HTF + MTF + LTF) pasca pembaruan
 #: Continuation-First, QT Guard (NY Equity Open Chaos, 90m Q1, Friday Risk),
-#: tag sesi sweep [KZ-*]/[DEAD-ZONE], anti-layering Pullback, dan kalibrasi fee.
-GOLDEN_SHA256 = "4433f5ecb3b4442e487b789690cf9d797f904e0ef27f10aacd9f177353ec973d"
-GOLDEN_BYTES = 32348
+#: tag sesi sweep [KZ-*]/[DEAD-ZONE], anti-layering Pullback, kalibrasi fee,
+#: dan penajaman rubrik Bagian 6 dengan SSMT/Cracks/Triad (ADR-0008).
+GOLDEN_SHA256 = "fa1df79fa1c4a7be3024b8d24babc78f82242e7e0acd2479ece8d48e581be5c2"
+GOLDEN_BYTES = 32616
 
 BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 

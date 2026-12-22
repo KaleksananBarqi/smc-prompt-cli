@@ -186,6 +186,22 @@ _Avoid_: Static UTC FVG Tag, Unfiltered Session Gap.
 Kontrak pertukaran state *Quarterly Theory* dua arah berformat JSON tervalidasi antara [QuarterlyTheory.pine](integrations/pinescript/QuarterlyTheory.pine) (`--qt-json`) dan CLI (`--export-qt-json`) untuk menambal *True Opens* / *Asia Q1 Range* yang kosong serta mengaudit paritas siklus antar-platform secara offline.
 _Avoid_: Live Pine Polling, Unvalidated Indicator Dump.
 
+### Triad Correlation
+Evaluasi konfluensi *Sequential SMT* dan *Cracks in Correlation* secara serempak terhadap dua aset pembanding dalam satu kelompok berkorelasi (mis. `EURUSD` terhadap `GBPUSD` dan `DXY` invers), dengan skor konfirmasi `X/2` untuk membedakan kelemahan/kekuatan struktural aset tunggal dari noise sesaat.
+_Avoid_: Multi-Pair Scan, Basket Divergence.
 
+### Point of Gapping (PG)
+Salah satu *Cracks in Correlation* di mana salah satu aset dalam pasangan berkorelasi mencetak *Fair Value Gap* (*displacement*) pada jendela candle yang sama sementara pasangannya tidak membentuk gap, menandakan ketidakseimbangan aliran order yang kuat.
+_Avoid_: One-Sided FVG, Asymmetric Gap.
 
+### Point of Convergence (PC)
+Salah satu *Cracks in Correlation* di mana dua aset berkorelasi yang sebelumnya mengalami divergensi kembali menyelaraskan struktur penutupan atau arah momentumnya sebagai indikasi fase ekspansi lanjutan.
+_Avoid_: Correlation Reset, Sync Recovery.
 
+### SMT Fill
+Salah satu *Cracks in Correlation* di mana satu aset berhasil mengisi penuh (*fill*) suatu *Fair Value Gap* atau inefisiensi sementara aset pembandingnya memantul sebelum menyentuh atau mengisi zona setara pada waktu yang sama.
+_Avoid_: Partial Gap Mitigation, FVG Mismatch.
+
+### SMT Market Structure Shift (SMT MSS)
+Salah satu *Cracks in Correlation* di mana satu aset sudah mencetak penutupan *Market Structure Shift* (*MSS*) sementara aset pembandingnya belum berhasil menembus level swing setara pada titik waktu yang sama.
+_Avoid_: Leading BOS, Early Structure Break.

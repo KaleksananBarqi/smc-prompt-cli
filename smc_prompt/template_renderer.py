@@ -90,6 +90,12 @@ SMT_CONTEXT_VAR = "SMT_CONTEXT_LINE"
 #: Nama variabel render opsional untuk blok konteks waktu & level Quarterly Theory.
 QT_CONTEXT_VAR = "QT_CONTEXT_BLOCK"
 
+#: Nama variabel render opsional untuk catatan konteks eksekusi MT5 (Bid/Ask/spread & tick_volume).
+MARKET_EXECUTION_NOTE_VAR = "MARKET_EXECUTION_NOTE_LINE"
+
+#: Flag render opsional untuk memilih profil biaya FX/CFD (spread & komisi) dibanding Crypto Perp.
+IS_FX_CFD_COST_MODEL_VAR = "IS_FX_CFD_COST_MODEL"
+
 #: Matches a Jinja substitution tag naming a single placeholder, e.g. ``{{PAIR}}``
 #: or ``{{ PAIR }}``. Used by :func:`check_unresolved_placeholders` instead of a
 #: naive ``"{{" in text`` substring scan, which would false-positive on any
@@ -1063,6 +1069,8 @@ def render(
     btc_benchmark_line: str = "",
     smt_context_line: str = "",
     qt_context_block: str = "",
+    execution_note_line: str = "",
+    is_fx_cfd_cost_model: bool = False,
 ) -> RenderedPrompt:
     """Render the template with strict undefined handling.
 
@@ -1083,6 +1091,7 @@ def render(
         btc_benchmark_line=btc_benchmark_line,
         smt_context_line=smt_context_line,
         qt_context_block=qt_context_block,
+        execution_note_line=execution_note_line,
     )
 
     env = _template_env()
@@ -1100,6 +1109,8 @@ def render(
                 BTC_BENCHMARK_VAR: aux.btc_benchmark_line,
                 SMT_CONTEXT_VAR: aux.smt_context_line,
                 QT_CONTEXT_VAR: aux.qt_context_block,
+                MARKET_EXECUTION_NOTE_VAR: aux.execution_note_line,
+                IS_FX_CFD_COST_MODEL_VAR: is_fx_cfd_cost_model,
             }
         )
     except TemplateError as exc:
