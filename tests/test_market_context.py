@@ -1752,3 +1752,38 @@ def test_bitunix_cfd_triad_defaults_for_forex_and_indices() -> None:
         "DXY",
     ]
 
+
+def test_smt_self_exclusion_handles_alias_and_inverse_prefix() -> None:
+    from smc_prompt.market_context import fetch_smt_correlation_context
+    from tests.conftest import make_candle
+
+    sample = [make_candle(i, "21500", "21400", open_="21450", close="21480") for i in range(40)]
+
+    class _NeverCalledFetcher:
+        def with_config(self, config: cfg.Config, **kwargs: object) -> "_NeverCalledFetcher":
+            raise AssertionError(f"Seharusnya tidak memanggil peer untuk {config.symbol}")
+
+    us100_cfg = cfg.build_config("US100", provider=cfg.PROVIDER_BITUNIX_CFD, preset="balanced")
+    for self_peer in ("US100", "NAS100USD", "!US100"):
+        assert (
+            fetch_smt_correlation_context(
+                us100_cfg,
+                active_fetcher=_NeverCalledFetcher(),
+                asset_ltf_raw=sample,
+                smt_pair=self_peer,
+            )
+            == ""
+        )
+
+    sol_cfg = cfg.build_config("SOLUSDT", provider=cfg.PROVIDER_BINANCE, preset="sniper")
+    assert (
+        fetch_smt_correlation_context(
+            sol_cfg,
+            active_fetcher=_NeverCalledFetcher(),
+            asset_ltf_raw=sample,
+            smt_pair="!BTCUSDT",
+        )
+        == ""
+    )
+
+

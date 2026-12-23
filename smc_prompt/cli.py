@@ -926,7 +926,10 @@ def run(
     "smt_inverse",
     is_flag=True,
     default=False,
-    help="Aktifkan mode korelasi invers untuk pasangan SSMT (otomatis aktif untuk DXY/USDX).",
+    help=(
+        "Aktifkan mode korelasi invers untuk semua pasangan SSMT "
+        "(diabaikan bila ada prefiks '!' per-pair pada --smt-pair; otomatis aktif untuk DXY/USDX)."
+    ),
 )
 @click.option(
     "--smt-triad",

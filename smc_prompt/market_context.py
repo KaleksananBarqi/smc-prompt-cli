@@ -1185,25 +1185,29 @@ def fetch_smt_correlation_context(
         and not is_btc_symbol(config.symbol)
         and not smt_triad
     ):
-        if not explicit_pair or is_btc_symbol(explicit_pair):
+        if not explicit_pair or is_btc_symbol(_parse_smt_peer_spec(explicit_pair)[0]):
             return ""
 
-    peers = resolve_smt_peers(
+    raw_peers = resolve_smt_peers(
         config.symbol,
         provider=config.provider,
         mt5_symbol_suffix=mt5_symbol_suffix,
         smt_pair=explicit_pair,
         smt_triad=smt_triad,
     )
-    peers = [
-        p
-        for p in peers
-        if _normalize_symbol_key(_parse_smt_peer_spec(p)[0])
-        != _normalize_symbol_key(config.symbol)
+    resolved_self_key = _normalize_symbol_key(
+        cfg.provider_symbol(config.provider, config.symbol)
+        if config.provider != cfg.PROVIDER_MT5
+        else config.symbol
+    )
+    parsed_peers = [
+        (peer_sym, is_inv)
+        for peer_sym, is_inv in (_parse_smt_peer_spec(p) for p in raw_peers)
+        if peer_sym and _normalize_symbol_key(peer_sym) != resolved_self_key
     ]
-    if not peers:
+    if not parsed_peers:
         return ""
-    any_per_peer_inverse = any(_parse_smt_peer_spec(p)[1] for p in peers)
+    any_per_peer_inverse = any(is_inv for _, is_inv in parsed_peers)
 
     # Pilih timeframe sync (LTF / MTF / HTF) yang cocok dengan siklus QT (termasuk 4H Monthly SSMT)
     sync_tasks: list[
@@ -1237,8 +1241,7 @@ def fetch_smt_correlation_context(
             else ("", "")
         )
 
-        for peer_spec in peers:
-            peer_symbol, peer_explicit_inverse = _parse_smt_peer_spec(peer_spec)
+        for peer_symbol, peer_explicit_inverse in parsed_peers:
             pair_fetcher: Any = None
             pair_display = peer_symbol
 
@@ -1295,16 +1298,16 @@ def fetch_smt_correlation_context(
                     except SymbolNotFoundError:
                         if warn_callback is not None:
                             base_sym = _normalize_symbol_key(config.symbol)
+                            fallback_triad = _PROVIDER_DEFAULT_SMT_TRIADS.get(
+                                cfg.PROVIDER_BITUNIX_CFD, {}
+                            ).get(base_sym)
                             if (
                                 _normalize_symbol_key(peer_symbol) == "DXY"
-                                and base_sym in ("EURUSD", "GBPUSD")
+                                and fallback_triad
                             ):
-                                alt_pair = (
-                                    "GBPUSD,!USDCHF"
-                                    if base_sym == "EURUSD"
-                                    else "EURUSD,!USDCHF"
+                                hint = (
+                                    f" Saran triad penuh: --smt-pair {','.join(fallback_triad)}."
                                 )
-                                hint = f" Saran triad penuh: --smt-pair {alt_pair}."
                             else:
                                 hint = ""
                             warn_callback(
