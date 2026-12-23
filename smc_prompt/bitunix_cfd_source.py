@@ -5,7 +5,8 @@ Endpoint (tanpa login, cookie, atau API key):
 
 Catatan kontrak empiris Fase 0 (2026-12-23):
   * Interval memakai token khusus (mis. ``1h -> 60min``, ``1d -> 1day``,
-    ``1w -> 1week``, ``1M -> 1month``); lihat :data:`BITUNIX_CFD_INTERVAL_MAP`.
+    ``1w -> 1week``, ``1M -> 1month``); lihat
+    :data:`smc_prompt.providers_catalog.BITUNIX_CFD_INTERVAL_MAP`.
   * Validasi envelope wajib mengecek **keduanya**: ``code == "0"`` DAN
     ``msg.upper() == "SUCCESS"`` (server mengembalikan HTTP 200 + ``code="0"``
     dengan ``msg="invalid parameters..."`` untuk parameter yang tidak valid).
@@ -30,6 +31,7 @@ from .models import Candle
 from .provider_base import (
     ProviderHttp,
     SymbolMetadata,
+    candle_delta,
     closed_ltf_fallback_price,
     parse_decimal,
     price_sanity_warning,
@@ -45,25 +47,9 @@ _FALLBACK_HINT = (
     "coba fallback dengan --provider oanda atau --provider mt5."
 )
 _VALIDATE_SAMPLE_LIMIT = 20
-
-#: Durasi tepat per token interval kanonis (termasuk 3m, 6h, 8h, 12h).
-_BITUNIX_CFD_INTERVAL_DELTAS: dict[str, timedelta] = {
-    "1m": timedelta(minutes=1),
-    "3m": timedelta(minutes=3),
-    "5m": timedelta(minutes=5),
-    "15m": timedelta(minutes=15),
-    "30m": timedelta(minutes=30),
-    "1h": timedelta(hours=1),
-    "2h": timedelta(hours=2),
-    "4h": timedelta(hours=4),
-    "6h": timedelta(hours=6),
-    "8h": timedelta(hours=8),
-    "12h": timedelta(hours=12),
-    "1d": timedelta(days=1),
-    "1w": timedelta(weeks=1),
-    "1M": timedelta(days=30),
-}
 _DEFAULT_DELTA = timedelta(hours=1)
+_STALE_QUOTE_MAX_AGE = timedelta(days=2)
+_AUTH_OR_LIMIT_STATUSES = ("HTTP 401", "HTTP 403", "HTTP 429")
 
 
 def _derive_max_decimals(rows: Sequence[Any]) -> int:
@@ -110,6 +96,7 @@ class BitunixCfdSource:
         self._last_bid: Decimal | None = None
         self._last_ask: Decimal | None = None
         self._last_spread: Decimal | None = None
+        self._used_price_fallback: bool = False
 
         http_kwargs: dict[str, Any] = {"session": session}
         if sleep is not None:
@@ -128,13 +115,16 @@ class BitunixCfdSource:
     def execution_context_note(self) -> str:
         """Ringkasan 1 baris konteks Bid/Ask/Spread & OHLC-only untuk prompt LLM."""
 
-        if self._last_bid is None:
+        if self._last_bid is None and self._last_ask is None:
             return ""
+        bid_text = str(self._last_bid) if self._last_bid is not None else "N/A"
         ask_text = str(self._last_ask) if self._last_ask is not None else "N/A"
         spread_text = str(self._last_spread) if self._last_spread is not None else "N/A"
+        fallback_tag = ", fallback close" if self._used_price_fallback else ""
         return (
-            f"- **Konteks Eksekusi Bitunix CFD:** Bid={self._last_bid} | "
-            f"Ask={ask_text} | Spread={spread_text} (candle={self._price_type}); "
+            f"- **Konteks Eksekusi Bitunix CFD:** Bid={bid_text} | "
+            f"Ask={ask_text} | Spread={spread_text} "
+            f"(candle={self._price_type}{fallback_tag}); "
             f"feed tidak menyertakan volume (OHLC only)."
         )
 
@@ -165,6 +155,7 @@ class BitunixCfdSource:
         clone._last_bid = self._last_bid
         clone._last_ask = self._last_ask
         clone._last_spread = self._last_spread
+        clone._used_price_fallback = self._used_price_fallback
         clone._price_notes = list(self._price_notes)
         return clone
 
@@ -201,7 +192,7 @@ class BitunixCfdSource:
             raise NetworkError(f"{exc} {_FALLBACK_HINT}") from exc
         except NetworkError as exc:
             message = str(exc)
-            if any(token in message for token in ("HTTP 401", "HTTP 403", "HTTP 429")):
+            if any(token in message for token in _AUTH_OR_LIMIT_STATUSES):
                 raise NetworkError(f"{message} {_FALLBACK_HINT}") from exc
             raise
 
@@ -255,7 +246,7 @@ class BitunixCfdSource:
             ) from exc
 
         open_time = datetime.fromtimestamp(open_ts, tz=timezone.utc)
-        delta = _BITUNIX_CFD_INTERVAL_DELTAS.get(canonical_interval, _DEFAULT_DELTA)
+        delta = candle_delta(canonical_interval, _DEFAULT_DELTA)
         close_time = open_time + delta
 
         return Candle(
@@ -360,10 +351,10 @@ class BitunixCfdSource:
         ordered = [by_open_time[ts] for ts in sorted(by_open_time)]
         return ordered[-limit:] if len(ordered) > limit else ordered
 
-    def _fetch_latest_close(
+    def _fetch_latest_quote_bar(
         self, target: str, *, price_type: str, context: str
-    ) -> Decimal | None:
-        """Ambil close dari 1 candle ``1min`` terbaru untuk ``price_type`` tertentu."""
+    ) -> tuple[Decimal | None, datetime | None]:
+        """Ambil ``(close, open_time)`` dari 1 candle ``1min`` terbaru untuk ``price_type``."""
 
         data = self._request(
             {
@@ -376,8 +367,14 @@ class BitunixCfdSource:
             context=context,
         )
         if not data or not isinstance(data[-1], (list, tuple)) or len(data[-1]) < 5:
-            return None
-        return parse_decimal(data[-1][4], field=price_type, context=context)
+            return None, None
+        row = data[-1]
+        close_val = parse_decimal(row[4], field=price_type, context=context)
+        try:
+            open_time = datetime.fromtimestamp(int(str(row[0]).strip()), tz=timezone.utc)
+        except (TypeError, ValueError):
+            open_time = None
+        return close_val, open_time
 
     def fetch_current_price(
         self,
@@ -386,57 +383,84 @@ class BitunixCfdSource:
         reference_candle: Candle | None = None,
         tolerance: Decimal | None = None,
     ) -> Decimal:
-        """Ambil harga Bid terkini plus Ask (best-effort) untuk menghitung spread live."""
+        """Ambil harga sesuai ``price_type`` plus sisi pasangan (best-effort) untuk spread live."""
 
         self._price_notes = []
         self._last_bid = None
         self._last_ask = None
         self._last_spread = None
+        self._used_price_fallback = False
 
         target = cfg.provider_symbol(
             cfg.PROVIDER_BITUNIX_CFD, symbol or self._config.symbol
         )
+        primary_type = self._price_type
+        other_type = "ask" if primary_type == "bid" else "bid"
         context = f"{target} harga terkini"
 
-        bid: Decimal | None = None
-        bid_error: str | None = None
+        primary_price: Decimal | None = None
+        primary_time: datetime | None = None
+        primary_error: str | None = None
         try:
-            bid = self._fetch_latest_close(target, price_type="bid", context=context)
-        except NetworkError as exc:
-            bid_error = str(exc)
+            primary_price, primary_time = self._fetch_latest_quote_bar(
+                target, price_type=primary_type, context=context
+            )
+        except (NetworkError, SymbolNotFoundError) as exc:
+            primary_error = str(exc)
 
-        if bid is None or bid <= 0:
+        is_stale_weekend = (
+            reference_candle is not None
+            and primary_time is not None
+            and primary_time < reference_candle.open_time
+            and (self._now() - primary_time) > _STALE_QUOTE_MAX_AGE
+        )
+
+        if primary_price is None or primary_price <= 0 or is_stale_weekend:
             if reference_candle is not None:
                 fallback = closed_ltf_fallback_price(
                     [reference_candle], interval=self._config.ltf_interval
                 )
-                if bid_error:
+                self._used_price_fallback = True
+                if primary_type == "bid":
+                    self._last_bid = fallback
+                else:
+                    self._last_ask = fallback
+                if primary_error:
                     self._price_notes.append(
-                        f"Harga Bid live gagal diambil ({bid_error}); "
+                        f"Harga {primary_type.capitalize()} live gagal diambil ({primary_error}); "
                         f"memakai close candle terakhir {fallback}."
+                    )
+                elif is_stale_weekend:
+                    self._price_notes.append(
+                        f"Harga {primary_type.capitalize()} 1m lebih tua dari candle referensi "
+                        f"(kemungkinan pasar tutup/weekend); memakai close candle terakhir {fallback}."
                     )
                 return fallback
             raise NetworkError(
-                bid_error
-                or f"Harga Bid terkini tidak tersedia untuk {target} dari Bitunix CFD."
+                primary_error
+                or f"Harga {primary_type.capitalize()} terkini tidak tersedia untuk {target} dari Bitunix CFD."
             )
 
-        ask: Decimal | None = None
+        other_price: Decimal | None = None
         try:
-            ask_candidate = self._fetch_latest_close(
-                target, price_type="ask", context=f"{target} ask terkini"
+            other_candidate, _ = self._fetch_latest_quote_bar(
+                target, price_type=other_type, context=f"{target} {other_type} terkini"
             )
-            if ask_candidate is not None and ask_candidate > 0:
-                ask = ask_candidate
+            if other_candidate is not None and other_candidate > 0:
+                other_price = other_candidate
         except (NetworkError, SymbolNotFoundError):
-            ask = None
+            other_price = None
 
+        bid = primary_price if primary_type == "bid" else other_price
+        ask = other_price if primary_type == "bid" else primary_price
         self._last_bid = bid
         self._last_ask = ask
-        self._last_spread = (ask - bid) if ask is not None else None
+        self._last_spread = (
+            (ask - bid) if bid is not None and ask is not None else None
+        )
 
         warning = price_sanity_warning(
-            bid,
+            primary_price,
             reference_candle,
             tolerance,
             symbol=target,
@@ -445,7 +469,7 @@ class BitunixCfdSource:
         if warning:
             self._price_notes.append(warning)
 
-        return bid
+        return primary_price
 
     def fetch_server_time(self) -> datetime:
         """Kembalikan waktu saat ini dari jam host (selaras dengan Twelve Data/OANDA)."""

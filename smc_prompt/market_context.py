@@ -21,6 +21,7 @@ from typing import Any, Callable, Literal, Protocol, Sequence
 import requests
 
 from . import config as cfg
+from .errors import SymbolNotFoundError
 from .models import Candle, SwingType
 from .provider_factory import build_crypto_source, is_standard_crypto_adapter
 from .ssmt_detector import (
@@ -1246,12 +1247,24 @@ def fetch_smt_correlation_context(
                     try:
                         meta = pair_fetcher.validate_symbol()
                         pair_display = str(getattr(meta, "symbol", "") or peer_symbol)
-                    except Exception:
+                    except SymbolNotFoundError:
                         if warn_callback is not None:
+                            hint = (
+                                " Saran triad penuh: --smt-pair GBPUSD,USDCHF --smt-inverse."
+                                if _normalize_symbol_key(peer_symbol) == "DXY"
+                                and _normalize_symbol_key(config.symbol) in ("EURUSD", "GBPUSD")
+                                else ""
+                            )
                             warn_callback(
                                 f"SMT peer Bitunix CFD '{peer_symbol}' tidak tersedia; "
-                                f"evaluasi dilanjutkan dengan peer lain yang tersedia. "
-                                f"Saran triad penuh: --smt-pair GBPUSD,USDCHF --smt-inverse."
+                                f"evaluasi dilanjutkan dengan peer lain yang tersedia.{hint}"
+                            )
+                        continue
+                    except Exception as exc:
+                        if warn_callback is not None:
+                            warn_callback(
+                                f"Gagal memvalidasi SMT peer Bitunix CFD '{peer_symbol}' ({exc}); "
+                                f"evaluasi dilanjutkan dengan peer lain yang tersedia."
                             )
                         continue
 

@@ -381,11 +381,96 @@ def test_provider_factory_and_failover_isolation(eurusd_config: cfg.Config) -> N
     assert cfg.PROVIDER_BITUNIX_CFD in cfg.PROVIDERS
     assert cfg.PROVIDER_BITUNIX_CFD not in cfg.CRYPTO_FAILOVER_CHAIN
     assert eurusd_config.volume_available is False
-    assert (eurusd_config.provider not in cfg.CRYPTO_FAILOVER_CHAIN) is True
 
     source = make_provider_source(eurusd_config)
     assert isinstance(source, BitunixCfdSource)
     assert is_standard_crypto_adapter(source) is False
+
+
+def test_fetch_current_price_fallback_preserves_ohlc_note_and_stale_weekend(
+    eurusd_config: cfg.Config,
+) -> None:
+    session = MagicMock(spec=requests.Session)
+    # Timestamp jauh lebih tua dari reference_candle (simulasi data weekend basi).
+    stale_ts = int(datetime(2026, 12, 18, 21, 0, tzinfo=timezone.utc).timestamp())
+    session.get.return_value = _mock_response(
+        {
+            "code": "0",
+            "msg": "SUCCESS",
+            "data": [[str(stale_ts), "1.0670", "1.0675", "1.0668", "1.0671"]],
+        }
+    )
+    ref = Candle(
+        open_time=datetime(2026, 12, 22, 0, 0, tzinfo=timezone.utc),
+        open=Decimal("1.06800"),
+        high=Decimal("1.06850"),
+        low=Decimal("1.06790"),
+        close=Decimal("1.06825"),
+        volume=Decimal("0"),
+        close_time=datetime(2026, 12, 22, 0, 15, tzinfo=timezone.utc),
+        is_closed=True,
+    )
+    now_moment = datetime(2026, 12, 23, 7, 0, tzinfo=timezone.utc)
+    source = BitunixCfdSource(eurusd_config, session=session, now=lambda: now_moment)
+
+    price = source.fetch_current_price(reference_candle=ref)
+    assert price == Decimal("1.06825")
+    assert "fallback close" in source.execution_context_note
+    assert "OHLC only" in source.execution_context_note
+    assert any("weekend" in note.lower() for note in source.price_notes)
+
+
+def test_fetch_current_price_respects_ask_price_type() -> None:
+    ask_cfg = cfg.build_config("EURUSD", provider=cfg.PROVIDER_BITUNIX_CFD)
+    session = MagicMock(spec=requests.Session)
+    session.get.side_effect = [
+        _mock_response(
+            {
+                "code": "0",
+                "msg": "SUCCESS",
+                "data": [["1700000000", "1.06829", "1.06844", "1.06824", "1.06839"]],
+            }
+        ),
+        _mock_response(
+            {
+                "code": "0",
+                "msg": "SUCCESS",
+                "data": [["1700000000", "1.06820", "1.06835", "1.06815", "1.06830"]],
+            }
+        ),
+    ]
+
+    source = BitunixCfdSource(ask_cfg, price_type="ask", session=session)
+    price = source.fetch_current_price()
+
+    assert price == Decimal("1.06839")
+    assert "Bid=1.06830 | Ask=1.06839 | Spread=0.00009 (candle=ask)" in source.execution_context_note
+
+
+def test_bitunix_cfd_renders_fx_cfd_cost_model_and_execution_note(
+    eurusd_config: cfg.Config,
+) -> None:
+    from smc_prompt.models import REQUIRED_PLACEHOLDERS
+    from smc_prompt.template_renderer import render
+
+    dummy_payload = {key: "val" for key in REQUIRED_PLACEHOLDERS}
+    dummy_payload["HTF_ATR14"] = "0.0050"
+    dummy_payload["MTF_ATR14"] = "0.0020"
+    dummy_payload["LTF_ATR14"] = "0.0008"
+    exec_note = (
+        "- **Konteks Eksekusi Bitunix CFD:** Bid=1.06830 | Ask=1.06839 | "
+        "Spread=0.00009 (candle=bid); feed tidak menyertakan volume (OHLC only)."
+    )
+    rendered = render(
+        dummy_payload,
+        include_atr=True,
+        provider_name=eurusd_config.provider_label,
+        is_fx_cfd_cost_model=(eurusd_config.provider not in cfg.CRYPTO_FAILOVER_CHAIN),
+        execution_note_line=exec_note,
+    ).text
+    assert exec_note in rendered
+    assert "spread aktual broker + komisi ECN" in rendered
+    assert "BEP + buffer spread/komisi" in rendered
 
 
 def test_smt_triad_warns_non_fatal_when_dxy_missing_on_bitunix_cfd() -> None:
