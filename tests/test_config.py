@@ -202,6 +202,12 @@ def test_build_config_happy_path():
     assert cfg_oanda.provider == "oanda"
     assert cfg_oanda.volume_available is False
 
+    cfg_bitunix_cfd = build_config("EURUSD", provider="bitunix-cfd")
+    assert cfg_bitunix_cfd.symbol == "EURUSD"
+    assert cfg_bitunix_cfd.provider == "bitunix-cfd"
+    assert cfg_bitunix_cfd.volume_available is False
+    assert cfg_bitunix_cfd.provider_label == "Bitunix CFD (TradFi)"
+
 
 def test_build_config_presets():
     # 1. Preset sniper (4h, 1h, 5m)

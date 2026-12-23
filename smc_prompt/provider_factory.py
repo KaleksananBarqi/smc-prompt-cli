@@ -15,6 +15,7 @@ from typing import Any, Callable
 import requests
 
 from . import config as cfg
+from .bitunix_cfd_source import BitunixCfdSource
 from .bitunix_source import BitunixSource
 from .csv_source import LocalCsvSource
 from .data_fetcher import DataFetcher
@@ -87,7 +88,15 @@ def make_provider_source(
     mt5_symbol_suffix: str | None = None,
     mt5_timeout_seconds: float | None = None,
     status_callback: Callable[[str], None] | None = None,
-) -> TwelveDataSource | OandaSource | BitunixSource | MexcSource | GateSource | Mt5Source:
+) -> (
+    TwelveDataSource
+    | OandaSource
+    | BitunixSource
+    | BitunixCfdSource
+    | MexcSource
+    | GateSource
+    | Mt5Source
+):
     """Membangun adapter sumber data jaringan non-Binance berdasarkan ``config.provider``."""
 
     creds = credentials or ProviderCredentials(
@@ -102,6 +111,8 @@ def make_provider_source(
 
     if config.provider == cfg.PROVIDER_BITUNIX:
         return BitunixSource(config)
+    if config.provider == cfg.PROVIDER_BITUNIX_CFD:
+        return BitunixCfdSource(config)
     if config.provider == cfg.PROVIDER_MEXC:
         return MexcSource(config)
     if config.provider == cfg.PROVIDER_GATE:
@@ -148,6 +159,7 @@ def build_provider_fetcher(
     | TwelveDataSource
     | OandaSource
     | BitunixSource
+    | BitunixCfdSource
     | MexcSource
     | GateSource
     | Mt5Source

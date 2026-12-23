@@ -732,6 +732,8 @@ def resolve_smt_peers(
         for p in raw_parts:
             if provider == cfg.PROVIDER_MT5:
                 peers.append(p)
+            elif provider == cfg.PROVIDER_BITUNIX_CFD:
+                peers.append(cfg.provider_symbol(provider, p))
             else:
                 peers.append(cfg.provider_symbol(provider, p) if "/" not in p and "_" not in p else p)
         return peers[:2]
@@ -1237,6 +1239,21 @@ def fetch_smt_correlation_context(
                 )
                 if pair_fetcher is None:
                     continue
+                if (
+                    config.provider == cfg.PROVIDER_BITUNIX_CFD
+                    and hasattr(pair_fetcher, "validate_symbol")
+                ):
+                    try:
+                        meta = pair_fetcher.validate_symbol()
+                        pair_display = str(getattr(meta, "symbol", "") or peer_symbol)
+                    except Exception:
+                        if warn_callback is not None:
+                            warn_callback(
+                                f"SMT peer Bitunix CFD '{peer_symbol}' tidak tersedia; "
+                                f"evaluasi dilanjutkan dengan peer lain yang tersedia. "
+                                f"Saran triad penuh: --smt-pair GBPUSD,USDCHF --smt-inverse."
+                            )
+                        continue
 
             inverse_mode = is_inverse_smt_symbol(
                 pair_display, explicit_inverse=smt_inverse

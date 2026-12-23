@@ -712,7 +712,7 @@ def test_interactive_wizard_csv_hides_live_badges_and_custom_stays_plain(
          patch("click.prompt") as mock_prompt, \
          patch("click.confirm") as mock_confirm:
         mock_prompt.side_effect = [
-            "8",              # Provider: csv
+            "9",              # Provider: csv
             str(csv_file),    # Path CSV
             "BTCUSDT",        # Symbol label
             "1",              # Action: prompt
@@ -837,3 +837,28 @@ def test_format_cli_command_with_smt_options() -> None:
     assert "--smt-pair GBPUSD,DXY" in custom_cmd
     assert "--smt-inverse" in custom_cmd
     assert "--no-smt" in interactive.format_cli_command(RunRequest(symbol="BTCUSDT", no_smt=True))
+
+
+def test_interactive_wizard_bitunix_cfd_no_api_key_prompt() -> None:
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
+         patch("click.confirm") as mock_confirm:
+        mock_prompt.side_effect = [
+            "8",         # Provider: bitunix-cfd
+            "EURUSD",    # Symbol
+            "1",         # Action: SMC/ICT prompt
+            "1",         # Preset: Intraday
+            "1",         # Mode SMT: auto
+        ]
+        mock_confirm.side_effect = [
+            False,  # print stdout
+            True,   # execute run
+        ]
+
+        interactive.run_interactive_wizard(runner=fake_runner)  # type: ignore[arg-type]
+
+    assert len(captured) == 1
+    assert captured[0].provider == cfg.PROVIDER_BITUNIX_CFD
+    assert captured[0].symbol == "EURUSD"
+    assert captured[0].credentials.twelvedata_key is None
+    assert captured[0].credentials.oanda_token is None

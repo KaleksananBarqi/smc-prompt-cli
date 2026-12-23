@@ -34,6 +34,8 @@ from .formatting import (
     price_decimals,
 )
 from .providers_catalog import (
+    BITUNIX_CFD_HOST,
+    BITUNIX_CFD_INTERVAL_MAP,
     BITUNIX_HOST,
     BITUNIX_INTERVAL_MAP,
     CRYPTO_FAILOVER_CHAIN,
@@ -54,6 +56,7 @@ from .providers_catalog import (
     OANDA_INTERVAL_MAP,
     PROVIDER_BINANCE,
     PROVIDER_BITUNIX,
+    PROVIDER_BITUNIX_CFD,
     PROVIDER_GATE,
     PROVIDER_LABELS,
     PROVIDER_MEXC,

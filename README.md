@@ -227,7 +227,7 @@ dan [`smc_prompt/config.py`](smc_prompt/config.py).
 |---|---|---|---|
 | `SYMBOL` | positional `str` | `None` (opsional) | Simbol instrumen (mis. `BTCUSDT`, `ETHUSDT` untuk crypto; `XAUUSD` untuk FX/logam). Jika tidak diisi, otomatis meluncurkan **Terminal Interactive Mode**. |
 | `-i`, `--interactive` | flag | off | **Terminal Interactive Mode.** Menjalankan panduan interaktif ramah pengguna langkah-demi-langkah (pilih provider, ticker, aksi) dengan smart defaults untuk timeframe. |
-| `--provider` | pilihan: `binance` \| `bitunix` \| `mexc` \| `gate` \| `twelvedata` \| `oanda` \| `mt5` | `binance` | Sumber data market data. `binance`, `bitunix`, `mexc`, dan `gate` untuk crypto (USDT-M Futures publik tanpa API key); `twelvedata` dan `oanda` untuk spot FX/logam (`XAUUSD`); `mt5` untuk menarik candle & harga Bid langsung dari MetaTrader 5 lokal Anda (*fail-fast*, tanpa fallback ke pihak ketiga). |
+| `--provider` | pilihan: `binance` \| `bitunix` \| `bitunix-cfd` \| `mexc` \| `gate` \| `twelvedata` \| `oanda` \| `mt5` | `binance` | Sumber data market data. `binance`, `bitunix`, `mexc`, dan `gate` untuk crypto (USDT-M Futures publik tanpa API key); `bitunix-cfd` untuk Forex & Logam Mulia CFD dari endpoint publik Bitunix tanpa API key (OHLC only); `twelvedata` dan `oanda` untuk spot FX/logam (`XAUUSD`); `mt5` untuk menarik candle & harga Bid langsung dari MetaTrader 5 lokal Anda (*fail-fast*, tanpa fallback ke pihak ketiga). |
 | `--mt5-files-dir` | `path` (folder) | auto-detect Wine / `MT5_FILES_DIR` | Path ke folder `MQL5/Files` milik MetaTrader 5 lokal (khusus `--provider mt5`). Jika kosong, otomatis mengarah ke `~/.wine/drive_c/Program Files/MetaTrader 5/MQL5/Files`. |
 | `--mt5-symbol-suffix` | `str` | `None` / `MT5_SYMBOL_SUFFIX` | Suffix simbol broker MT5 (bersifat **case-sensitive**, mis. `m` untuk `EURUSDm`, `c` untuk `XAUUSDc`). CLI mencoba *exact match* terlebih dahulu sebelum menambahkan suffix ini. |
 | `--mt5-timeout` | `float` (detik) | `10.0` / `MT5_TIMEOUT_SECONDS` | Batas waktu tunggu respons dari MQL5 Service bridge sebelum gagal (*fail-fast*). |
@@ -824,6 +824,7 @@ spot gold:
 |---|---|---|---|---|---|---|
 | Binance Futures | `binance` (default) | crypto | USDT-M Perpetual | ya | ya | tidak perlu (publik) |
 | Bitunix Futures | `bitunix` | crypto | USDT-M Perpetual | ya | ya | tidak perlu (publik) |
+| Bitunix CFD (TradFi) | `bitunix-cfd` | FX & logam (`EURUSD`, `GBPUSD`, `XAUUSD`, `XAGUSD`) | CFD/TradFi | ya | tidak (OHLC only) | tidak perlu (endpoint web publik) |
 | MEXC Futures | `mexc` | crypto | USDT-M Perpetual | ya | ya | tidak perlu (publik) |
 | Gate.io Futures | `gate` | crypto | USDT-M Perpetual | ya | ya | tidak perlu (publik) |
 | Twelve Data | `twelvedata` | FX & logam (`XAU/USD`) | Spot OTC | ya | tidak (0) | API key gratis |
@@ -865,6 +866,17 @@ smc-prompt XAUUSD --provider twelvedata --twelvedata-key "$TWELVEDATA_API_KEY"
 # Atau lewat environment variable (lebih nyaman untuk pemakaian rutin)
 export TWELVEDATA_API_KEY=xxxxx            # Windows: set TWELVEDATA_API_KEY=xxxxx
 smc-prompt XAUUSD --provider twelvedata
+```
+
+### Contoh: EURUSD / XAUUSD via Bitunix CFD (Tanpa API Key)
+
+Feed OHLC langsung dari endpoint publik internal web Bitunix (tanpa login, API key, atau bridge MT5 lokal), dengan injeksi spread `Bid/Ask` live dan catatan `OHLC only`:
+
+```bash
+smc-prompt EURUSD --provider bitunix-cfd --preset intraday
+smc-prompt XAUUSD --provider bitunix-cfd --preset balanced
+# Triad 3 aset penuh di Bitunix CFD (DXY tidak tersedia pada nama standar)
+smc-prompt EURUSD --provider bitunix-cfd --smt-pair GBPUSD,USDCHF --smt-inverse
 ```
 
 ### Contoh: XAUUSD via OANDA

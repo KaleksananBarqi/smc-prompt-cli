@@ -17,6 +17,7 @@ DEFAULT_BASE_URLS: tuple[str, ...] = (
 
 PROVIDER_BINANCE: str = "binance"
 PROVIDER_BITUNIX: str = "bitunix"
+PROVIDER_BITUNIX_CFD: str = "bitunix-cfd"
 PROVIDER_MEXC: str = "mexc"
 PROVIDER_GATE: str = "gate"
 PROVIDER_TWELVEDATA: str = "twelvedata"
@@ -25,6 +26,7 @@ PROVIDER_MT5: str = "mt5"
 PROVIDERS: tuple[str, ...] = (
     PROVIDER_BINANCE,
     PROVIDER_BITUNIX,
+    PROVIDER_BITUNIX_CFD,
     PROVIDER_MEXC,
     PROVIDER_GATE,
     PROVIDER_TWELVEDATA,
@@ -44,11 +46,29 @@ CRYPTO_FAILOVER_CHAIN: tuple[str, ...] = (
 PROVIDER_LABELS: dict[str, str] = {
     PROVIDER_BINANCE: "Binance",
     PROVIDER_BITUNIX: "Bitunix",
+    PROVIDER_BITUNIX_CFD: "Bitunix CFD (TradFi)",
     PROVIDER_MEXC: "MEXC",
     PROVIDER_GATE: "Gate.io",
     PROVIDER_TWELVEDATA: "Twelve Data",
     PROVIDER_OANDA: "OANDA",
     PROVIDER_MT5: "MetaTrader 5 (Local)",
+}
+
+BITUNIX_CFD_INTERVAL_MAP: dict[str, str] = {
+    "1m": "1min",
+    "3m": "3min",
+    "5m": "5min",
+    "15m": "15min",
+    "30m": "30min",
+    "1h": "60min",
+    "2h": "2h",
+    "4h": "4h",
+    "6h": "6h",
+    "8h": "8h",
+    "12h": "12h",
+    "1d": "1day",
+    "1w": "1week",
+    "1M": "1month",
 }
 
 BITUNIX_INTERVAL_MAP: dict[str, str] = {
@@ -158,6 +178,7 @@ def default_mt5_files_dir() -> str:
 
 
 BITUNIX_HOST: str = "https://fapi.bitunix.com"
+BITUNIX_CFD_HOST: str = "https://api.bitunix.com"
 MEXC_HOST: str = "https://api.mexc.com"
 GATE_HOST: str = "https://api.gateio.ws"
 
@@ -193,6 +214,8 @@ def provider_symbol(provider: str, symbol: str) -> str:
         return (symbol or "").strip()
     if provider in (PROVIDER_BINANCE, PROVIDER_BITUNIX):
         return normalized
+    if provider == PROVIDER_BITUNIX_CFD:
+        return normalized.replace("/", "").replace("_", "")
 
     if provider in (PROVIDER_MEXC, PROVIDER_GATE):
         if "_" in normalized:
@@ -223,6 +246,7 @@ def provider_interval(provider: str, interval: str) -> str:
 
     interval_maps: dict[str, dict[str, str]] = {
         PROVIDER_BITUNIX: BITUNIX_INTERVAL_MAP,
+        PROVIDER_BITUNIX_CFD: BITUNIX_CFD_INTERVAL_MAP,
         PROVIDER_MEXC: MEXC_INTERVAL_MAP,
         PROVIDER_GATE: GATE_INTERVAL_MAP,
         PROVIDER_TWELVEDATA: TWELVEDATA_INTERVAL_MAP,
