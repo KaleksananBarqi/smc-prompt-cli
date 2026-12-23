@@ -28,10 +28,15 @@ Accepted
    - `_request()` mewajibkan `str(code) == "0"` **dan** `str(msg).upper() == "SUCCESS"`.
    - `code == "1"` atau `"symbol not enabled"` dipetakan ke `SymbolNotFoundError`.
    - `validate_symbol()` memindai sampel 20 candle `15min` di seluruh kolom `O/H/L/C` untuk menurunkan `tick_size` yang tidak terdistorsi pemotongan trailing zero.
-4. **Fail-Open SMT/Triad Peer & Fallback Pengguna:**
-   - Di `fetch_smt_correlation_context()`, saat peer seperti `DXY` tidak aktif di Bitunix CFD, CLI memancarkan warning non-fatal dengan saran `--smt-pair GBPUSD,USDCHF --smt-inverse` tanpa menggagalkan prompt.
+4. **Fail-Open SMT/Triad Peer, Prefiks Invers Per-Peer & Triad Default `EURUSD`/`GBPUSD`:**
+   - `--smt-pair` mendukung prefiks `!` untuk invers per-peer (contoh: `--smt-pair GBPUSD,!USDCHF`) sehingga peer korelasi positif tidak ikut terbalik oleh `--smt-inverse` global.
+   - Khusus `PROVIDER_BITUNIX_CFD`, triad default `EURUSD` adalah `("GBPUSD", "!USDCHF")` dan `GBPUSD` adalah `("EURUSD", "!USDCHF")` agar `--smt-triad` berjalan penuh 2/2 tanpa `DXY`. Untuk `XAUUSD`, triad tetap `("XAGUSD", "DXY")` (fail-open ke `XAGUSD`).
+   - Di `fetch_smt_correlation_context()`, bila peer `DXY` diminta eksplisit dan tidak aktif di Bitunix CFD, CLI memancarkan warning non-fatal dengan saran `--smt-pair GBPUSD,!USDCHF` (atau `EURUSD,!USDCHF` untuk `GBPUSD`).
+5. **Peta Alias 70 `apiSymbol` (Indeks & Komoditas) & Format `execution_context_note`:**
+   - Verifikasi Fase 0 `trawangan` (`2026-12-23`) mengonfirmasi 70 `apiSymbol` aktif pada Bitunix CFD, termasuk indeks dan komoditas dengan suffix mata uang kuotasi (`US30USD`, `US500USD`, `NAS100USD`, `GER40EUR`, `UK100GBP`, `USOILUSD`, `UKOILUSD`, dll.). `PROVIDER_SYMBOLS[PROVIDER_BITUNIX_CFD]` memetakan alias umum non-suffixed (`US100`/`NAS100`, `SPX500`/`US500`, `US30`, `USOIL`, `UKOIL`, `GER40`, `UK100`, dll.), serta `_DEFAULT_SMT_PAIRS`/`_DEFAULT_SMT_TRIADS` mengenali `NAS100USD`, `US500USD`, dan `US30USD`.
+   - `execution_context_note` menyertakan ekuivalen `(~X.X pips)` untuk pair Forex (4/5 desimal dan JPY 2/3 desimal) atau `(satuan harga)` untuk logam/indeks/komoditas, plus catatan `candle 1d/1w berpatokan 00:00 UTC` dan `feed OHLC-only tanpa volume (abaikan syarat Volume Spike)`.
 
 ## Konsekuensi & Risiko
-- **Positif:** Akses cepat dan gratis ke harga Forex & Logam Mulia (terverifikasi: `EURUSD`, `GBPUSD`, `AUDUSD`, `NZDUSD`, `USDJPY`, `USDCHF`, `USDCAD`, `XAUUSD`, `XAGUSD`) lengkap dengan spread Bid/Ask live tanpa kredensial atau MT5 lokal.
+- **Positif:** Akses cepat dan gratis ke 70 `apiSymbol` (Forex, Logam Mulia, Indeks & Komoditas bersuffix kuotasi seperti `NAS100USD`, `US500USD`, `US30USD`, `USOILUSD`) lengkap dengan spread Bid/Ask live (dalam pips atau satuan harga) tanpa kredensial atau MT5 lokal.
 - **Risiko *Undocumented Web Endpoint*:** Endpoint internal `/b/cfd-kline/api/protected/v1/agg/realtime` dapat berubah atau dibatasi WAF/auth sewaktu-waktu tanpa pemberitahuan. Untuk mitigasinya, error HTTP `401`/`403`/`429` maupun respons envelope tak dikenal otomatis menyertakan saran fallback `--provider oanda` atau `--provider mt5`.
-- **Keterbatasan Volume & Indeks:** Feed tidak menyertakan volume (`volume=0`, `volume_available=False`), dan nama indeks standar (`DXY`, `US500`, `NAS100`) belum tersedia pada endpoint ini.
+- **Keterbatasan Volume & `DXY`:** Feed tidak menyertakan volume (`volume=0`, `volume_available=False`), candle `1d`/`1w` berpatokan `00:00 UTC` (bukan `17:00 NY`), dan `DXY` standar tidak tersedia (triad `EURUSD`/`GBPUSD` otomatis memakai `!USDCHF`).

@@ -1660,3 +1660,95 @@ def test_acquire_market_snapshot_prompt_records_smt_warn_without_double_emit(
     )
     assert any("SMT peer MT5 'DXYm'" in w for w in snapshot.warnings)
     assert emitted == []
+
+
+def test_smt_per_peer_inverse_prefix_overrides_global_inverse() -> None:
+    from smc_prompt.market_context import fetch_smt_correlation_context, resolve_smt_peers
+    from tests.conftest import make_candle
+
+    peers = resolve_smt_peers(
+        "EURUSD",
+        provider=cfg.PROVIDER_BITUNIX_CFD,
+        smt_pair="GBPUSD,!USDCHF",
+    )
+    assert peers == ["GBPUSD", "!USDCHF"]
+
+    sample = [make_candle(i, "1.082", "1.078", open_="1.080", close="1.081") for i in range(40)]
+
+    class _FakePeerSource:
+        def __init__(self, symbol: str) -> None:
+            self._symbol = symbol
+
+        def with_config(self, config: cfg.Config, **kwargs: object) -> "_FakePeerSource":
+            return _FakePeerSource(config.symbol)
+
+        def validate_symbol(self) -> object:
+            return type("Meta", (), {"symbol": self._symbol})()
+
+        def fetch_klines(self, interval: str, limit: int):
+            return sample
+
+    eur_cfg = cfg.build_config("EURUSD", provider=cfg.PROVIDER_BITUNIX_CFD, preset="balanced")
+    line = fetch_smt_correlation_context(
+        eur_cfg,
+        active_fetcher=_FakePeerSource("EURUSD"),
+        asset_ltf_raw=sample,
+        smt_pair="GBPUSD,!USDCHF",
+        smt_inverse=True,
+    )
+    assert "GBPUSD [Invers]" not in line
+    assert "GBPUSD" in line
+    assert "USDCHF [Invers]" in line
+
+    # Self-exclusion tetap mengenali prefiks '!' agar pair tidak dibanding dengan dirinya sendiri.
+    line_self = fetch_smt_correlation_context(
+        eur_cfg,
+        active_fetcher=_FakePeerSource("EURUSD"),
+        asset_ltf_raw=sample,
+        smt_pair="!EURUSD,GBPUSD",
+    )
+    assert "EURUSD" not in line_self
+    assert "GBPUSD" in line_self
+
+
+def test_bitunix_cfd_triad_defaults_for_forex_and_indices() -> None:
+    from smc_prompt.market_context import resolve_default_smt_pair, resolve_smt_peers
+
+    assert resolve_smt_peers("EURUSD", provider=cfg.PROVIDER_BITUNIX_CFD, smt_triad=True) == [
+        "GBPUSD",
+        "!USDCHF",
+    ]
+    assert resolve_smt_peers("GBPUSD", provider=cfg.PROVIDER_BITUNIX_CFD, smt_triad=True) == [
+        "EURUSD",
+        "!USDCHF",
+    ]
+    assert resolve_smt_peers("XAUUSD", provider=cfg.PROVIDER_BITUNIX_CFD, smt_triad=True) == [
+        "XAGUSD",
+        "DXY",
+    ]
+    assert resolve_smt_peers("NAS100USD", provider=cfg.PROVIDER_BITUNIX_CFD, smt_triad=True) == [
+        "US500USD",
+        "US30USD",
+    ]
+    assert resolve_smt_peers("US100", provider=cfg.PROVIDER_BITUNIX_CFD, smt_triad=True) == [
+        "US500USD",
+        "US30USD",
+    ]
+    assert resolve_smt_peers("SPX500", provider=cfg.PROVIDER_BITUNIX_CFD, smt_triad=True) == [
+        "NAS100USD",
+        "US30USD",
+    ]
+    assert resolve_smt_peers("US30USD", provider=cfg.PROVIDER_BITUNIX_CFD, smt_triad=True) == [
+        "US500USD",
+        "NAS100USD",
+    ]
+    assert resolve_default_smt_pair("NAS100USD", provider=cfg.PROVIDER_BITUNIX_CFD) == "US500USD"
+    assert resolve_default_smt_pair("US500USD", provider=cfg.PROVIDER_BITUNIX_CFD) == "NAS100USD"
+    assert resolve_default_smt_pair("US30USD", provider=cfg.PROVIDER_BITUNIX_CFD) == "US500USD"
+    assert resolve_default_smt_pair("US30", provider=cfg.PROVIDER_BITUNIX_CFD) == "US500USD"
+    # Provider non-bitunix-cfd tetap memakai DXY untuk EURUSD triad
+    assert resolve_smt_peers("EURUSD", provider=cfg.PROVIDER_MT5, smt_triad=True) == [
+        "GBPUSD",
+        "DXY",
+    ]
+

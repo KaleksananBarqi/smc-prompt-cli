@@ -227,7 +227,7 @@ dan [`smc_prompt/config.py`](smc_prompt/config.py).
 |---|---|---|---|
 | `SYMBOL` | positional `str` | `None` (opsional) | Simbol instrumen (mis. `BTCUSDT`, `ETHUSDT` untuk crypto; `XAUUSD` untuk FX/logam). Jika tidak diisi, otomatis meluncurkan **Terminal Interactive Mode**. |
 | `-i`, `--interactive` | flag | off | **Terminal Interactive Mode.** Menjalankan panduan interaktif ramah pengguna langkah-demi-langkah (pilih provider, ticker, aksi) dengan smart defaults untuk timeframe. |
-| `--provider` | pilihan: `binance` \| `bitunix` \| `bitunix-cfd` \| `mexc` \| `gate` \| `twelvedata` \| `oanda` \| `mt5` | `binance` | Sumber data market data. `binance`, `bitunix`, `mexc`, dan `gate` untuk crypto (USDT-M Futures publik tanpa API key); `bitunix-cfd` untuk Forex & Logam Mulia CFD dari endpoint publik Bitunix tanpa API key (OHLC only); `twelvedata` dan `oanda` untuk spot FX/logam (`XAUUSD`); `mt5` untuk menarik candle & harga Bid langsung dari MetaTrader 5 lokal Anda (*fail-fast*, tanpa fallback ke pihak ketiga). |
+| `--provider` | pilihan: `binance` \| `bitunix` \| `bitunix-cfd` \| `mexc` \| `gate` \| `twelvedata` \| `oanda` \| `mt5` | `binance` | Sumber data market data. `binance`, `bitunix`, `mexc`, dan `gate` untuk crypto (USDT-M Futures publik tanpa API key); `bitunix-cfd` untuk Forex, Logam Mulia, Indeks & Komoditas CFD dari endpoint publik Bitunix tanpa API key (OHLC-only); `twelvedata` dan `oanda` untuk spot FX/logam (`XAUUSD`); `mt5` untuk menarik candle & harga Bid langsung dari MetaTrader 5 lokal Anda (*fail-fast*, tanpa fallback ke pihak ketiga). |
 | `--mt5-files-dir` | `path` (folder) | auto-detect Wine / `MT5_FILES_DIR` | Path ke folder `MQL5/Files` milik MetaTrader 5 lokal (khusus `--provider mt5`). Jika kosong, otomatis mengarah ke `~/.wine/drive_c/Program Files/MetaTrader 5/MQL5/Files`. |
 | `--mt5-symbol-suffix` | `str` | `None` / `MT5_SYMBOL_SUFFIX` | Suffix simbol broker MT5 (bersifat **case-sensitive**, mis. `m` untuk `EURUSDm`, `c` untuk `XAUUSDc`). CLI mencoba *exact match* terlebih dahulu sebelum menambahkan suffix ini. |
 | `--mt5-timeout` | `float` (detik) | `10.0` / `MT5_TIMEOUT_SECONDS` | Batas waktu tunggu respons dari MQL5 Service bridge sebelum gagal (*fail-fast*). |
@@ -824,7 +824,7 @@ spot gold:
 |---|---|---|---|---|---|---|
 | Binance Futures | `binance` (default) | crypto | USDT-M Perpetual | ya | ya | tidak perlu (publik) |
 | Bitunix Futures | `bitunix` | crypto | USDT-M Perpetual | ya | ya | tidak perlu (publik) |
-| Bitunix CFD (TradFi) | `bitunix-cfd` | FX & logam (`EURUSD`, `GBPUSD`, `XAUUSD`, `XAGUSD`) | CFD/TradFi | ya | tidak (OHLC only) | tidak perlu (endpoint web publik) |
+| Bitunix CFD (TradFi) | `bitunix-cfd` | FX, logam, indeks & komoditas (`EURUSD`, `GBPUSD`, `XAUUSD`, `NAS100USD`, `US500USD`, `USOILUSD`) | CFD/TradFi | ya | tidak (OHLC-only) | tidak perlu (endpoint web publik) |
 | MEXC Futures | `mexc` | crypto | USDT-M Perpetual | ya | ya | tidak perlu (publik) |
 | Gate.io Futures | `gate` | crypto | USDT-M Perpetual | ya | ya | tidak perlu (publik) |
 | Twelve Data | `twelvedata` | FX & logam (`XAU/USD`) | Spot OTC | ya | tidak (0) | API key gratis |
@@ -868,15 +868,21 @@ export TWELVEDATA_API_KEY=xxxxx            # Windows: set TWELVEDATA_API_KEY=xxx
 smc-prompt XAUUSD --provider twelvedata
 ```
 
-### Contoh: EURUSD / XAUUSD via Bitunix CFD (Tanpa API Key)
+### Contoh: EURUSD / XAUUSD / Indeks & Komoditas via Bitunix CFD (Tanpa API Key)
 
-Feed OHLC langsung dari endpoint publik internal web Bitunix (tanpa login, API key, atau bridge MT5 lokal), dengan injeksi spread `Bid/Ask` live dan catatan `OHLC only`:
+Feed OHLC langsung dari endpoint publik internal web Bitunix (tanpa login, API key, atau bridge MT5 lokal), dengan injeksi spread `Bid/Ask` live (dalam pips atau satuan harga), catatan anchor `00:00 UTC`, dan `OHLC-only`:
 
 ```bash
 smc-prompt EURUSD --provider bitunix-cfd --preset intraday
 smc-prompt XAUUSD --provider bitunix-cfd --preset balanced
-# Triad 3 aset penuh di Bitunix CFD (DXY tidak tersedia pada nama standar)
-smc-prompt EURUSD --provider bitunix-cfd --smt-pair GBPUSD,USDCHF --smt-inverse
+# Triad otomatis (EURUSD vs GBPUSD + USDCHF invers; tanpa DXY)
+smc-prompt EURUSD --provider bitunix-cfd --smt-triad
+# Sintaks manual invers per-pair dengan prefiks '!'
+smc-prompt EURUSD --provider bitunix-cfd --smt-pair GBPUSD,!USDCHF
+# Alias indeks & komoditas otomatis terpetakan ke suffix kuotasi (NAS100USD, US500USD, USOILUSD, dll.)
+smc-prompt NAS100USD --provider bitunix-cfd --preset intraday --smt-triad
+smc-prompt US500 --provider bitunix-cfd --preset intraday
+smc-prompt USOIL --provider bitunix-cfd --preset intraday
 ```
 
 ### Contoh: XAUUSD via OANDA
@@ -1118,7 +1124,7 @@ CLI mengintegrasikan fakta **Quarterly Theory** pada dua lapisan:
     - **Altcoin → `BTCUSDT`:** terintegrasi pada baris `BTC_BENCHMARK_LINE` bersama struktur HTF/MTF BTC.
     - **Pair Non-Altcoin (`SSMT-Focused` via `SMT_CONTEXT_LINE`):** memakai peta pasangan positif dua arah (`XAUUSD↔XAGUSD`, `EURUSD↔GBPUSD`, `BTC*↔ETH*` termasuk `ETHUSDm↔BTCUSDm` / `ETH_USD↔BTC_USD`, dan `US100/NAS100/USTEC↔US500/SPX500`), hanya menarik maks. 2 timeframe sinkron yang aktif agar cepat dan bebas *noise*.
     - **Kebijakan Provider, Fallback Alias MT5 & Fail-Open:** otomatis aktif untuk **Crypto**, **MT5** (otomatis ikut `MT5_SYMBOL_SUFFIX` dan suffix broker seperti `m`, `.c`, `+`, serta fallback berurutan `<base><suffix>` → `<base>` → `<alias><suffix>` → `<alias>` untuk `DXY`/`USDX`/`USDOLLAR`/`DXYUSD`, `US100`/`NAS100`/`USTEC`, `US500`/`SPX500`, `US30`/`DJ30`/`WS30`), dan **OANDA**; **opt-in** untuk **Twelve Data** (hanya aktif jika `--smt-pair` atau `--smt-triad` diisi agar hemat kuota 8 req/menit); **0 panggilan jaringan** pada `--input-csv` atau `--no-smt`. Jika seluruh kandidat simbol peer MT5 gagal divalidasi, evaluasi tetap berjalan (*fail-open*) sambil menampilkan warning non-fatal di `stderr` (tanpa duplikasi).
-    - **Monthly SSMT, Triad & Invers:** interval `4h` memakai siklus `Monthly`; `--smt-pair DXY` (atau `--smt-inverse`) membalik arah korelasi, dan `--smt-triad` mengevaluasi dua pasangan sekaligus. Offline: `--smt-csv` bersama `--input-csv`.
+    - **Monthly SSMT, Triad & Invers:** interval `4h` memakai siklus `Monthly`; `--smt-pair DXY` (atau `--smt-inverse` untuk semua peer, maupun prefiks `!` seperti `--smt-pair GBPUSD,!USDCHF` untuk invers per-pair) membalik arah korelasi, dan `--smt-triad` mengevaluasi dua pasangan sekaligus (khusus `bitunix-cfd`, `EURUSD`/`GBPUSD` otomatis memakai `!USDCHF` sebagai pengganti `DXY`). Offline: `--smt-csv` bersama `--input-csv`.
     - Contoh cepat:
       - `smc-prompt EURUSD --provider mt5 --smt-triad` *(EURUSD vs GBPUSD + DXY invers)*
       - `smc-prompt XAUUSD --provider mt5 --preset sniper` *(otomatis cek 90m/Weekly SSMT vs `XAGUSD`)*

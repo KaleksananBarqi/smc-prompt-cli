@@ -52,6 +52,10 @@ _DEFAULT_SMT_PAIRS: dict[str, str] = {
     "USTEC": "US500",
     "US500": "US100",
     "SPX500": "US100",
+    "US30": "US500",
+    "NAS100USD": "US500USD",
+    "US500USD": "NAS100USD",
+    "US30USD": "US500USD",
 }
 
 _DEFAULT_SMT_TRIADS: dict[str, tuple[str, ...]] = {
@@ -66,6 +70,18 @@ _DEFAULT_SMT_TRIADS: dict[str, tuple[str, ...]] = {
     "USTEC": ("US500", "US30"),
     "US500": ("US100", "US30"),
     "SPX500": ("US100", "US30"),
+    "US30": ("US500", "US100"),
+    "NAS100USD": ("US500USD", "US30USD"),
+    "US500USD": ("NAS100USD", "US30USD"),
+    "US30USD": ("US500USD", "NAS100USD"),
+}
+
+# Override triad default khusus provider (Bitunix CFD tidak memiliki DXY standar).
+_PROVIDER_DEFAULT_SMT_TRIADS: dict[str, dict[str, tuple[str, ...]]] = {
+    cfg.PROVIDER_BITUNIX_CFD: {
+        "EURUSD": ("GBPUSD", "!USDCHF"),
+        "GBPUSD": ("EURUSD", "!USDCHF"),
+    },
 }
 
 _MT5_BASE_SUFFIX_RE = re.compile(
@@ -716,6 +732,21 @@ def _summarize_ssmt_results(results: Sequence[SSMTResult], *, checked: bool) -> 
     return "; ".join(r.detail for r in prioritized[:3])
 
 
+def _parse_smt_peer_spec(raw: str) -> tuple[str, bool]:
+    """Pisahkan simbol peer SMT dan prefiks invers per-peer ``!`` (contoh: ``!USDCHF``)."""
+
+    cleaned = (raw or "").strip()
+    if cleaned.startswith("!"):
+        return cleaned[1:].strip(), True
+    return cleaned, False
+
+
+def _format_smt_peer_spec(symbol: str, *, inverse: bool) -> str:
+    """Rakit kembali spesifikasi peer SMT dengan prefiks ``!`` bila invers."""
+
+    return f"!{symbol}" if inverse else symbol
+
+
 def resolve_smt_peers(
     symbol: str,
     *,
@@ -728,15 +759,22 @@ def resolve_smt_peers(
 
     explicit = smt_pair.strip() if smt_pair and smt_pair.strip() else None
     if explicit:
-        raw_parts = [p.strip() for p in explicit.split(",") if p.strip()]
         peers: list[str] = []
-        for p in raw_parts:
+        for raw_item in explicit.split(","):
+            core, is_inv = _parse_smt_peer_spec(raw_item)
+            if not core:
+                continue
             if provider == cfg.PROVIDER_MT5:
-                peers.append(p)
+                normalized = core
             elif provider == cfg.PROVIDER_BITUNIX_CFD:
-                peers.append(cfg.provider_symbol(provider, p))
+                normalized = cfg.provider_symbol(provider, core)
             else:
-                peers.append(cfg.provider_symbol(provider, p) if "/" not in p and "_" not in p else p)
+                normalized = (
+                    cfg.provider_symbol(provider, core)
+                    if "/" not in core and "_" not in core
+                    else core
+                )
+            peers.append(_format_smt_peer_spec(normalized, inverse=is_inv))
         return peers[:2]
 
     if smt_triad:
@@ -746,14 +784,18 @@ def resolve_smt_peers(
         if provider == cfg.PROVIDER_MT5:
             core, suffix = _extract_mt5_core_and_suffix(raw, mt5_symbol_suffix)
         base = _normalize_symbol_key(core)
-        triad = _DEFAULT_SMT_TRIADS.get(base)
+        triad = _PROVIDER_DEFAULT_SMT_TRIADS.get(provider, {}).get(
+            base
+        ) or _DEFAULT_SMT_TRIADS.get(base)
         if triad:
             out: list[str] = []
-            for target in triad:
+            for target_spec in triad:
+                target, is_inv = _parse_smt_peer_spec(target_spec)
                 if provider == cfg.PROVIDER_MT5:
-                    out.append(f"{target}{suffix}")
+                    normalized = f"{target}{suffix}"
                 else:
-                    out.append(cfg.provider_symbol(provider, target))
+                    normalized = cfg.provider_symbol(provider, target)
+                out.append(_format_smt_peer_spec(normalized, inverse=is_inv))
             return out
 
     single = resolve_default_smt_pair(
@@ -1156,10 +1198,12 @@ def fetch_smt_correlation_context(
     peers = [
         p
         for p in peers
-        if _normalize_symbol_key(p) != _normalize_symbol_key(config.symbol)
+        if _normalize_symbol_key(_parse_smt_peer_spec(p)[0])
+        != _normalize_symbol_key(config.symbol)
     ]
     if not peers:
         return ""
+    any_per_peer_inverse = any(_parse_smt_peer_spec(p)[1] for p in peers)
 
     # Pilih timeframe sync (LTF / MTF / HTF) yang cocok dengan siklus QT (termasuk 4H Monthly SSMT)
     sync_tasks: list[
@@ -1193,7 +1237,8 @@ def fetch_smt_correlation_context(
             else ("", "")
         )
 
-        for peer_symbol in peers:
+        for peer_spec in peers:
+            peer_symbol, peer_explicit_inverse = _parse_smt_peer_spec(peer_spec)
             pair_fetcher: Any = None
             pair_display = peer_symbol
 
@@ -1249,12 +1294,19 @@ def fetch_smt_correlation_context(
                         pair_display = str(getattr(meta, "symbol", "") or peer_symbol)
                     except SymbolNotFoundError:
                         if warn_callback is not None:
-                            hint = (
-                                " Saran triad penuh: --smt-pair GBPUSD,USDCHF --smt-inverse."
-                                if _normalize_symbol_key(peer_symbol) == "DXY"
-                                and _normalize_symbol_key(config.symbol) in ("EURUSD", "GBPUSD")
-                                else ""
-                            )
+                            base_sym = _normalize_symbol_key(config.symbol)
+                            if (
+                                _normalize_symbol_key(peer_symbol) == "DXY"
+                                and base_sym in ("EURUSD", "GBPUSD")
+                            ):
+                                alt_pair = (
+                                    "GBPUSD,!USDCHF"
+                                    if base_sym == "EURUSD"
+                                    else "EURUSD,!USDCHF"
+                                )
+                                hint = f" Saran triad penuh: --smt-pair {alt_pair}."
+                            else:
+                                hint = ""
                             warn_callback(
                                 f"SMT peer Bitunix CFD '{peer_symbol}' tidak tersedia; "
                                 f"evaluasi dilanjutkan dengan peer lain yang tersedia.{hint}"
@@ -1269,7 +1321,11 @@ def fetch_smt_correlation_context(
                         continue
 
             inverse_mode = is_inverse_smt_symbol(
-                pair_display, explicit_inverse=smt_inverse
+                pair_display,
+                explicit_inverse=(
+                    peer_explicit_inverse
+                    or (smt_inverse and not any_per_peer_inverse)
+                ),
             )
             peer_results: list[SSMTResult] = []
             peer_checked = False

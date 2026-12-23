@@ -504,7 +504,7 @@ def _collect_provider_and_symbol(io: WizardIO) -> _ProviderSymbolChoice:
         (cfg.PROVIDER_TWELVEDATA, "Twelve Data (Spot Forex & Logam Mulia seperti XAUUSD)"),
         (cfg.PROVIDER_OANDA, "OANDA (Spot Forex & Logam Mulia seperti XAUUSD)"),
         (cfg.PROVIDER_MT5, "MetaTrader 5 Lokal (Forex/Gold/Indeks langsung dari broker MT5 kamu)"),
-        (cfg.PROVIDER_BITUNIX_CFD, "Bitunix CFD / TradFi (Forex & Logam Mulia — tanpa API key)"),
+        (cfg.PROVIDER_BITUNIX_CFD, "Bitunix CFD / TradFi (Forex, Logam, Indeks & Komoditas — tanpa API key)"),
         ("csv", "Offline CSV (Membaca file data lokal di komputer)"),
     ]
     provider = _prompt_choice(
@@ -521,10 +521,12 @@ def _collect_provider_and_symbol(io: WizardIO) -> _ProviderSymbolChoice:
         cfg.PROVIDER_TWELVEDATA,
         cfg.PROVIDER_OANDA,
         cfg.PROVIDER_MT5,
-        cfg.PROVIDER_BITUNIX_CFD,
     ):
         default_symbol = "XAUUSD"
         symbol_hint = "Contoh: XAUUSD, EURUSD, GBPUSD"
+    elif provider == cfg.PROVIDER_BITUNIX_CFD:
+        default_symbol = "XAUUSD"
+        symbol_hint = "Contoh: XAUUSD, EURUSD, NAS100USD, US500USD"
 
     input_csv: str | None = None
     if provider == "csv":

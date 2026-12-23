@@ -195,6 +195,35 @@ TWELVEDATA_HOST: str = "https://api.twelvedata.com"
 PROVIDER_SYMBOLS: dict[str, dict[str, str]] = {
     PROVIDER_TWELVEDATA: {"XAUUSD": "XAU/USD"},
     PROVIDER_OANDA: {"XAUUSD": "XAU_USD"},
+    PROVIDER_BITUNIX_CFD: {
+        # Indeks (terverifikasi Fase 0 trawangan: memakai suffix mata uang kuotasi)
+        "US30": "US30USD",
+        "DJ30": "US30USD",
+        "US500": "US500USD",
+        "SPX500": "US500USD",
+        "NAS100": "NAS100USD",
+        "US100": "NAS100USD",
+        "USTEC": "NAS100USD",
+        "US2000": "US2000USD",
+        "GER40": "GER40EUR",
+        "DAX40": "GER40EUR",
+        "UK100": "UK100GBP",
+        "FRA40": "FRA40EUR",
+        "ESP35": "ESP35EUR",
+        "SWI20": "SWI20CHF",
+        "HK50": "HK50HKD",
+        "JPN225": "JPN225JPY",
+        # Komoditas (terverifikasi Fase 0 trawangan)
+        "USOIL": "USOILUSD",
+        "WTI": "USOILUSD",
+        "UKOIL": "UKOILUSD",
+        "BRENT": "UKOILUSD",
+        "NG": "NGUSD",
+        "NATGAS": "NGUSD",
+        "COCOA": "COCOAUSD",
+        "COFFEE": "COFFEEUSD",
+        "COTTON": "COTTONUSD",
+    },
 }
 
 FALLBACK_TICK_DECIMALS: int = 2
@@ -215,7 +244,8 @@ def provider_symbol(provider: str, symbol: str) -> str:
     if provider in (PROVIDER_BINANCE, PROVIDER_BITUNIX):
         return normalized
     if provider == PROVIDER_BITUNIX_CFD:
-        return normalized.replace("/", "").replace("_", "")
+        clean = normalized.replace("/", "").replace("_", "")
+        return PROVIDER_SYMBOLS[PROVIDER_BITUNIX_CFD].get(clean, clean)
 
     if provider in (PROVIDER_MEXC, PROVIDER_GATE):
         if "_" in normalized:

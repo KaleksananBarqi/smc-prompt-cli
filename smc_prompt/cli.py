@@ -917,7 +917,8 @@ def run(
     default=None,
     help=(
         "Simbol pasangan korelasi untuk deteksi Sequential SMT (mis. XAGUSD, GBPUSD, ETHUSDT, DXY). "
-        "Otomatis untuk Crypto/MT5/OANDA; opt-in untuk Twelve Data."
+        "Gunakan prefiks '!' untuk invers per-pair (mis. GBPUSD,!USDCHF). "
+        "Otomatis untuk Crypto/MT5/OANDA/Bitunix CFD; opt-in untuk Twelve Data."
     ),
 )
 @click.option(

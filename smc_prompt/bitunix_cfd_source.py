@@ -52,6 +52,25 @@ _STALE_QUOTE_MAX_AGE = timedelta(days=2)
 _AUTH_OR_LIMIT_STATUSES = ("HTTP 401", "HTTP 403", "HTTP 429")
 
 
+_METAL_PREFIXES = ("XAU", "XAG", "XPT", "XPD")
+
+
+def _format_spread_label(symbol: str, spread: Decimal) -> str:
+    """Format nilai spread dengan ekuivalen pips untuk pair Forex atau satuan harga non-FX."""
+
+    clean = (symbol or "").strip().upper().replace("/", "").replace("_", "")
+    is_fx_pair = (
+        len(clean) == 6
+        and clean.isalpha()
+        and not clean.startswith(_METAL_PREFIXES)
+    )
+    if is_fx_pair:
+        multiplier = Decimal("100") if clean.endswith("JPY") else Decimal("10000")
+        pips = (spread * multiplier).quantize(Decimal("0.1"))
+        return f"{spread} (~{pips} pips)"
+    return f"{spread} (satuan harga)"
+
+
 def _derive_max_decimals(rows: Sequence[Any]) -> int:
     """Pindai jumlah digit desimal maksimum di seluruh kolom O/H/L/C sampel."""
 
@@ -113,19 +132,27 @@ class BitunixCfdSource:
 
     @property
     def execution_context_note(self) -> str:
-        """Ringkasan 1 baris konteks Bid/Ask/Spread & OHLC-only untuk prompt LLM."""
+        """Ringkasan 1 baris konteks Bid/Ask/Spread, anchor 00:00 UTC, & OHLC-only untuk prompt LLM."""
 
         if self._last_bid is None and self._last_ask is None:
             return ""
         bid_text = str(self._last_bid) if self._last_bid is not None else "N/A"
         ask_text = str(self._last_ask) if self._last_ask is not None else "N/A"
-        spread_text = str(self._last_spread) if self._last_spread is not None else "N/A"
+        resolved_symbol = cfg.provider_symbol(
+            cfg.PROVIDER_BITUNIX_CFD, self._config.symbol
+        )
+        spread_text = (
+            _format_spread_label(resolved_symbol, self._last_spread)
+            if self._last_spread is not None
+            else "N/A"
+        )
         fallback_tag = ", fallback close" if self._used_price_fallback else ""
         return (
             f"- **Konteks Eksekusi Bitunix CFD:** Bid={bid_text} | "
             f"Ask={ask_text} | Spread={spread_text} "
             f"(candle={self._price_type}{fallback_tag}); "
-            f"feed tidak menyertakan volume (OHLC only)."
+            f"candle 1d/1w berpatokan 00:00 UTC; "
+            f"feed OHLC-only tanpa volume (abaikan syarat Volume Spike)."
         )
 
     @property

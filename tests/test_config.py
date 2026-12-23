@@ -307,3 +307,42 @@ def test_interval_label():
     assert interval_label("1h") == "1H"
     assert interval_label("1d") == "Daily"
     assert interval_label("unknown") == "unknown"
+
+
+def test_bitunix_cfd_symbol_aliases_resolution():
+    from smc_prompt.providers_catalog import PROVIDER_BITUNIX_CFD, provider_symbol
+
+    expected = {
+        "US30": "US30USD",
+        "DJ30": "US30USD",
+        "US500": "US500USD",
+        "SPX500": "US500USD",
+        "NAS100": "NAS100USD",
+        "US100": "NAS100USD",
+        "USTEC": "NAS100USD",
+        "US2000": "US2000USD",
+        "GER40": "GER40EUR",
+        "DAX40": "GER40EUR",
+        "UK100": "UK100GBP",
+        "FRA40": "FRA40EUR",
+        "ESP35": "ESP35EUR",
+        "SWI20": "SWI20CHF",
+        "HK50": "HK50HKD",
+        "JPN225": "JPN225JPY",
+        "USOIL": "USOILUSD",
+        "WTI": "USOILUSD",
+        "UKOIL": "UKOILUSD",
+        "BRENT": "UKOILUSD",
+        "NG": "NGUSD",
+        "NATGAS": "NGUSD",
+        "COCOA": "COCOAUSD",
+        "COFFEE": "COFFEEUSD",
+        "COTTON": "COTTONUSD",
+        "us100": "NAS100USD",
+        "EUR/USD": "EURUSD",
+        "xau_usd": "XAUUSD",
+        "NAS100USD": "NAS100USD",
+    }
+    for raw, target in expected.items():
+        assert provider_symbol(PROVIDER_BITUNIX_CFD, raw) == target
+

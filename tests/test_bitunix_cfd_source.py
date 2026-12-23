@@ -303,7 +303,9 @@ def test_fetch_current_price_spread_and_execution_note(
     assert price == Decimal("1.06830")
     assert source.execution_context_note == (
         "- **Konteks Eksekusi Bitunix CFD:** Bid=1.06830 | Ask=1.06839 | "
-        "Spread=0.00009 (candle=bid); feed tidak menyertakan volume (OHLC only)."
+        "Spread=0.00009 (~0.9 pips) (candle=bid); "
+        "candle 1d/1w berpatokan 00:00 UTC; "
+        "feed OHLC-only tanpa volume (abaikan syarat Volume Spike)."
     )
     assert session.get.call_args_list[0].kwargs["params"]["price_type"] == "bid"
     assert session.get.call_args_list[1].kwargs["params"]["price_type"] == "ask"
@@ -329,7 +331,8 @@ def test_fetch_current_price_ask_failure_is_fail_open(
 
     assert price == Decimal("1.06830")
     assert "Bid=1.06830" in source.execution_context_note
-    assert "OHLC only" in source.execution_context_note
+    assert "OHLC-only" in source.execution_context_note
+    assert "00:00 UTC" in source.execution_context_note
 
 
 def test_fetch_current_price_falls_back_to_reference_candle(
@@ -416,7 +419,8 @@ def test_fetch_current_price_fallback_preserves_ohlc_note_and_stale_weekend(
     price = source.fetch_current_price(reference_candle=ref)
     assert price == Decimal("1.06825")
     assert "fallback close" in source.execution_context_note
-    assert "OHLC only" in source.execution_context_note
+    assert "OHLC-only" in source.execution_context_note
+    assert "00:00 UTC" in source.execution_context_note
     assert any("weekend" in note.lower() for note in source.price_notes)
 
 
@@ -444,7 +448,10 @@ def test_fetch_current_price_respects_ask_price_type() -> None:
     price = source.fetch_current_price()
 
     assert price == Decimal("1.06839")
-    assert "Bid=1.06830 | Ask=1.06839 | Spread=0.00009 (candle=ask)" in source.execution_context_note
+    assert (
+        "Bid=1.06830 | Ask=1.06839 | Spread=0.00009 (~0.9 pips) (candle=ask)"
+        in source.execution_context_note
+    )
 
 
 def test_bitunix_cfd_renders_fx_cfd_cost_model_and_execution_note(
@@ -459,7 +466,9 @@ def test_bitunix_cfd_renders_fx_cfd_cost_model_and_execution_note(
     dummy_payload["LTF_ATR14"] = "0.0008"
     exec_note = (
         "- **Konteks Eksekusi Bitunix CFD:** Bid=1.06830 | Ask=1.06839 | "
-        "Spread=0.00009 (candle=bid); feed tidak menyertakan volume (OHLC only)."
+        "Spread=0.00009 (~0.9 pips) (candle=bid); "
+        "candle 1d/1w berpatokan 00:00 UTC; "
+        "feed OHLC-only tanpa volume (abaikan syarat Volume Spike)."
     )
     rendered = render(
         dummy_payload,
@@ -512,11 +521,133 @@ def test_smt_triad_warns_non_fatal_when_dxy_missing_on_bitunix_cfd() -> None:
         eur_cfg,
         active_fetcher=_FakePeerSource("EURUSD"),
         asset_ltf_raw=candles,
-        smt_triad=True,
+        smt_pair="GBPUSD,DXY",
         warn_callback=warnings.append,
     )
 
     assert "GBPUSD" in line
     assert len(warnings) == 1
     assert "DXY" in warnings[0]
-    assert "--smt-pair GBPUSD,USDCHF --smt-inverse" in warnings[0]
+    assert "--smt-pair GBPUSD,!USDCHF" in warnings[0]
+    assert "--smt-inverse" not in warnings[0]
+
+
+def test_smt_triad_eurusd_uses_usdchf_inverse_without_warning() -> None:
+    from smc_prompt.market_context import fetch_smt_correlation_context
+
+    eur_cfg = cfg.build_config("EURUSD", provider=cfg.PROVIDER_BITUNIX_CFD, preset="balanced")
+    base_ts = 1700000000
+    candles = [
+        Candle(
+            open_time=datetime.fromtimestamp(base_ts + i * 900, tz=timezone.utc),
+            open=Decimal("1.0680"),
+            high=Decimal("1.0690"),
+            low=Decimal("1.0670"),
+            close=Decimal("1.0685"),
+            volume=Decimal("0"),
+            close_time=datetime.fromtimestamp(base_ts + (i + 1) * 900, tz=timezone.utc),
+            is_closed=True,
+        )
+        for i in range(40)
+    ]
+
+    class _FakePeerSource:
+        def __init__(self, symbol: str) -> None:
+            self._symbol = symbol
+
+        def with_config(self, config: cfg.Config, **kwargs: object) -> "_FakePeerSource":
+            return _FakePeerSource(config.symbol)
+
+        def validate_symbol(self) -> object:
+            if self._symbol == "DXY":
+                raise SymbolNotFoundError("symbol not enabled")
+            return MagicMock(symbol=self._symbol)
+
+        def fetch_klines(self, interval: str, limit: int) -> list[Candle]:
+            return candles
+
+    warnings: list[str] = []
+    line = fetch_smt_correlation_context(
+        eur_cfg,
+        active_fetcher=_FakePeerSource("EURUSD"),
+        asset_ltf_raw=candles,
+        smt_triad=True,
+        warn_callback=warnings.append,
+    )
+
+    assert "GBPUSD [Invers]" not in line
+    assert "GBPUSD" in line
+    assert "USDCHF [Invers]" in line
+    assert warnings == []
+
+
+def test_execution_context_note_spread_units_jpy_and_non_fx() -> None:
+    jpy_cfg = cfg.build_config("USDJPY", provider=cfg.PROVIDER_BITUNIX_CFD)
+    jpy_session = MagicMock(spec=requests.Session)
+    jpy_session.get.side_effect = [
+        _mock_response(
+            {
+                "code": "0",
+                "msg": "SUCCESS",
+                "data": [["1700000000", "156.100", "156.150", "156.080", "156.120"]],
+            }
+        ),
+        _mock_response(
+            {
+                "code": "0",
+                "msg": "SUCCESS",
+                "data": [["1700000000", "156.112", "156.162", "156.092", "156.132"]],
+            }
+        ),
+    ]
+    jpy_src = BitunixCfdSource(jpy_cfg, session=jpy_session)
+    jpy_src.fetch_current_price()
+    assert "Spread=0.012 (~1.2 pips)" in jpy_src.execution_context_note
+
+    xau_cfg = cfg.build_config("XAUUSD", provider=cfg.PROVIDER_BITUNIX_CFD)
+    xau_session = MagicMock(spec=requests.Session)
+    xau_session.get.side_effect = [
+        _mock_response(
+            {
+                "code": "0",
+                "msg": "SUCCESS",
+                "data": [["1700000000", "3593.50", "3594.00", "3593.00", "3593.70"]],
+            }
+        ),
+        _mock_response(
+            {
+                "code": "0",
+                "msg": "SUCCESS",
+                "data": [["1700000000", "3593.85", "3594.35", "3593.35", "3594.05"]],
+            }
+        ),
+    ]
+    xau_src = BitunixCfdSource(xau_cfg, session=xau_session)
+    xau_src.fetch_current_price()
+    assert "Spread=0.35 (satuan harga)" in xau_src.execution_context_note
+    assert "00:00 UTC" in xau_src.execution_context_note
+    assert "OHLC-only" in xau_src.execution_context_note
+    assert "Volume Spike" in xau_src.execution_context_note
+
+    idx_cfg = cfg.build_config("US100", provider=cfg.PROVIDER_BITUNIX_CFD)
+    idx_session = MagicMock(spec=requests.Session)
+    idx_session.get.side_effect = [
+        _mock_response(
+            {
+                "code": "0",
+                "msg": "SUCCESS",
+                "data": [["1700000000", "21500.0", "21510.0", "21490.0", "21505.0"]],
+            }
+        ),
+        _mock_response(
+            {
+                "code": "0",
+                "msg": "SUCCESS",
+                "data": [["1700000000", "21501.5", "21511.5", "21491.5", "21506.5"]],
+            }
+        ),
+    ]
+    idx_src = BitunixCfdSource(idx_cfg, session=idx_session)
+    idx_src.fetch_current_price()
+    assert "Spread=1.5 (satuan harga)" in idx_src.execution_context_note
+
