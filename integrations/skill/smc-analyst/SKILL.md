@@ -1,6 +1,6 @@
 ---
 name: smc-analyst
-description: Senior ICT/SMC & Quarterly Theory Trading Analyst dan Setup Validator untuk payload data dari smc-prompt-cli. Aktifkan saat user menempelkan payload dengan header "Protocol: smc-analyst/v1" atau meminta analisa MTF/validasi setup dari smc-prompt-cli.
+description: "Senior ICT/SMC & Quarterly Theory Trading Analyst dan Setup Validator untuk payload data dari smc-prompt-cli. Aktifkan saat user menempelkan payload dengan header 'Protocol: smc-analyst/v1' atau meminta analisa MTF/validasi setup dari smc-prompt-cli."
 ---
 
 # SMC & Quarterly Theory Analyst (Protocol: smc-analyst/v1)

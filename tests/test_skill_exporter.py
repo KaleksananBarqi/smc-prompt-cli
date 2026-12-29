@@ -23,6 +23,21 @@ def test_render_analyst_skill_with_and_without_frontmatter() -> None:
     assert "\r" not in with_fm
     assert with_fm.endswith("\n") and not with_fm.endswith("\n\n")
 
+    # Validasi frontmatter YAML (description terbungkus kutip agar aman terhadap ': ').
+    fm_block = with_fm.split("---", 2)[1].strip()
+    desc_lines = [line for line in fm_block.splitlines() if line.startswith("description:")]
+    assert len(desc_lines) == 1
+    desc_value = desc_lines[0].removeprefix("description:").strip()
+    assert desc_value.startswith('"') and desc_value.endswith('"')
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        parsed = yaml.safe_load(fm_block)
+        assert parsed["name"] == "smc-analyst"
+        assert cfg.SKILL_PROTOCOL_VERSION in parsed["description"]
+
     without_fm = render_analyst_skill(include_frontmatter=False)
     assert not without_fm.startswith("---")
     assert without_fm.startswith(
