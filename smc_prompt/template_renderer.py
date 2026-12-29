@@ -12,7 +12,7 @@ from __future__ import annotations
 import html
 import re
 from decimal import Decimal
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import lru_cache
 from importlib import resources
 from typing import Sequence
@@ -28,6 +28,7 @@ from .models import (
     EqualLevel,
     FVG,
     FVGDirection,
+    MarketRegime,
     OPTIONAL_PLACEHOLDERS,
     OrderBlock,
     REQUIRED_PLACEHOLDERS,
@@ -54,6 +55,14 @@ from .structure_analyzer import (
 TEMPLATE_PACKAGE = "smc_prompt"
 TEMPLATE_DIR = "templates"
 TEMPLATE_NAME = "prompt_template.j2"
+TEMPLATE_COMPACT_NAME = "prompt_template_compact.j2"
+TEMPLATE_PAYLOAD_ONLY_NAME = "prompt_template_payload_only.j2"
+
+_TEMPLATES_BY_MODE: dict[str, str] = {
+    cfg.PROMPT_MODE_FULL: TEMPLATE_NAME,
+    cfg.PROMPT_MODE_COMPACT: TEMPLATE_COMPACT_NAME,
+    cfg.PROMPT_MODE_PAYLOAD_ONLY: TEMPLATE_PAYLOAD_ONLY_NAME,
+}
 
 #: Non-empty token rendered when an ATR-dependent fact cannot be computed
 #: (ATR unavailable or zero). Required placeholders must never be empty.
@@ -103,17 +112,19 @@ IS_FX_CFD_COST_MODEL_VAR = "IS_FX_CFD_COST_MODEL"
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 
 
-@lru_cache(maxsize=1)
-def load_template_text() -> str:
-    """Read the template asset once (source tree and installed wheel work).
+@lru_cache(maxsize=4)
+def load_template_text(prompt_mode: str = cfg.PROMPT_MODE_FULL) -> str:
+    """Read the template asset for ``prompt_mode`` once per process.
 
-    Cached so the byte-frozen asset is read exactly once per process; the
+    Cached so the byte-frozen asset is read exactly once per mode; the
     content never changes at runtime, so caching cannot affect determinism.
     """
 
+    mode = cfg.normalize_prompt_mode(prompt_mode)
+    template_name = _TEMPLATES_BY_MODE[mode]
     try:
         asset = resources.files(TEMPLATE_PACKAGE).joinpath(
-            TEMPLATE_DIR, TEMPLATE_NAME
+            TEMPLATE_DIR, template_name
         )
         return asset.read_text(encoding="utf-8")
     except (FileNotFoundError, ModuleNotFoundError) as exc:  # pragma: no cover
@@ -140,10 +151,10 @@ def _template_env() -> Environment:
     )
 
 
-def template_source() -> str:
-    """Return the (unrendered) template source, centered on the ATR toggle."""
+def template_source(prompt_mode: str = cfg.PROMPT_MODE_FULL) -> str:
+    """Return the (unrendered) template source for ``prompt_mode``."""
 
-    return load_template_text()
+    return load_template_text(prompt_mode)
 
 
 def render_csv_table(
@@ -151,38 +162,38 @@ def render_csv_table(
     *,
     htf: bool,
     price_format: cfg.PriceFormat | None = None,
+    compact: bool = False,
+    include_volume: bool = True,
 ) -> str:
     """Render the raw candle CSV block (no header, no index column).
 
-    Column order is ``date,open,high,low,close,volume`` (HTF) /
-    ``datetime,open,high,low,close,volume`` (LTF). Prices use the tick-size
+    Column order is ``date,open,high,low,close[,volume]`` (HTF) /
+    ``datetime,open,high,low,close[,volume]`` (LTF). Prices use the tick-size
     derived ``price_format`` (magnitude fallback when the tick is unknown). The
-    ``volume`` column is rendered with :func:`config.fmt_volume` (plain
-    ``str(Decimal)`` of the source kline volume) for byte-stability. The column
-    order is documented by a legend line in the template prose rather than a
-    header row (cheaper, and it keeps every data row uniform).
+    ``volume`` column is omitted when ``include_volume=False`` (e.g. OHLC-only
+    feeds in compact/payload-only mode). When ``compact=True`` on intraday
+    series, timestamps stay in ``MM-DD HH:MM`` format without repeating the year.
     """
 
     fmt = (price_format or cfg.PriceFormat()).fmt
     rows: list[str] = []
     for candle in candles:
-        stamp = (
-            cfg.fmt_htf_date(candle.open_time)
-            if htf
-            else cfg.fmt_ltf_datetime(candle.open_time)
-        )
-        rows.append(
-            ",".join(
-                [
-                    stamp,
-                    fmt(candle.open),
-                    fmt(candle.high),
-                    fmt(candle.low),
-                    fmt(candle.close),
-                    cfg.fmt_volume(candle.volume),
-                ]
-            )
-        )
+        if htf:
+            stamp = cfg.fmt_htf_date(candle.open_time)
+        elif compact:
+            stamp = candle.open_time.astimezone(timezone.utc).strftime("%m-%d %H:%M")
+        else:
+            stamp = cfg.fmt_ltf_datetime(candle.open_time)
+        cols = [
+            stamp,
+            fmt(candle.open),
+            fmt(candle.high),
+            fmt(candle.low),
+            fmt(candle.close),
+        ]
+        if include_volume:
+            cols.append(cfg.fmt_volume(candle.volume))
+        rows.append(",".join(cols))
     return "\n".join(rows)
 
 
@@ -786,6 +797,53 @@ def _format_ref_summary_for_tier(
     return f"- Ref {fallback_label}: {fallback_text}"
 
 
+def _compute_regime_flags(
+    htf: TimeframeAnalysis,
+    mtf: TimeframeAnalysis,
+    ltf: TimeframeAnalysis,
+) -> dict[str, bool]:
+    """Hitung flag kondisional Jinja berbasis regime HTF/MTF dan sinyal Layer A aktif."""
+
+    anchor_regimes = (htf.market_regime, mtf.market_regime)
+    has_extra_signals = any(
+        bool(
+            tf.mss_signal
+            or tf.cisd_signal
+            or any(not b.filled for b in tf.bprs)
+            or tf.rejection_blocks
+            or any(not g.filled for g in tf.opening_gaps)
+            or any(not v.filled for v in tf.volume_imbalances)
+        )
+        for tf in (htf, mtf, ltf)
+    )
+    return {
+        "HAS_RANGE_REGIME": MarketRegime.HORIZONTAL_RANGE in anchor_regimes,
+        "HAS_SQUEEZE_REGIME": MarketRegime.CONTRACTION in anchor_regimes,
+        "HAS_CHOP_REGIME": MarketRegime.BROADENING_CHOP in anchor_regimes,
+        "HAS_EXTRA_SIGNALS": has_extra_signals,
+    }
+
+
+def _compute_regime_flags_from_payload(payload: dict[str, str]) -> dict[str, bool]:
+    """Fallback flag regime dari nilai string payload saat ``render()`` dipanggil langsung."""
+
+    anchor_regimes = (
+        payload.get("HTF_REGIME", ""),
+        payload.get("MTF_REGIME", ""),
+    )
+    extra_marker = "Sinyal Struktur & Imbalance:"
+    has_extra_signals = any(
+        extra_marker in payload.get(f"{prefix}_DEALING_RANGE", "")
+        for prefix in ("HTF", "MTF", "LTF")
+    )
+    return {
+        "HAS_RANGE_REGIME": MarketRegime.HORIZONTAL_RANGE.value in anchor_regimes,
+        "HAS_SQUEEZE_REGIME": MarketRegime.CONTRACTION.value in anchor_regimes,
+        "HAS_CHOP_REGIME": MarketRegime.BROADENING_CHOP.value in anchor_regimes,
+        "HAS_EXTRA_SIGNALS": has_extra_signals,
+    }
+
+
 def _build_timeframe_payload(
     prefix: str,
     analysis: TimeframeAnalysis,
@@ -800,6 +858,10 @@ def _build_timeframe_payload(
 ) -> dict[str, str]:
     """Format seluruh 19 placeholder field untuk satu timeframe (HTF, MTF, atau LTF)."""
     price_format = config.price_format
+    is_compact_mode = config.prompt_mode in (
+        cfg.PROMPT_MODE_COMPACT,
+        cfg.PROMPT_MODE_PAYLOAD_ONLY,
+    )
     rendered_candles = (
         list(candles)
         if config.full_candles
@@ -854,7 +916,11 @@ def _build_timeframe_payload(
         f"{prefix}_INTERVAL_LABEL": interval_label,
         f"{prefix}_CANDLE_COUNT": str(len(rendered_candles)),
         f"{prefix}_CANDLE_TABLE_CSV": render_csv_table(
-            rendered_candles, htf=is_daily, price_format=price_format
+            rendered_candles,
+            htf=is_daily,
+            price_format=price_format,
+            compact=is_compact_mode,
+            include_volume=(config.volume_available if is_compact_mode else True),
         ),
         f"{prefix}_SWINGS_TABLE": swings_table,
         f"{prefix}_EQUAL_HIGHS": eq_highs,
@@ -871,6 +937,8 @@ def render_structure_context_block(
     timeframe: str,
     current_price: Decimal,
     config: cfg.Config,
+    *,
+    compact: bool = False,
 ) -> str:
     """Render blok konteks struktur pasar SMC v2 (Dealing Range, Swings, FVG ce, OB mt)."""
     is_daily = not cfg.is_intraday_interval(timeframe)
@@ -887,6 +955,32 @@ def render_structure_context_block(
         current_price=current_price,
         filter_poi_distance=True,
     )
+
+    if compact:
+        lines = [
+            f"### Struktur ({interval_lbl})",
+            f"- Struct: {analysis.structure_class.value} | Regime: {analysis.market_regime.value} | VolRatio: {_volatility_ratio(analysis)}",
+            dealing_range_block,
+            format_range_box_summary(
+                analysis.range_box,
+                price_format=config.price_format,
+                exhaustion_touches=config.range_exhaustion_touches,
+            ),
+            f"- EQH: {eq_highs} | EQL: {eq_lows}",
+            f"Swings ({interval_lbl}):",
+            "```",
+            swings_table,
+            "```",
+            f"FVG ({interval_lbl}, stamp,tipe,lower,upper,ce,status):",
+            "```",
+            fvg_table,
+            "```",
+            f"OB ({interval_lbl}, stamp,tipe,lower,upper,mt,status):",
+            "```",
+            ob_table,
+            "```",
+        ]
+        return "\n".join(lines)
 
     lines = [
         f"### Konteks Struktur Pasar ({interval_lbl})",
@@ -1071,6 +1165,9 @@ def render(
     qt_context_block: str = "",
     execution_note_line: str = "",
     is_fx_cfd_cost_model: bool = False,
+    prompt_mode: str = cfg.PROMPT_MODE_FULL,
+    regime_flags: dict[str, bool] | None = None,
+    volume_available: bool = True,
 ) -> RenderedPrompt:
     """Render the template with strict undefined handling.
 
@@ -1093,10 +1190,18 @@ def render(
         qt_context_block=qt_context_block,
         execution_note_line=execution_note_line,
     )
+    mode = cfg.normalize_prompt_mode(prompt_mode)
+    flags = (
+        regime_flags
+        if regime_flags is not None
+        else _compute_regime_flags_from_payload(payload)
+    )
+    csv_columns = "stamp,o,h,l,c,v" if volume_available else "stamp,o,h,l,c"
+    cost_model = "FX_CFD" if is_fx_cfd_cost_model else "CRYPTO_PERP"
 
     env = _template_env()
     try:
-        template = env.from_string(template_source())
+        template = env.from_string(template_source(mode))
         text = template.render(
             **{
                 **payload,
@@ -1111,6 +1216,11 @@ def render(
                 QT_CONTEXT_VAR: aux.qt_context_block,
                 MARKET_EXECUTION_NOTE_VAR: aux.execution_note_line,
                 IS_FX_CFD_COST_MODEL_VAR: is_fx_cfd_cost_model,
+                "SKILL_PROTOCOL_VERSION": cfg.SKILL_PROTOCOL_VERSION,
+                "COST_MODEL": cost_model,
+                "VOLUME_AVAILABLE": volume_available,
+                "CSV_COLUMNS": csv_columns,
+                **flags,
             }
         )
     except TemplateError as exc:

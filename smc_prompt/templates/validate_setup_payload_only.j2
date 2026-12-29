@@ -1,0 +1,54 @@
+> Protocol: {{SKILL_PROTOCOL_VERSION}} | Mode: VALIDATE | Order-Status: {{ORDER_STATUS_CODE}} | Cost-Model: {{COST_MODEL}}
+
+- Pair: {{PAIR}} | Dir: {{DIRECTION}} | Sesi: {{SESSION_KILLZONE_UTC}} | Status: {{ORDER_STATUS_LABEL}}
+{% if IS_DUAL_ENTRY %}
+- E1: {{ENTRY_PRICE}} | E2: {{ENTRY2_PRICE}} | Blended: {{BLENDED_ENTRY_PRICE}}
+{% else %}
+- Entry: {{ENTRY_PRICE}}
+{% endif %}
+- SL: {{SL_PRICE}}{% if RISK_1R %} (1R={{RISK_1R}}){% endif %} | TP1: {{TP_PRICE}}{% if RR_TP1 %} (1:{{RR_TP1}}){% endif %}{% if HAS_TP2 %} | TP2: {{TP2_PRICE}}{% if RR_TP2 %} (1:{{RR_TP2}}){% endif %}{% endif %}
+
+- Price: {{CURRENT_PRICE}} | UTC: {{GENERATED_AT_UTC}} | Source: {{provider}} ({{INTERVAL_LABEL}}, {{CANDLE_COUNT}}c)
+{% if DERIVATIVES_CONTEXT_LINE %}
+{{DERIVATIVES_CONTEXT_LINE}}
+{% endif %}
+{% if BTC_BENCHMARK_LINE %}
+{{BTC_BENCHMARK_LINE}}
+{% endif %}
+{% if SMT_CONTEXT_LINE %}
+{{SMT_CONTEXT_LINE}}
+{% endif %}
+{% if MARKET_EXECUTION_NOTE_LINE %}
+{{MARKET_EXECUTION_NOTE_LINE}}
+{% endif %}
+{% if QT_CONTEXT_BLOCK %}
+{{QT_CONTEXT_BLOCK}}
+{% endif %}
+
+### Fakta Kuantitatif
+- Closest Approach E1: {{CLOSEST_PRICE}} @ {{CLOSEST_TIME}} (dist {{CLOSEST_DIST}}, {{CLOSEST_DIST_ATR}}×ATR)
+{% if IS_DUAL_ENTRY and IS_UNFILLED %}
+- E2 Mitigation: {{E2_STATUS}}
+{% endif %}
+- Post-Approach Extreme: {{POST_APPROACH_EXTREME}} @ {{POST_APPROACH_TIME}}
+- Entry Status: {{ENTRY_STATUS}}
+- TP1 Status: {{TP_STATUS}}
+{% if HAS_TP2 %}
+- TP2 Status: {{TP2_STATUS}}
+{% endif %}
+- Target Travel Ratio (E1→TP1): {{TRAVEL_RATIO}}%
+- SL Status: {{SL_STATUS}}
+- Current Dist → E1: {{CURRENT_DIST_TO_ENTRY}} ({{CURRENT_DIST_TO_ENTRY_ATR}}×ATR) | TP1: {{CURRENT_DIST_TO_TP}} ({{CURRENT_DIST_TO_TP_ATR}}×ATR)
+{% if EXCURSION_SUMMARY %}
+- Excursion: {{EXCURSION_SUMMARY}}
+{% endif %}
+- Hint: `{{STATUS_HINT}}`
+{% if STRUCTURE_BLOCK %}
+
+{{STRUCTURE_BLOCK}}
+{% endif %}
+
+### CSV ({{INTERVAL_LABEL}}, UTC, {{CSV_LEGEND}})
+```csv
+{{CANDLE_TABLE_CSV}}
+```

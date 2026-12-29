@@ -982,7 +982,59 @@ wine "$HOME/.wine/drive_c/Program Files/MetaTrader 5/MetaEditor64.exe" \
 
 > **Catatan:** Service akan otomatis menjaga statusnya tetap aktif (`bridge_heartbeat.json` diperbarui setiap 2 detik). Selama MT5 terbuka dan Anda tidak menghentikan Service secara manual, Service tetap berjalan setiap kali MT5 dibuka kembali.
 
-### Konfigurasi `.env` & Flag CLI MT5
+### Mode Hemat Token (`compact` & `payload-only`) + Integrasi `SKILL.md`
+
+Selain mode default `full` (100% kompatibel mundur & byte-stable), `smc-prompt` menyediakan dua mode ringkas untuk memangkas konsumsi input token LLM tanpa mengurangi ketajaman analisa SMC/ICT maupun Quarterly Theory:
+
+| Mode | Cakupan Konten | Jendela CSV Default (HTF / MTF / LTF / Validate) | Penghematan vs `full` (Golden Fixture) | Cocok Untuk |
+|---|---|---|---|---|
+| `full` *(default)* | Template lengkap mandiri | `20 / 30 / 40 / 50` | 0% (`32.616` byte) | Chat kosong sekali pakai & kompatibilitas penuh |
+| `compact` | Template telegraphic + *conditional regime pruning* + dedup Bagian 5 | `8 / 12 / 20 / 25` | **~56%** (`14.316` byte) | Chat kosong sekali pakai yang hemat token |
+| `payload-only` | Data pasar dinamis + 1 baris header protokol (`SKILL_PROTOCOL_VERSION`) | `8 / 12 / 20 / 25` | **~73–82%** (`8.627` byte) | Pemakaian harian bersama `SKILL.md` / Custom Gem / Claude Project / API Prompt Caching |
+
+> Fetch window untuk kalkulasi Swings, FVG/IFVG, OB/Breaker, ATR(14), dan Range Box **tetap utuh** (`90 / 186 / 192`). Gunakan `--full-candles` bila ingin tetap mencetak seluruh baris CSV. Untuk feed tanpa volume (`volume_available=False`), kolom volume otomatis dihilangkan pada mode `compact` & `payload-only`.
+
+### 1. Memakai `--prompt-mode` & env `SMC_PROMPT_MODE`
+
+```bash
+# Mode ringkas mandiri (hemat ~56% token)
+smc-prompt BTCUSDT --preset intraday --prompt-mode compact
+
+# Mode payload-only (hemat ~73-82% token, pasangkan dengan SKILL.md)
+smc-prompt BTCUSDT --preset intraday --prompt-mode payload-only
+
+# Mode validasi setup hemat token (25 candle default)
+smc-prompt BTCUSDT --validate-setup --unfilled --entry 65000 --tp 67000 --prompt-mode payload-only
+
+# Set default global lewat env (flag CLI tetap menang)
+export SMC_PROMPT_MODE=compact
+```
+
+### 2. Ekspor & Pakai Template `SKILL.md` (`--export-skill`)
+
+Salinan kanonis siap pakai tersedia di [`integrations/skill/smc-analyst/SKILL.md`](integrations/skill/smc-analyst/SKILL.md) (dihasilkan dari template tunggal [`smc_prompt/templates/analyst_skill_template.md.j2`](smc_prompt/templates/analyst_skill_template.md.j2)). Anda bisa mengekspornya kapan saja tanpa fetch data pasar:
+
+- **Agent / IDE / CLI (Antigravity, Claude Code, Gemini CLI, Codex):**
+  ```bash
+  smc-prompt --export-skill ~/.agents/skills/smc-analyst/SKILL.md
+  # atau untuk Claude Code:
+  smc-prompt --export-skill ~/.claude/skills/smc-analyst/SKILL.md
+  ```
+  Setelah itu cukup generate payload dengan `--prompt-mode payload-only` lalu tempelkan ke chat bersama skill `/smc-analyst`.
+
+- **Web Chat (Gemini Custom Gem, Claude Project, ChatGPT Custom GPT):**
+  ```bash
+  smc-prompt --export-skill --no-frontmatter --stdout
+  ```
+  Tempel hasilnya **sekali saja** ke *System / Project Instructions*. Setiap analisa atau validasi berikutnya cukup paste output `--prompt-mode payload-only`.
+
+- **API Automation dengan Prompt Caching:** kirim isi `SKILL.md` sebagai `system` message yang di-cache dan output `--prompt-mode payload-only` sebagai `user` message.
+
+> **Version Guard:** Payload `payload-only` selalu diawali `> Protocol: smc-analyst/v1 | Mode: ANALYSIS|VALIDATE | Cost-Model: CRYPTO_PERP|FX_CFD`. Bila versi `SKILL.md` yang terpasang berbeda, LLM akan memperingatkan Anda untuk menjalankan ulang `smc-prompt --export-skill`.
+
+---
+
+## Konfigurasi `.env` & Flag CLI MT5
 
 Tambahkan konfigurasi berikut di berkas `.env` Anda bila diperlukan (lihat [`.env.example`](.env.example)):
 
@@ -1232,6 +1284,58 @@ memberikannya tanpa `--input-csv` akan gagal dengan exit code `2`.
 
 ---
 
+## Mode Hemat Token (`compact` & `payload-only`) + Integrasi `SKILL.md`
+
+Selain mode default `full` (100% kompatibel mundur & byte-stable), `smc-prompt` menyediakan dua mode ringkas untuk memangkas konsumsi input token LLM tanpa mengurangi ketajaman analisa SMC/ICT maupun Quarterly Theory:
+
+| Mode | Cakupan Konten | Jendela CSV Default (HTF / MTF / LTF / Validate) | Penghematan vs `full` (Golden Fixture) | Cocok Untuk |
+|---|---|---|---|---|
+| `full` *(default)* | Template lengkap mandiri | `20 / 30 / 40 / 50` | 0% (`32.616` byte) | Chat kosong sekali pakai & kompatibilitas penuh |
+| `compact` | Template telegraphic + *conditional regime pruning* + dedup Bagian 5 | `8 / 12 / 20 / 25` | **~56%** (`14.316` byte) | Chat kosong sekali pakai yang hemat token |
+| `payload-only` | Data pasar dinamis + 1 baris header protokol (`SKILL_PROTOCOL_VERSION`) | `8 / 12 / 20 / 25` | **~73–82%** (`8.627` byte) | Pemakaian harian bersama `SKILL.md` / Custom Gem / Claude Project / API Prompt Caching |
+
+> Fetch window untuk kalkulasi Swings, FVG/IFVG, OB/Breaker, ATR(14), dan Range Box **tetap utuh** (`90 / 186 / 192`). Gunakan `--full-candles` bila ingin tetap mencetak seluruh baris CSV. Untuk feed tanpa volume (`volume_available=False`), kolom volume otomatis dihilangkan pada mode `compact` & `payload-only`.
+
+### 1. Memakai `--prompt-mode` & env `SMC_PROMPT_MODE`
+
+```bash
+# Mode ringkas mandiri (hemat ~56% token)
+smc-prompt BTCUSDT --preset intraday --prompt-mode compact
+
+# Mode payload-only (hemat ~73-82% token, pasangkan dengan SKILL.md)
+smc-prompt BTCUSDT --preset intraday --prompt-mode payload-only
+
+# Mode validasi setup hemat token (25 candle default)
+smc-prompt BTCUSDT --validate-setup --unfilled --entry 65000 --tp 67000 --prompt-mode payload-only
+
+# Set default global lewat env (flag CLI tetap menang)
+export SMC_PROMPT_MODE=compact
+```
+
+### 2. Ekspor & Pakai Template `SKILL.md` (`--export-skill`)
+
+Salinan kanonis siap pakai tersedia di [`integrations/skill/smc-analyst/SKILL.md`](integrations/skill/smc-analyst/SKILL.md) (dihasilkan dari template tunggal [`smc_prompt/templates/analyst_skill_template.md.j2`](smc_prompt/templates/analyst_skill_template.md.j2)). Anda bisa mengekspornya kapan saja tanpa fetch data pasar:
+
+- **Agent / IDE / CLI (Antigravity, Claude Code, Gemini CLI, Codex):**
+  ```bash
+  smc-prompt --export-skill ~/.agents/skills/smc-analyst/SKILL.md
+  # atau untuk Claude Code:
+  smc-prompt --export-skill ~/.claude/skills/smc-analyst/SKILL.md
+  ```
+  Setelah itu cukup generate payload dengan `--prompt-mode payload-only` lalu tempelkan ke chat bersama skill `/smc-analyst`.
+
+- **Web Chat (Gemini Custom Gem, Claude Project, ChatGPT Custom GPT):**
+  ```bash
+  smc-prompt --export-skill --no-frontmatter --stdout
+  ```
+  Tempel hasilnya **sekali saja** ke *System / Project Instructions*. Setiap analisa atau validasi berikutnya cukup paste output `--prompt-mode payload-only`.
+
+- **API Automation dengan Prompt Caching:** kirim isi `SKILL.md` sebagai `system` message yang di-cache dan output `--prompt-mode payload-only` sebagai `user` message.
+
+> **Version Guard:** Payload `payload-only` selalu diawali `> Protocol: smc-analyst/v1 | Mode: ANALYSIS|VALIDATE | Cost-Model: CRYPTO_PERP|FX_CFD`. Bila versi `SKILL.md` yang terpasang berbeda, LLM akan memperingatkan Anda untuk menjalankan ulang `smc-prompt --export-skill`.
+
+---
+
 ## Konfigurasi
 
 Secara default `smc-prompt` **tidak memerlukan variabel lingkungan apa pun** —
@@ -1245,6 +1349,7 @@ yang bersifat rahasia dan karena itu dibaca dari lingkungan:
 | `TWELVEDATA_API_KEY` | `--provider twelvedata` | ya, untuk provider ini |
 | `OANDA_API_TOKEN` | `--provider oanda` | ya, untuk provider ini |
 | `OANDA_ACCOUNT_ID` | `--provider oanda` | tidak (ditemukan otomatis) |
+| `SMC_PROMPT_MODE` | `--prompt-mode` | tidak (default `full`; opsi `full`, `compact`, `payload-only`) |
 
 Binance (provider default) tidak memerlukan kredensial sama sekali.
 
@@ -1395,19 +1500,28 @@ smc_prompt/
 ├── request.py             # kontrak RunRequest, RunResult, & AcquisitionMode lintas CLI dan Wizard
 ├── review_renderer.py     # perender laporan review pasca-trade & ekskursi MFE/MAE
 ├── setup_validator.py     # analisis validasi setup & deteksi front-run (--validate-setup)
+├── skill_exporter.py      # render & ekspor template kanonis SKILL.md (--export-skill)
 ├── ssmt_detector.py       # detektor Sequential SMT (Normal/Hidden) & Cracks lanjutan (PSP/PC/PG/SMT Fill/MSS)
 ├── structure_analyzer.py  # deteksi swing, dealing range, OB, FVG/IFVG, Turtle Soup, sweep/BOS, regime, ATR
-├── template_renderer.py   # pembangun placeholder + render Jinja2 byte-frozen
+├── template_renderer.py   # pembangun placeholder + render Jinja2 (full, compact, payload-only)
 ├── trade_plan.py          # domain model TradePlan & kalkulasi metrik ekskursi MFE/MAE
 ├── twelvedata_source.py   # data source Twelve Data (XAU/USD, 4h native)
 └── templates/
-    └── prompt_template.j2 # template prompt SMC/ICT v2 (byte-frozen)
+    ├── analyst_skill_template.md.j2    # template kanonis SKILL.md (single source of truth)
+    ├── prompt_template.j2              # template prompt SMC/ICT v2 (byte-frozen, mode full)
+    ├── prompt_template_compact.j2      # template prompt ringkas + conditional regime pruning
+    ├── prompt_template_payload_only.j2 # payload data pasar murni untuk SKILL.md
+    ├── validate_setup_template.j2      # template validasi setup (full/compact)
+    └── validate_setup_payload_only.j2  # payload validasi setup murni untuk SKILL.md
 
 integrations/
 ├── mt5/
 │   └── SmcPromptBridge.mq5    # MQL5 Service bridge file-based untuk MT5 Lokal
-└── pinescript/
-    └── QuarterlyTheory.pine   # Indikator Pine Script v6 pane bawah 5-strip + kode fraktal + True Opens (TradingView & PineTS)
+├── pinescript/
+│   └── QuarterlyTheory.pine   # Indikator Pine Script v6 pane bawah 5-strip + kode fraktal + True Opens (TradingView & PineTS)
+└── skill/
+    └── smc-analyst/
+        └── SKILL.md           # artefak siap pakai hasil render analyst_skill_template.md.j2
 
 docs/
 ├── DESIGN_SPEC.md         # spesifikasi desain beku
@@ -1417,7 +1531,9 @@ docs/
     ├── 0001-crypto-provider-failover-chain.md            # ADR failover chain & multi-exchange
     ├── 0002-binance-first-enrichment-and-optional-context.md # ADR pengayaan derivatif & BTC benchmark
     ├── 0008-quarterly-theory-prompt-context-ifvg-and-ssmt.md # ADR QT prompt context, IFVG, Turtle Soup & Multi-Asset SSMT
-    └── 0009-core-ict-breakers-cisd-mss-ote-and-gaps.md       # ADR Layer A ICT: Breaker/Mitigation/BPR, CISD/MSS, OTE/SD, & NDOG/NWOG/VI
+    ├── 0009-core-ict-breakers-cisd-mss-ote-and-gaps.md       # ADR Layer A ICT: Breaker/Mitigation/BPR, CISD/MSS, OTE/SD, & NDOG/NWOG/VI
+    ├── 0010-bitunix-cfd-internal-web-provider.md             # ADR provider Bitunix CFD (TradFi)
+    └── 0011-prompt-token-optimization-and-skill-split.md     # ADR optimasi token prompt (compact/payload-only) & split SKILL.md
 
 GLOSSARY.md                # kamus bahasa ubikuitas domain (Dealing Range, IDM, DOL, MSS, Killzone, SMT)
 AGENTS.md                  # indeks aturan & skill agen repositori

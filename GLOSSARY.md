@@ -205,3 +205,15 @@ _Avoid_: Partial Gap Mitigation, FVG Mismatch.
 ### SMT Market Structure Shift (SMT MSS)
 Salah satu *Cracks in Correlation* di mana satu aset sudah mencetak penutupan *Market Structure Shift* (*MSS*) sementara aset pembandingnya belum berhasil menembus level swing setara pada titik waktu yang sama.
 _Avoid_: Leading BOS, Early Structure Break.
+
+### Prompt Mode
+Pilihan format rendering keluaran prompt (`full`, `compact`, atau `payload-only`) yang dapat diatur lewat flag `--prompt-mode` atau variabel lingkungan `SMC_PROMPT_MODE` untuk menyeimbangkan kemandirian instruksi dengan efisiensi input token LLM tanpa mengubah *Fetch Window* analisis struktur.
+_Avoid_: Compression Level, Token Preset, Template Tier.
+
+### Payload-Only
+Mode keluaran `--prompt-mode payload-only` yang hanya memancarkan 1 baris header protokol (`Protocol: smc-analyst/v1 | Mode: ANALYSIS|VALIDATE | Cost-Model: ...`) beserta fakta pasar dinamis dan CSV terkompresi, tanpa prosa peran/metodologi/rubrik statis karena SOP analis dipasok terpisah lewat *Analyst Skill Template*.
+_Avoid_: Raw Mode, Data Dump, No-Prompt Mode.
+
+### Analyst Skill Template
+Satu sumber kebenaran (*single source of truth*) SOP analis SMC/ICT & Quarterly Theory pada [`smc_prompt/templates/analyst_skill_template.md.j2`](smc_prompt/templates/analyst_skill_template.md.j2) yang dirender ke `SKILL.md` melalui `--export-skill` (atau `--no-frontmatter` untuk *System Instructions*) dan dijaga sinkron dengan payload lewat `SKILL_PROTOCOL_VERSION`.
+_Avoid_: System Prompt Copy, Static Rules Doc.

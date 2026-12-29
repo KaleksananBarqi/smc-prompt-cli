@@ -121,8 +121,10 @@ Beri label pada setiap poin analisis: **[FAKTA]** (dari angka di atas), **[INFER
 1. Apakah target TP1 ({{TP_PRICE}}) atau *liquidity pool* utama sudah tersapu (*swept*) sebelum entry kita disentuh?
 2. Evaluasi posisi harga di dalam Dealing Range / Range Box (apakah masih berada di area Discount untuk Long / Premium untuk Short terhadap Equilibrium 50%)?
 3. Jika DOL sudah tersapu, apakah masih ada alasan institusional yang sah untuk mempertahankan pending order di level {{ENTRY_PRICE}}?
+{% if SHOW_RANGE_CHECKS %}
 4. **Cek Regime Shift / Range Broken (Khusus Setup Range):** Periksa blok Konteks Struktur Pasar di atas — jika setup berbasis Range Mean-Reversion dan batas Range Box penyangga sudah berstatus `broken` (≥2 candle close melawan arah setup), setup otomatis **INVALID / BATAL** (pilih **Batalkan Limit Order** atau pertimbangkan **Exit**, jangan anggap retest sehat).
 5. **Cek Boundary Exhaustion:** Jika batas Range Box penyangga sudah ditekan berulang kali (`≥ 4` touch / `[Exhaustion Risk]`) tanpa pantulan kuat menuju EQ, waspadai risiko *breakout* menembus SL saat retest ulang dan turunkan confidence.
+{% endif %}
 
 ### C. Keputusan & Rekomendasi Akhir
 

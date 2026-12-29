@@ -1,0 +1,94 @@
+> Protocol: {{SKILL_PROTOCOL_VERSION}} | Mode: ANALYSIS | Cost-Model: {{COST_MODEL}}
+
+- Pair: {{PAIR}} | UTC: {{GENERATED_AT_UTC}} | Sesi: {{SESSION_KILLZONE_UTC}}
+- Price: {{CURRENT_PRICE}} | HTF ATR%: {{ATR_PCT_OF_PRICE}} | Source: {{provider}}
+{% if DERIVATIVES_CONTEXT_LINE %}
+{{DERIVATIVES_CONTEXT_LINE}}
+{% endif %}
+{% if BTC_BENCHMARK_LINE %}
+{{BTC_BENCHMARK_LINE}}
+{% endif %}
+{% if SMT_CONTEXT_LINE %}
+{{SMT_CONTEXT_LINE}}
+{% endif %}
+{% if MARKET_EXECUTION_NOTE_LINE %}
+{{MARKET_EXECUTION_NOTE_LINE}}
+{% endif %}
+{% if QT_CONTEXT_BLOCK %}
+{{QT_CONTEXT_BLOCK}}
+{% endif %}
+
+### HTF ({{HTF_INTERVAL_LABEL}})
+- Struct: {{HTF_STRUCTURE_CLASS}} | Regime: {{HTF_REGIME}}{% if INCLUDE_ATR %} | ATR14: {{HTF_ATR14}}{% endif %} | VolRatio: {{HTF_VOLATILITY_RATIO}}{% if VOLUME_AVAILABLE %} | Vol: {{HTF_VOLUME_RELATIVE}} (spike:{{HTF_VOLUME_SPIKE}}){% endif %}
+
+{{HTF_REF_HIGH_SUMMARY}}
+{{HTF_REF_LOW_SUMMARY}}
+{{HTF_DEALING_RANGE}}
+{{HTF_RANGE_BOX}}
+- EQH: {{HTF_EQUAL_HIGHS}} | EQL: {{HTF_EQUAL_LOWS}}
+Swings:
+```
+{{HTF_SWINGS_TABLE}}
+```
+FVG ({{HTF_FVG_COUNT}}):
+```
+{{HTF_FVG_TABLE}}
+```
+OB ({{HTF_OB_COUNT}}):
+```
+{{HTF_OB_TABLE}}
+```
+CSV ({{HTF_CANDLE_COUNT}}c, {{CSV_COLUMNS}}):
+```
+{{HTF_CANDLE_TABLE_CSV}}
+```
+
+### MTF ({{MTF_INTERVAL_LABEL}})
+- Struct: {{MTF_STRUCTURE_CLASS}} | Regime: {{MTF_REGIME}}{% if INCLUDE_ATR %} | ATR14: {{MTF_ATR14}}{% endif %} | VolRatio: {{MTF_VOLATILITY_RATIO}}{% if VOLUME_AVAILABLE %} | Vol: {{MTF_VOLUME_RELATIVE}} (spike:{{MTF_VOLUME_SPIKE}}){% endif %}
+
+{{MTF_REF_HIGH_SUMMARY}}
+{{MTF_REF_LOW_SUMMARY}}
+{{MTF_DEALING_RANGE}}
+{{MTF_RANGE_BOX}}
+- EQH: {{MTF_EQUAL_HIGHS}} | EQL: {{MTF_EQUAL_LOWS}}
+Swings:
+```
+{{MTF_SWINGS_TABLE}}
+```
+FVG ({{MTF_FVG_COUNT}}):
+```
+{{MTF_FVG_TABLE}}
+```
+OB ({{MTF_OB_COUNT}}):
+```
+{{MTF_OB_TABLE}}
+```
+CSV ({{MTF_CANDLE_COUNT}}c, {{CSV_COLUMNS}}):
+```
+{{MTF_CANDLE_TABLE_CSV}}
+```
+
+### LTF ({{LTF_INTERVAL_LABEL}})
+- Struct: {{LTF_STRUCTURE_CLASS}} | Regime: {{LTF_REGIME}}{% if INCLUDE_ATR %} | ATR14: {{LTF_ATR14}}{% endif %} | VolRatio: {{LTF_VOLATILITY_RATIO}}{% if VOLUME_AVAILABLE %} | Vol: {{LTF_VOLUME_RELATIVE}} (spike:{{LTF_VOLUME_SPIKE}}){% endif %}
+
+{{LTF_REF_HIGH_SUMMARY}}
+{{LTF_REF_LOW_SUMMARY}}
+{{LTF_DEALING_RANGE}}
+{{LTF_RANGE_BOX}}
+- EQH: {{LTF_EQUAL_HIGHS}} | EQL: {{LTF_EQUAL_LOWS}}
+Swings:
+```
+{{LTF_SWINGS_TABLE}}
+```
+FVG ({{LTF_FVG_COUNT}}):
+```
+{{LTF_FVG_TABLE}}
+```
+OB ({{LTF_OB_COUNT}}):
+```
+{{LTF_OB_TABLE}}
+```
+CSV ({{LTF_CANDLE_COUNT}}c, {{CSV_COLUMNS}}):
+```
+{{LTF_CANDLE_TABLE_CSV}}
+```

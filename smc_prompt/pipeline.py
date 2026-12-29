@@ -20,7 +20,7 @@ from .market_acquisition import (
     acquire_market_snapshot,
     resolve_mode_intervals,
 )
-from .models import Candle, TimeframeAnalysis
+from .models import Candle, MarketRegime, TimeframeAnalysis
 from .provider_factory import ProviderCredentials, build_provider_fetcher
 from .qt_bridge import (
     QtBridgeState,
@@ -50,7 +50,12 @@ from .setup_validator import (
     render_validation_prompt,
 )
 from .structure_analyzer import analyze, reference_sanity_warnings
-from .template_renderer import build_payload, render, render_structure_context_block
+from .template_renderer import (
+    _compute_regime_flags,
+    build_payload,
+    render,
+    render_structure_context_block,
+)
 from .trade_plan import ExcursionResult, build_trade_plan, compute_excursion
 
 TWELVEDATA_KEY_ENV = "TWELVEDATA_API_KEY"
@@ -59,6 +64,14 @@ OANDA_ACCOUNT_ENV = "OANDA_ACCOUNT_ID"
 MT5_FILES_DIR_ENV = "MT5_FILES_DIR"
 MT5_SYMBOL_SUFFIX_ENV = "MT5_SYMBOL_SUFFIX"
 MT5_TIMEOUT_ENV = "MT5_TIMEOUT_SECONDS"
+PROMPT_MODE_ENV = cfg.ENV_PROMPT_MODE
+
+
+def resolve_prompt_mode(prompt_mode: str | None) -> str:
+    """Resolusi ``prompt_mode`` dengan prioritas flag CLI > environment > .env > ``full``."""
+
+    raw = prompt_mode if prompt_mode is not None else env_value(PROMPT_MODE_ENV)
+    return cfg.normalize_prompt_mode(raw)
 
 
 @dataclass(frozen=True)
@@ -235,6 +248,8 @@ def prepare_plan(request: RunRequest) -> ExecutionPlan:
     eff_mtf = p_mtf if request.mtf_interval is cfg.UNSET else str(request.mtf_interval)
     eff_ltf = p_ltf if request.ltf_interval is cfg.UNSET else str(request.ltf_interval)
 
+    resolved_prompt_mode = resolve_prompt_mode(request.prompt_mode)
+    eff_validate_candles = request.validate_candles
     if request.candles_only and request.validate_setup:
         raise ConfigError("Cannot specify both --candles-only and --validate-setup.")
 
@@ -278,7 +293,14 @@ def prepare_plan(request: RunRequest) -> ExecutionPlan:
 
         cfg.validate_interval(request.validate_interval, flag="--validate-interval")
         cfg.provider_interval(request.provider, request.validate_interval)
-        cfg.validate_validate_candles(request.validate_candles)
+        if (
+            resolved_prompt_mode in (cfg.PROMPT_MODE_COMPACT, cfg.PROMPT_MODE_PAYLOAD_ONLY)
+            and not request.full_candles
+            and not request.validate_candles_explicit
+            and request.validate_candles == cfg.DEFAULT_VALIDATE_CANDLES
+        ):
+            eff_validate_candles = cfg.COMPACT_VALIDATE_CANDLES
+        cfg.validate_validate_candles(eff_validate_candles)
         eff_htf, eff_mtf, eff_ltf = resolve_mode_intervals(
             eff_htf,
             eff_mtf,
@@ -323,6 +345,8 @@ def prepare_plan(request: RunRequest) -> ExecutionPlan:
     )
     resolved_request = replace(
         request,
+        prompt_mode=resolved_prompt_mode,
+        validate_candles=eff_validate_candles,
         credentials=ProviderCredentials(
             twelvedata_key=key,
             oanda_token=token,
@@ -341,6 +365,7 @@ def prepare_plan(request: RunRequest) -> ExecutionPlan:
         mtf_candles=request.mtf_candles,
         ltf_candles=request.ltf_candles,
         full_candles=request.full_candles,
+        prompt_mode=resolved_prompt_mode,
         swing_lookback=request.swing_lookback,
         distance_reference=request.distance_reference,
         include_atr=request.include_atr,
@@ -672,13 +697,33 @@ def _render_validate_mode(
         info_callback=info_callback,
     )
     val_aux = replace(snapshot.auxiliary_context, qt_context_block=val_qt_block)
-    val_structure_block = _resolve_single_tf_structure_block(
+    is_compact_mode = config.prompt_mode in (
+        cfg.PROMPT_MODE_COMPACT,
+        cfg.PROMPT_MODE_PAYLOAD_ONLY,
+    )
+    val_analysis = _analyze_single_tf_structure(
         closed_candles,
         interval=request.validate_interval,
-        current_price=selected_candles[-1].close,
         config=config,
         no_structure=request.no_structure,
     )
+    val_structure_block = (
+        render_structure_context_block(
+            val_analysis,
+            timeframe=request.validate_interval,
+            current_price=selected_candles[-1].close,
+            config=config,
+            compact=is_compact_mode,
+        )
+        if val_analysis is not None
+        else None
+    )
+    has_range_regime = (
+        val_analysis.market_regime is MarketRegime.HORIZONTAL_RANGE
+        if val_analysis is not None
+        else False
+    )
+    is_fx_cfd_cost_model = config.provider not in cfg.CRYPTO_FAILOVER_CHAIN
     return render_validation_prompt(
         setup=setup_spec,
         analysis=analysis,
@@ -689,6 +734,10 @@ def _render_validate_mode(
         price_format=config.price_format,
         structure_block=val_structure_block,
         auxiliary_context=val_aux,
+        prompt_mode=config.prompt_mode,
+        volume_available=config.volume_available,
+        has_range_regime=has_range_regime,
+        is_fx_cfd_cost_model=is_fx_cfd_cost_model,
     )
 
 
@@ -839,12 +888,16 @@ def _render_prompt_mode(
         config=config,
     )
     is_fx_cfd_cost_model = config.provider not in cfg.CRYPTO_FAILOVER_CHAIN
+    regime_flags = _compute_regime_flags(htf_result, mtf_result, ltf_result)
     rendered = render(
         payload,
         include_atr=config.include_atr,
         provider_name=config.provider_label,
         auxiliary_context=prompt_aux,
         is_fx_cfd_cost_model=is_fx_cfd_cost_model,
+        prompt_mode=config.prompt_mode,
+        regime_flags=regime_flags,
+        volume_available=config.volume_available,
     )
     prompt_text = rendered.text
     for note in prompt_size_notes(prompt_text, config):

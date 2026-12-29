@@ -29,6 +29,7 @@ from .template_renderer import render_csv_table
 from .trade_plan import ExcursionResult, TradePlan, build_trade_plan, compute_excursion
 
 VALIDATE_TEMPLATE_NAME = "validate_setup_template.j2"
+VALIDATE_PAYLOAD_ONLY_TEMPLATE_NAME = "validate_setup_payload_only.j2"
 
 
 @dataclass(frozen=True)
@@ -328,12 +329,18 @@ def analyze_setup(
     )
 
 
-def load_validate_template_text() -> str:
-    """Read the validation Jinja template."""
+def load_validate_template_text(prompt_mode: str = cfg.PROMPT_MODE_FULL) -> str:
+    """Read the validation Jinja template matching ``prompt_mode``."""
 
+    mode = cfg.normalize_prompt_mode(prompt_mode)
+    template_name = (
+        VALIDATE_PAYLOAD_ONLY_TEMPLATE_NAME
+        if mode == cfg.PROMPT_MODE_PAYLOAD_ONLY
+        else VALIDATE_TEMPLATE_NAME
+    )
     try:
         asset = resources.files("smc_prompt").joinpath(
-            "templates", VALIDATE_TEMPLATE_NAME
+            "templates", template_name
         )
         return asset.read_text(encoding="utf-8")
     except (FileNotFoundError, ModuleNotFoundError) as exc:  # pragma: no cover
@@ -356,6 +363,10 @@ def render_validation_prompt(
     smt_context_line: str = "",
     qt_context_block: str = "",
     execution_note_line: str = "",
+    prompt_mode: str = cfg.PROMPT_MODE_FULL,
+    volume_available: bool = True,
+    has_range_regime: bool | None = None,
+    is_fx_cfd_cost_model: bool = False,
 ) -> str:
     """Render Jinja2 template validasi setup SMC v2."""
 
@@ -374,14 +385,26 @@ def render_validation_prompt(
     moment = generated_at or datetime.now(timezone.utc)
     fmt = (price_format or PriceFormat()).fmt
     norm_status = cfg.normalize_order_status(spec.order_status)
+    norm_mode = cfg.normalize_prompt_mode(prompt_mode)
+    is_compact_mode = norm_mode in (
+        cfg.PROMPT_MODE_COMPACT,
+        cfg.PROMPT_MODE_PAYLOAD_ONLY,
+    )
+    include_vol = volume_available if is_compact_mode else True
 
     is_daily = not cfg.is_intraday_interval(interval_str)
-    csv_table = render_csv_table(candles, htf=is_daily, price_format=price_format)
+    csv_table = render_csv_table(
+        candles,
+        htf=is_daily,
+        price_format=price_format,
+        compact=is_compact_mode,
+        include_volume=include_vol,
+    )
 
     def _fmt_ts(dt: datetime) -> str:
         return fmt_htf_date(dt) if is_daily else fmt_ltf_datetime(dt)
 
-    template_str = load_validate_template_text()
+    template_str = load_validate_template_text(norm_mode)
     env = Environment(
         undefined=StrictUndefined,
         keep_trailing_newline=False,
@@ -418,11 +441,21 @@ def render_validation_prompt(
         if exc.first_touch_sequence:
             excursion_summary += f" | First Touch: {' ➔ '.join(t.upper() for t in exc.first_touch_sequence)}"
 
+    vol_suffix = ",volume" if include_vol else ""
     csv_legend = (
-        "tanggal(UTC),open,high,low,close,volume"
+        f"tanggal(UTC),open,high,low,close{vol_suffix}"
         if is_daily
-        else "datetime(UTC),open,high,low,close,volume"
+        else f"datetime(UTC),open,high,low,close{vol_suffix}"
     )
+
+    if norm_mode == cfg.PROMPT_MODE_FULL:
+        show_range_checks = True
+    elif has_range_regime is not None:
+        show_range_checks = bool(has_range_regime)
+    else:
+        show_range_checks = "Horizontal Range" in (structure_block or "")
+
+    cost_model = "FX_CFD" if is_fx_cfd_cost_model else "CRYPTO_PERP"
 
     tp2_status = (
         "TERCAPAI (Target TP2 / Main DOL sudah tersentuh)"
@@ -490,6 +523,10 @@ def render_validation_prompt(
         "QT_CONTEXT_BLOCK": aux.qt_context_block,
         "CSV_LEGEND": csv_legend,
         "CANDLE_TABLE_CSV": csv_table,
+        "SKILL_PROTOCOL_VERSION": cfg.SKILL_PROTOCOL_VERSION,
+        "ORDER_STATUS_CODE": norm_status.upper(),
+        "COST_MODEL": cost_model,
+        "SHOW_RANGE_CHECKS": show_range_checks,
     }
 
     rendered = template.render(**context).strip()

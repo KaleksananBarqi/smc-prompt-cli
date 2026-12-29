@@ -89,6 +89,10 @@ class RunRequest:
     no_smt: bool = False
     qt_json: str | None = None
     export_qt_json: str | None = None
+    #: Mode rendering prompt ('full', 'compact', 'payload-only'); None -> env SMC_PROMPT_MODE / 'full'.
+    prompt_mode: str | None = None
+    #: True bila pengguna secara eksplisit mengisi --validate-candles agar tidak tertimpa window compact.
+    validate_candles_explicit: bool = False
 
     @property
     def effective_mode(self) -> AcquisitionMode:

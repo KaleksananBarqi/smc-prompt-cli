@@ -87,6 +87,7 @@ class SmtOptions:
     smt_pair: str | None = None
     smt_inverse: bool = False
     no_smt: bool = False
+    prompt_mode: str = cfg.PROMPT_MODE_FULL
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,7 @@ class _ModeOptionsChoice:
     smt_pair: str | None = None
     smt_inverse: bool = False
     no_smt: bool = False
+    prompt_mode: str = cfg.PROMPT_MODE_FULL
 
 
 def _banner(io: WizardIO) -> None:
@@ -253,6 +255,7 @@ def _coerce_to_request(
     validate_candles: int = cfg.DEFAULT_VALIDATE_CANDLES,
     print_stdout: bool = False,
     local_tz: str | None = None,
+    prompt_mode: str | None = None,
 ) -> RunRequest:
     """Normalisasi argumen ``RunRequest | str`` (termasuk kwargs legacy) ke ``RunRequest``."""
 
@@ -294,6 +297,7 @@ def _coerce_to_request(
         validate_interval=validate_interval,
         validate_candles=validate_candles,
         local_tz=local_tz,
+        prompt_mode=prompt_mode,
     )
 
 
@@ -402,6 +406,12 @@ def format_cli_command(
             if req.smt_inverse:
                 cli_parts.append("--smt-inverse")
 
+    if (
+        not req.candles_only
+        and req.prompt_mode
+        and req.prompt_mode.strip().lower() != cfg.PROMPT_MODE_FULL
+    ):
+        cli_parts.append(f"--prompt-mode {req.prompt_mode.strip().lower()}")
     if req.print_stdout:
         cli_parts.append("--stdout")
     if req.local_tz:
@@ -652,6 +662,31 @@ def _collect_credentials(io: WizardIO, *, provider: str) -> _CredentialsChoice:
             mt5_files_dir=mt5_files_dir,
             mt5_symbol_suffix=mt5_symbol_suffix,
         )
+    )
+
+
+def _prompt_prompt_mode(io: WizardIO) -> str:
+    """Pilih mode ukuran prompt (``full`` / ``compact`` / ``payload-only``)."""
+
+    raw_env = os.environ.get(cfg.ENV_PROMPT_MODE, "").strip()
+    try:
+        default_mode = cfg.normalize_prompt_mode(raw_env) if raw_env else cfg.PROMPT_MODE_FULL
+    except ConfigError:
+        default_mode = cfg.PROMPT_MODE_FULL
+    mode_options = [
+        (cfg.PROMPT_MODE_FULL, "Prompt lengkap mandiri (kompatibilitas penuh, ~11k-13k token)"),
+        (cfg.PROMPT_MODE_COMPACT, "Prompt ringkas hemat ~55-60% token (rekomendasi chat sekali pakai)"),
+        (
+            cfg.PROMPT_MODE_PAYLOAD_ONLY,
+            "Hanya data pasar hemat ~78-82% token (pasangkan dengan SKILL.md / --export-skill)",
+        ),
+    ]
+    default_index = list(cfg.PROMPT_MODES).index(default_mode)
+    return _prompt_choice(
+        io,
+        "Pilih Mode Ukuran Prompt (--prompt-mode):",
+        mode_options,
+        default_index=default_index,
     )
 
 
@@ -1066,6 +1101,8 @@ def _print_wizard_summary(
         else ("Review Pasca-Trade" if action == "review" else "Validasi Setup")
     )
     io.echo(f"  * Mode Tindakan  : {io.style(action_label, fg='bright_white')}")
+    if action in ("prompt", "validate"):
+        io.echo(f"  * Mode Prompt    : {io.style(mode_opts.prompt_mode, fg='cyan')}")
 
     if action == "prompt":
         preset_badge = f" [{mode_opts.selected_preset.upper()}]" if mode_opts.selected_preset else " [CUSTOM]"
@@ -1188,6 +1225,11 @@ def run_interactive_wizard(
 
         active_io.echo("")
         active_io.secho("[Langkah 5/5] Opsi Tampilan Terminal:", fg="yellow", bold=True)
+        selected_prompt_mode = (
+            _prompt_prompt_mode(active_io)
+            if action in ("prompt", "validate")
+            else cfg.PROMPT_MODE_FULL
+        )
         print_stdout = active_io.confirm(
             active_io.style("Tampilkan seluruh isi teks prompt ke layar terminal (stdout)?", fg="bright_white"),
             default=False,
@@ -1242,15 +1284,19 @@ def run_interactive_wizard(
             no_smt=mode_opts.no_smt,
             local_tz=local_tz,
             emit_qt_warning=False,
+            prompt_mode=selected_prompt_mode,
         )
 
         one_liner = format_cli_command(request)
+        from dataclasses import replace as _dc_replace
+
+        summary_mode_opts = _dc_replace(mode_opts, prompt_mode=selected_prompt_mode)
         _print_wizard_summary(
             active_io,
             raw_provider=prov_sym.provider,
             symbol=prov_sym.symbol,
             creds=creds_choice.credentials,
-            mode_opts=mode_opts,
+            mode_opts=summary_mode_opts,
             one_liner=one_liner,
             output_dir=output_dir,
         )
@@ -1270,7 +1316,14 @@ def run_interactive_wizard(
             fg="green",
             bold=True,
         )
-        runner(request)
+        run_result = runner(request)
+        if run_result is not None and run_result.prompt:
+            size_bytes = len(run_result.prompt.encode("utf-8"))
+            approx_tokens = max(1, size_bytes // cfg.PROMPT_BYTES_PER_TOKEN)
+            active_io.secho(
+                f"[+] Ukuran output: {size_bytes:,} bytes (~{approx_tokens:,} token, mode={selected_prompt_mode}).",
+                fg="cyan",
+            )
         active_io.secho("\n[+] Selesai! Prompt siap dipaste (Ctrl+V) ke AI kesayangan Anda.", fg="bright_green", bold=True)
 
     except (click.Abort, KeyboardInterrupt):

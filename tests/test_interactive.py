@@ -61,6 +61,7 @@ def test_interactive_wizard_default_run() -> None:
             "1",         # Action: SMC/ICT prompt
             "1",         # Step 4: Preset choice (1 -> intraday default)
             "1",         # Mode Korelasi SMT/SSMT (1 -> auto)
+            "1",         # Step 5: Mode Prompt (1 -> full)
         ]
         # Step 5: Print stdout? (False)
         # Final: Execute? (True)
@@ -158,6 +159,7 @@ def test_interactive_wizard_bitunix_selection() -> None:
             "1",         # Action: SMC/ICT prompt
             "1",         # Preset: Intraday
             "1",         # Mode SMT: auto
+            "1",         # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -182,6 +184,7 @@ def test_interactive_wizard_abort_before_execution() -> None:
             "1",
             "1",  # Preset: Intraday
             "1",  # Mode SMT: auto
+            "1",  # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -220,6 +223,7 @@ def test_interactive_wizard_mexc_selection() -> None:
             "1",         # Action: SMC/ICT prompt
             "1",         # Preset: Intraday
             "1",         # Mode SMT: auto
+            "1",         # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -243,6 +247,7 @@ def test_interactive_wizard_gate_selection() -> None:
             "1",         # Action: SMC/ICT prompt
             "1",         # Preset: Intraday
             "1",         # Mode SMT: auto
+            "1",         # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -267,6 +272,7 @@ def test_interactive_wizard_twelvedata_with_env(monkeypatch: pytest.MonkeyPatch)
             "1",         # Action: SMC/ICT prompt
             "1",         # Preset: Intraday
             "1",         # Mode SMT: auto
+            "1",         # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -293,6 +299,7 @@ def test_interactive_wizard_twelvedata_prompts_when_missing_key(monkeypatch: pyt
             "1",               # Action: SMC/ICT prompt
             "1",               # Preset: Intraday
             "1",               # Mode SMT: auto
+            "1",               # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -321,6 +328,7 @@ def test_interactive_wizard_validate_mode_successful() -> None:
             "74909.4",   # TP2
             "76330.0",   # SL
             "1",         # Status: unfilled
+            "1",         # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             True,   # default validate interval (15m, 50)
@@ -363,6 +371,7 @@ def test_interactive_wizard_validate_mode_retries_on_invalid_setup() -> None:
             "",          # TP2
             "76330.0",   # SL
             "1",         # Status: unfilled
+            "1",         # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             True,   # Masukkan ulang parameter setup? (retry = True)
@@ -393,6 +402,7 @@ def test_interactive_wizard_handles_smc_prompt_error() -> None:
             "1",         # Action: SMC/ICT prompt
             "1",         # Preset: Intraday
             "1",         # Mode SMT: auto
+            "1",         # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -529,6 +539,7 @@ def test_interactive_wizard_preset_sniper_selection() -> None:
             "1",         # Action: SMC/ICT prompt
             "2",         # Preset: 2 (sniper -> 4h / 1h / 5m)
             "1",         # Mode SMT: auto
+            "1",         # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -560,6 +571,7 @@ def test_interactive_wizard_custom_timeframe_selection() -> None:
             "4h",        # LTF
             "7",         # Swing lookback
             "1",         # Mode SMT: auto
+            "1",         # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -681,6 +693,7 @@ def test_interactive_wizard_shows_qt_badges_and_hours_in_menu(
             "1",        # Action: prompt
             "2",        # Preset: sniper (WARN saat Q1 Asia)
             "1",        # Mode SMT: auto
+            "1",        # Mode Prompt: full
         ]
         mock_confirm.side_effect = [False, False]  # stdout=False, abort execute
         interactive.run_interactive_wizard(local_tz="Asia/Makassar", runner=fake_runner)  # type: ignore[arg-type]
@@ -721,6 +734,7 @@ def test_interactive_wizard_csv_hides_live_badges_and_custom_stays_plain(
             "1d",             # MTF
             "4h",             # LTF
             "5",              # Swing lookback
+            "1",              # Mode Prompt: full
         ]
         mock_confirm.side_effect = [False, False]  # stdout=False, abort execute
         interactive.run_interactive_wizard(local_tz="Asia/Jakarta", runner=fake_runner)  # type: ignore[arg-type]
@@ -773,6 +787,7 @@ def test_interactive_wizard_via_injected_wizard_io_seam() -> None:
             "",           # TP2
             "3300",       # SL
             "2",          # Order status: partial
+            "1",          # Mode Prompt: full
         ],
         confirms=[
             True,   # interval validate default
@@ -816,7 +831,7 @@ def test_interactive_wizard_smt_mode_options(
     """Memastikan pilihan mode SMT/SSMT pada alur prompt live dipetakan tepat ke RunRequest."""
     captured, fake_runner = _make_capture_runner()
     fake_io = _FakeWizardIO(
-        prompts=["1", "BTCUSDT", "1", "1", smt_choice, *extra_prompts],
+        prompts=["1", "BTCUSDT", "1", "1", smt_choice, *extra_prompts, "1"],
         confirms=[*extra_confirms, False, True],
     )
     interactive.run_interactive_wizard(
@@ -849,6 +864,7 @@ def test_interactive_wizard_bitunix_cfd_no_api_key_prompt() -> None:
             "1",         # Action: SMC/ICT prompt
             "1",         # Preset: Intraday
             "1",         # Mode SMT: auto
+            "1",         # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -890,6 +906,7 @@ def test_interactive_wizard_respects_output_dir() -> None:
             "1",         # Action: SMC/ICT prompt
             "1",         # Preset: Intraday
             "1",         # Mode Korelasi SMT/SSMT: auto
+            "1",         # Mode Prompt: full
         ]
         mock_confirm.side_effect = [
             False,  # print stdout
@@ -903,3 +920,49 @@ def test_interactive_wizard_respects_output_dir() -> None:
 
     assert len(captured) == 1
     assert captured[0].output_dir == "/tmp/custom-out"
+
+
+@pytest.mark.parametrize(
+    ("mode_choice", "expected_mode"),
+    [("2", "compact"), ("3", "payload-only")],
+)
+def test_interactive_wizard_prompt_mode_selection_and_size_summary(
+    mode_choice: str,
+    expected_mode: str,
+) -> None:
+    """Memastikan pilihan mode prompt di wizard diteruskan & estimasi ukuran tercetak."""
+    captured: list[RunRequest] = []
+
+    def _runner(req: RunRequest) -> RunResult:
+        captured.append(req)
+        return RunResult("A" * 4000, "", False, req.print_stdout, ())
+
+    fake_io = _FakeWizardIO(
+        prompts=["1", "BTCUSDT", "1", "1", "1", mode_choice],
+        confirms=[False, True],
+    )
+    interactive.run_interactive_wizard(
+        local_tz="Asia/Jakarta",
+        runner=_runner,
+        io=fake_io,
+    )
+    assert len(captured) == 1
+    assert captured[0].prompt_mode == expected_mode
+    assert any(f"Mode Prompt    : {expected_mode}" in line for line in fake_io.lines)
+    assert any("Ukuran output: 4,000 bytes (~1,000 token" in line for line in fake_io.lines)
+
+
+def test_format_cli_command_with_prompt_mode() -> None:
+    assert "--prompt-mode" not in interactive.format_cli_command(
+        RunRequest(symbol="BTCUSDT", prompt_mode="full")
+    )
+    assert "--prompt-mode compact" in interactive.format_cli_command(
+        RunRequest(symbol="BTCUSDT", prompt_mode="compact")
+    )
+    assert "--prompt-mode payload-only" in interactive.format_cli_command(
+        RunRequest(symbol="BTCUSDT", prompt_mode="payload-only")
+    )
+    # Review mode tidak menambahkan --prompt-mode.
+    assert "--prompt-mode" not in interactive.format_cli_command(
+        RunRequest(symbol="BTCUSDT", candles_only=True, prompt_mode="compact")
+    )

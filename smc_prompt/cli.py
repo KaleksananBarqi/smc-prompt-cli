@@ -49,6 +49,7 @@ from .qt_clock import (
     format_qt_schedule_report,
 )
 from .request import AcquisitionMode, RunRequest, RunResult
+from .skill_exporter import export_skill_file, render_analyst_skill
 
 PROG = "smc-prompt"
 
@@ -174,6 +175,7 @@ def _print_resolved_settings(plan: ExecutionPlan) -> None:
             f"[{PROG}] direction={eff_direction} order_status={resolved_order_status} entry={eff_entry} tp={eff_tp} sl={request.sl}",
             f"[{PROG}] validate_interval={request.validate_interval} ({cfg.interval_label(request.validate_interval)})",
             f"[{PROG}] validate_candles={request.validate_candles}",
+            f"[{PROG}] prompt_mode={config.prompt_mode}",
             f"[{PROG}] output_dir={config.output_dir} stdout={request.print_stdout}",
         ]
         for line in lines:
@@ -198,6 +200,8 @@ def _print_resolved_settings(plan: ExecutionPlan) -> None:
         f"[{PROG}] htf_fetch_limit={config.htf_fetch_limit} "
         f"mtf_fetch_limit={config.mtf_fetch_limit} "
         f"ltf_fetch_limit={config.ltf_fetch_limit}",
+        f"[{PROG}] prompt_mode={config.prompt_mode} "
+        f"render_candles={config.htf_render_candles}/{config.mtf_render_candles}/{config.ltf_render_candles}",
         f"[{PROG}] output_dir={config.output_dir} stdout={request.print_stdout}",
         f"[{PROG}] volume_mean_period={config.volume_mean_period} "
         f"volume_spike_mult={cfg.fmt_ratio(config.volume_spike_mult)} "
@@ -267,6 +271,12 @@ def _deliver_mode_output(
         else ("Setup validation prompt" if is_validation else "Prompt")
     )
     click.echo(f"[{PROG}] {label} written to {output_path}.", err=True)
+    size_bytes = len(text.encode("utf-8"))
+    approx_tokens = max(1, size_bytes // cfg.PROMPT_BYTES_PER_TOKEN)
+    click.echo(
+        f"[{PROG}] Size: {size_bytes:,} bytes (~{approx_tokens:,} tokens, mode={config.prompt_mode}).",
+        err=True,
+    )
     if result.clipboard_warning:
         _warn(result.clipboard_warning)
     else:
@@ -359,7 +369,7 @@ def run(
     notes: str | None = None,
     exit_price: float | None = None,
     validate_interval: str = cfg.DEFAULT_VALIDATE_INTERVAL,
-    validate_candles: int = cfg.DEFAULT_VALIDATE_CANDLES,
+    validate_candles: int | object = cfg.UNSET,
     no_fallback: bool = False,
     entry1: float | None = None,
     entry2: float | None = None,
@@ -376,8 +386,16 @@ def run(
     no_smt: bool = False,
     qt_json: str | None = None,
     export_qt_json: str | None = None,
+    prompt_mode: str | None = None,
 ) -> RunResult:
     """Wrapper kompatibilitas untuk :func:`execute_request` berbasis :class:`RunRequest`."""
+
+    validate_candles_explicit = validate_candles is not cfg.UNSET
+    resolved_validate_candles = (
+        cfg.DEFAULT_VALIDATE_CANDLES
+        if validate_candles is cfg.UNSET
+        else int(validate_candles)
+    )
 
     request = RunRequest(
         symbol=symbol,
@@ -426,7 +444,8 @@ def run(
         notes=notes,
         exit_price=exit_price,
         validate_interval=validate_interval,
-        validate_candles=validate_candles,
+        validate_candles=resolved_validate_candles,
+        validate_candles_explicit=validate_candles_explicit,
         no_fallback=no_fallback,
         entry1=entry1,
         entry2=entry2,
@@ -443,6 +462,7 @@ def run(
         no_smt=no_smt,
         qt_json=qt_json,
         export_qt_json=export_qt_json,
+        prompt_mode=prompt_mode,
     )
     return execute_request(request)
 
@@ -973,6 +993,37 @@ def run(
     default=False,
     help="Tampilkan jadwal jam saran Quarterly Theory per preset gaya trading (tanpa fetch data) lalu keluar.",
 )
+@click.option(
+    "--prompt-mode",
+    "prompt_mode",
+    type=click.Choice(list(cfg.PROMPT_MODES), case_sensitive=False),
+    default=None,
+    help=(
+        "Mode ukuran prompt: 'full' (default lengkap, kompatibel penuh), "
+        "'compact' (hemat ~55-60% token, mandiri), atau 'payload-only' "
+        "(hemat ~78-82% token, pasangkan dengan SKILL.md). Fallback ke env SMC_PROMPT_MODE."
+    ),
+)
+@click.option(
+    "--export-skill",
+    "export_skill",
+    type=str,
+    is_flag=False,
+    flag_value="-",
+    default=None,
+    metavar="[PATH]",
+    help=(
+        "Ekspor template SKILL.md kanonis ke PATH (atau '-' / tanpa nilai untuk stdout) "
+        "tanpa fetch data pasar."
+    ),
+)
+@click.option(
+    "--no-frontmatter",
+    "no_frontmatter",
+    is_flag=True,
+    default=False,
+    help="Tanggalkan YAML frontmatter saat memakai --export-skill (cocok untuk Custom Gem / Claude Project).",
+)
 @click.option("--debug", is_flag=True, default=False, help="Print stack traces.")
 @click.version_option(version=__version__, prog_name=PROG)
 def main(
@@ -1039,6 +1090,9 @@ def main(
     qt_json: str | None = None,
     export_qt_json: str | None = None,
     qt_schedule: bool = False,
+    prompt_mode: str | None = None,
+    export_skill: str | None = None,
+    no_frontmatter: bool = False,
 ) -> None:
     """CLI entrypoint. Parses args, then delegates to :func:`run` or :func:`run_interactive_wizard`."""
 
@@ -1048,6 +1102,25 @@ def main(
     # CREDENTIAL_PRECEDENCE): pemuatan dilakukan di sini sebelum run() dan wizard,
     # agar kredensial selalu siap digunakan pada seluruh jalur eksekusi CLI.
     _load_dotenv_or_warn(env_file, no_dotenv=no_dotenv)
+
+    if export_skill is not None:
+        try:
+            skill_text = render_analyst_skill(include_frontmatter=not no_frontmatter)
+            if export_skill == "-":
+                click.echo(skill_text, nl=False)
+                return
+            written_path = export_skill_file(
+                export_skill, include_frontmatter=not no_frontmatter
+            )
+            _info(f"Analyst skill written to {written_path}.")
+            if print_stdout:
+                click.echo(skill_text, nl=False)
+        except (SmcPromptError, OSError) as exc:
+            _error(str(exc))
+            if debug:
+                traceback.print_exc()
+            sys.exit(exit_code_for(exc))
+        return
 
     if qt_schedule:
         try:
@@ -1090,6 +1163,11 @@ def main(
     htf_arg: str | object = htf_interval
     mtf_arg: str | object = mtf_interval
     ltf_arg: str | object = ltf_interval
+    validate_candles_explicit = bool(
+        ctx
+        and ctx.get_parameter_source("validate_candles")
+        == click.core.ParameterSource.COMMANDLINE
+    )
     if preset and ctx:
         if ctx.get_parameter_source("htf_interval") != click.core.ParameterSource.COMMANDLINE:
             htf_arg = cfg.UNSET
@@ -1155,6 +1233,7 @@ def main(
                 filled=filled,
                 validate_interval=validate_interval,
                 validate_candles=validate_candles,
+                validate_candles_explicit=validate_candles_explicit,
                 no_fallback=no_fallback,
                 entry2=entry2,
                 tp2=tp2,
@@ -1168,6 +1247,7 @@ def main(
                 no_smt=no_smt,
                 qt_json=qt_json,
                 export_qt_json=export_qt_json,
+                prompt_mode=prompt_mode,
             )
         )
     except SmcPromptError as exc:

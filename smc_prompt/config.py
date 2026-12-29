@@ -226,6 +226,40 @@ DEFAULT_LTF_CANDLES: int = 192
 DEFAULT_HTF_RENDER_CANDLES: int = 20
 DEFAULT_MTF_RENDER_CANDLES: int = 30
 DEFAULT_LTF_RENDER_CANDLES: int = 40
+
+#: Mode rendering prompt untuk optimasi token.
+PROMPT_MODE_FULL: str = "full"
+PROMPT_MODE_COMPACT: str = "compact"
+PROMPT_MODE_PAYLOAD_ONLY: str = "payload-only"
+PROMPT_MODES: tuple[str, ...] = (
+    PROMPT_MODE_FULL,
+    PROMPT_MODE_COMPACT,
+    PROMPT_MODE_PAYLOAD_ONLY,
+)
+#: Variabel environment opsional untuk menetapkan default --prompt-mode.
+ENV_PROMPT_MODE: str = "SMC_PROMPT_MODE"
+#: Versi protokol sinkronisasi antara payload-only dan template SKILL.md.
+SKILL_PROTOCOL_VERSION: str = "smc-analyst/v1"
+
+#: Jendela render CSV ringkas (Smart Tiered Candle Windowing) khusus mode compact/payload-only.
+COMPACT_HTF_RENDER_CANDLES: int = 8
+COMPACT_MTF_RENDER_CANDLES: int = 12
+COMPACT_LTF_RENDER_CANDLES: int = 20
+COMPACT_VALIDATE_CANDLES: int = 25
+
+
+def normalize_prompt_mode(mode: str | None) -> str:
+    """Normalisasi nilai ``prompt_mode`` ke salah satu dari ``PROMPT_MODES``."""
+
+    if mode is None or not str(mode).strip():
+        return PROMPT_MODE_FULL
+    clean = str(mode).strip().lower()
+    if clean not in PROMPT_MODES:
+        allowed = ", ".join(PROMPT_MODES)
+        raise ConfigError(
+            f"--prompt-mode must be one of: {allowed} (got '{mode}')."
+        )
+    return clean
 DEFAULT_SWING_LOOKBACK: int = 5
 DEFAULT_SWING_MERGE_ATR_MULT: Decimal = Decimal("0.5")
 DEFAULT_ATR_PERIOD: int = 14
@@ -390,6 +424,7 @@ class Config:
     htf_render_candles: int = DEFAULT_HTF_RENDER_CANDLES
     mtf_render_candles: int = DEFAULT_MTF_RENDER_CANDLES
     ltf_render_candles: int = DEFAULT_LTF_RENDER_CANDLES
+    prompt_mode: str = PROMPT_MODE_FULL
 
     distance_reference: str = DISTANCE_REFERENCE_NEAREST
     include_atr: bool = True
@@ -509,9 +544,10 @@ def build_config(
     mtf_candles: int = DEFAULT_MTF_CANDLES,
     ltf_candles: int = DEFAULT_LTF_CANDLES,
     full_candles: bool = False,
-    htf_render_candles: int = DEFAULT_HTF_RENDER_CANDLES,
-    mtf_render_candles: int = DEFAULT_MTF_RENDER_CANDLES,
-    ltf_render_candles: int = DEFAULT_LTF_RENDER_CANDLES,
+    htf_render_candles: int | object = _UNSET,
+    mtf_render_candles: int | object = _UNSET,
+    ltf_render_candles: int | object = _UNSET,
+    prompt_mode: str = PROMPT_MODE_FULL,
     swing_lookback: int = DEFAULT_SWING_LOOKBACK,
     distance_reference: str = DISTANCE_REFERENCE_NEAREST,
     include_atr: bool = True,
@@ -620,15 +656,37 @@ def build_config(
         else bool(volume_available)
     )
 
+    resolved_prompt_mode = normalize_prompt_mode(prompt_mode)
+    use_compact_window = (
+        resolved_prompt_mode in (PROMPT_MODE_COMPACT, PROMPT_MODE_PAYLOAD_ONLY)
+        and not full_candles
+    )
+    resolved_htf_render = (
+        (COMPACT_HTF_RENDER_CANDLES if use_compact_window else DEFAULT_HTF_RENDER_CANDLES)
+        if htf_render_candles is _UNSET
+        else int(htf_render_candles)
+    )
+    resolved_mtf_render = (
+        (COMPACT_MTF_RENDER_CANDLES if use_compact_window else DEFAULT_MTF_RENDER_CANDLES)
+        if mtf_render_candles is _UNSET
+        else int(mtf_render_candles)
+    )
+    resolved_ltf_render = (
+        (COMPACT_LTF_RENDER_CANDLES if use_compact_window else DEFAULT_LTF_RENDER_CANDLES)
+        if ltf_render_candles is _UNSET
+        else int(ltf_render_candles)
+    )
+
     return Config(
         symbol=normalized_symbol,
         htf_candles=htf_candles,
         mtf_candles=mtf_candles,
         ltf_candles=ltf_candles,
         full_candles=full_candles,
-        htf_render_candles=htf_render_candles,
-        mtf_render_candles=mtf_render_candles,
-        ltf_render_candles=ltf_render_candles,
+        htf_render_candles=resolved_htf_render,
+        mtf_render_candles=resolved_mtf_render,
+        ltf_render_candles=resolved_ltf_render,
+        prompt_mode=resolved_prompt_mode,
         swing_lookback=swing_lookback,
         distance_reference=distance_reference,
         include_atr=include_atr,
