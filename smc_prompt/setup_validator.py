@@ -31,6 +31,12 @@ from .trade_plan import ExcursionResult, TradePlan, build_trade_plan, compute_ex
 VALIDATE_TEMPLATE_NAME = "validate_setup_template.j2"
 VALIDATE_PAYLOAD_ONLY_TEMPLATE_NAME = "validate_setup_payload_only.j2"
 
+_VALIDATE_TEMPLATES_BY_MODE: dict[str, str] = {
+    cfg.PROMPT_MODE_FULL: VALIDATE_TEMPLATE_NAME,
+    cfg.PROMPT_MODE_COMPACT: VALIDATE_TEMPLATE_NAME,
+    cfg.PROMPT_MODE_PAYLOAD_ONLY: VALIDATE_PAYLOAD_ONLY_TEMPLATE_NAME,
+}
+
 
 @dataclass(frozen=True)
 class SetupSpec:
@@ -330,14 +336,10 @@ def analyze_setup(
 
 
 def load_validate_template_text(prompt_mode: str = cfg.PROMPT_MODE_FULL) -> str:
-    """Read the validation Jinja template matching ``prompt_mode``."""
+    """Baca template Jinja validasi setup sesuai ``prompt_mode``."""
 
     mode = cfg.normalize_prompt_mode(prompt_mode)
-    template_name = (
-        VALIDATE_PAYLOAD_ONLY_TEMPLATE_NAME
-        if mode == cfg.PROMPT_MODE_PAYLOAD_ONLY
-        else VALIDATE_TEMPLATE_NAME
-    )
+    template_name = _VALIDATE_TEMPLATES_BY_MODE[mode]
     try:
         asset = resources.files("smc_prompt").joinpath(
             "templates", template_name
@@ -386,10 +388,7 @@ def render_validation_prompt(
     fmt = (price_format or PriceFormat()).fmt
     norm_status = cfg.normalize_order_status(spec.order_status)
     norm_mode = cfg.normalize_prompt_mode(prompt_mode)
-    is_compact_mode = norm_mode in (
-        cfg.PROMPT_MODE_COMPACT,
-        cfg.PROMPT_MODE_PAYLOAD_ONLY,
-    )
+    is_compact_mode = cfg.is_compact_prompt_mode(norm_mode)
     include_vol = volume_available if is_compact_mode else True
 
     is_daily = not cfg.is_intraday_interval(interval_str)
@@ -455,7 +454,7 @@ def render_validation_prompt(
     else:
         show_range_checks = "Horizontal Range" in (structure_block or "")
 
-    cost_model = "FX_CFD" if is_fx_cfd_cost_model else "CRYPTO_PERP"
+    cost_model = cfg.cost_model_label(is_fx_cfd_cost_model)
 
     tp2_status = (
         "TERCAPAI (Target TP2 / Main DOL sudah tersentuh)"

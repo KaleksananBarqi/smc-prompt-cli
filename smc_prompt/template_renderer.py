@@ -12,7 +12,7 @@ from __future__ import annotations
 import html
 import re
 from decimal import Decimal
-from datetime import datetime, timezone
+from datetime import datetime
 from functools import lru_cache
 from importlib import resources
 from typing import Sequence
@@ -114,11 +114,7 @@ _PLACEHOLDER_RE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 
 @lru_cache(maxsize=4)
 def load_template_text(prompt_mode: str = cfg.PROMPT_MODE_FULL) -> str:
-    """Read the template asset for ``prompt_mode`` once per process.
-
-    Cached so the byte-frozen asset is read exactly once per mode; the
-    content never changes at runtime, so caching cannot affect determinism.
-    """
+    """Baca aset template Jinja untuk ``prompt_mode`` sekali per proses."""
 
     mode = cfg.normalize_prompt_mode(prompt_mode)
     template_name = _TEMPLATES_BY_MODE[mode]
@@ -152,7 +148,7 @@ def _template_env() -> Environment:
 
 
 def template_source(prompt_mode: str = cfg.PROMPT_MODE_FULL) -> str:
-    """Return the (unrendered) template source for ``prompt_mode``."""
+    """Kembalikan sumber template mentah (belum dirender) untuk ``prompt_mode``."""
 
     return load_template_text(prompt_mode)
 
@@ -165,25 +161,24 @@ def render_csv_table(
     compact: bool = False,
     include_volume: bool = True,
 ) -> str:
-    """Render the raw candle CSV block (no header, no index column).
+    """Render blok CSV candle mentah tanpa header dan tanpa kolom indeks.
 
-    Column order is ``date,open,high,low,close[,volume]`` (HTF) /
-    ``datetime,open,high,low,close[,volume]`` (LTF). Prices use the tick-size
-    derived ``price_format`` (magnitude fallback when the tick is unknown). The
-    ``volume`` column is omitted when ``include_volume=False`` (e.g. OHLC-only
-    feeds in compact/payload-only mode). When ``compact=True`` on intraday
-    series, timestamps stay in ``MM-DD HH:MM`` format without repeating the year.
+    Urutan kolom adalah ``date,open,high,low,close[,volume]`` (HTF) atau
+    ``datetime,open,high,low,close[,volume]`` (intraday). Parameter ``compact``
+    dipertahankan untuk kompatibilitas pemanggil (format ``fmt_ltf_datetime``
+    sudah menggunakan ``MM-DD HH:MM`` tanpa tahun). Kolom ``volume`` dihilangkan
+    bila ``include_volume=False`` untuk feed OHLC-only.
     """
 
+    _ = compact
     fmt = (price_format or cfg.PriceFormat()).fmt
     rows: list[str] = []
     for candle in candles:
-        if htf:
-            stamp = cfg.fmt_htf_date(candle.open_time)
-        elif compact:
-            stamp = candle.open_time.astimezone(timezone.utc).strftime("%m-%d %H:%M")
-        else:
-            stamp = cfg.fmt_ltf_datetime(candle.open_time)
+        stamp = (
+            cfg.fmt_htf_date(candle.open_time)
+            if htf
+            else cfg.fmt_ltf_datetime(candle.open_time)
+        )
         cols = [
             stamp,
             fmt(candle.open),
@@ -858,10 +853,7 @@ def _build_timeframe_payload(
 ) -> dict[str, str]:
     """Format seluruh 19 placeholder field untuk satu timeframe (HTF, MTF, atau LTF)."""
     price_format = config.price_format
-    is_compact_mode = config.prompt_mode in (
-        cfg.PROMPT_MODE_COMPACT,
-        cfg.PROMPT_MODE_PAYLOAD_ONLY,
-    )
+    is_compact_mode = cfg.is_compact_prompt_mode(config.prompt_mode)
     rendered_candles = (
         list(candles)
         if config.full_candles
@@ -1197,7 +1189,7 @@ def render(
         else _compute_regime_flags_from_payload(payload)
     )
     csv_columns = "stamp,o,h,l,c,v" if volume_available else "stamp,o,h,l,c"
-    cost_model = "FX_CFD" if is_fx_cfd_cost_model else "CRYPTO_PERP"
+    cost_model = cfg.cost_model_label(is_fx_cfd_cost_model)
 
     env = _template_env()
     try:

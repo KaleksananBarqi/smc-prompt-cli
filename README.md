@@ -982,59 +982,7 @@ wine "$HOME/.wine/drive_c/Program Files/MetaTrader 5/MetaEditor64.exe" \
 
 > **Catatan:** Service akan otomatis menjaga statusnya tetap aktif (`bridge_heartbeat.json` diperbarui setiap 2 detik). Selama MT5 terbuka dan Anda tidak menghentikan Service secara manual, Service tetap berjalan setiap kali MT5 dibuka kembali.
 
-### Mode Hemat Token (`compact` & `payload-only`) + Integrasi `SKILL.md`
-
-Selain mode default `full` (100% kompatibel mundur & byte-stable), `smc-prompt` menyediakan dua mode ringkas untuk memangkas konsumsi input token LLM tanpa mengurangi ketajaman analisa SMC/ICT maupun Quarterly Theory:
-
-| Mode | Cakupan Konten | Jendela CSV Default (HTF / MTF / LTF / Validate) | Penghematan vs `full` (Golden Fixture) | Cocok Untuk |
-|---|---|---|---|---|
-| `full` *(default)* | Template lengkap mandiri | `20 / 30 / 40 / 50` | 0% (`32.616` byte) | Chat kosong sekali pakai & kompatibilitas penuh |
-| `compact` | Template telegraphic + *conditional regime pruning* + dedup Bagian 5 | `8 / 12 / 20 / 25` | **~56%** (`14.316` byte) | Chat kosong sekali pakai yang hemat token |
-| `payload-only` | Data pasar dinamis + 1 baris header protokol (`SKILL_PROTOCOL_VERSION`) | `8 / 12 / 20 / 25` | **~73–82%** (`8.627` byte) | Pemakaian harian bersama `SKILL.md` / Custom Gem / Claude Project / API Prompt Caching |
-
-> Fetch window untuk kalkulasi Swings, FVG/IFVG, OB/Breaker, ATR(14), dan Range Box **tetap utuh** (`90 / 186 / 192`). Gunakan `--full-candles` bila ingin tetap mencetak seluruh baris CSV. Untuk feed tanpa volume (`volume_available=False`), kolom volume otomatis dihilangkan pada mode `compact` & `payload-only`.
-
-### 1. Memakai `--prompt-mode` & env `SMC_PROMPT_MODE`
-
-```bash
-# Mode ringkas mandiri (hemat ~56% token)
-smc-prompt BTCUSDT --preset intraday --prompt-mode compact
-
-# Mode payload-only (hemat ~73-82% token, pasangkan dengan SKILL.md)
-smc-prompt BTCUSDT --preset intraday --prompt-mode payload-only
-
-# Mode validasi setup hemat token (25 candle default)
-smc-prompt BTCUSDT --validate-setup --unfilled --entry 65000 --tp 67000 --prompt-mode payload-only
-
-# Set default global lewat env (flag CLI tetap menang)
-export SMC_PROMPT_MODE=compact
-```
-
-### 2. Ekspor & Pakai Template `SKILL.md` (`--export-skill`)
-
-Salinan kanonis siap pakai tersedia di [`integrations/skill/smc-analyst/SKILL.md`](integrations/skill/smc-analyst/SKILL.md) (dihasilkan dari template tunggal [`smc_prompt/templates/analyst_skill_template.md.j2`](smc_prompt/templates/analyst_skill_template.md.j2)). Anda bisa mengekspornya kapan saja tanpa fetch data pasar:
-
-- **Agent / IDE / CLI (Antigravity, Claude Code, Gemini CLI, Codex):**
-  ```bash
-  smc-prompt --export-skill ~/.agents/skills/smc-analyst/SKILL.md
-  # atau untuk Claude Code:
-  smc-prompt --export-skill ~/.claude/skills/smc-analyst/SKILL.md
-  ```
-  Setelah itu cukup generate payload dengan `--prompt-mode payload-only` lalu tempelkan ke chat bersama skill `/smc-analyst`.
-
-- **Web Chat (Gemini Custom Gem, Claude Project, ChatGPT Custom GPT):**
-  ```bash
-  smc-prompt --export-skill --no-frontmatter --stdout
-  ```
-  Tempel hasilnya **sekali saja** ke *System / Project Instructions*. Setiap analisa atau validasi berikutnya cukup paste output `--prompt-mode payload-only`.
-
-- **API Automation dengan Prompt Caching:** kirim isi `SKILL.md` sebagai `system` message yang di-cache dan output `--prompt-mode payload-only` sebagai `user` message.
-
-> **Version Guard:** Payload `payload-only` selalu diawali `> Protocol: smc-analyst/v1 | Mode: ANALYSIS|VALIDATE | Cost-Model: CRYPTO_PERP|FX_CFD`. Bila versi `SKILL.md` yang terpasang berbeda, LLM akan memperingatkan Anda untuk menjalankan ulang `smc-prompt --export-skill`.
-
----
-
-## Konfigurasi `.env` & Flag CLI MT5
+### Konfigurasi `.env` & Flag CLI MT5
 
 Tambahkan konfigurasi berikut di berkas `.env` Anda bila diperlukan (lihat [`.env.example`](.env.example)):
 
@@ -1292,7 +1240,7 @@ Selain mode default `full` (100% kompatibel mundur & byte-stable), `smc-prompt` 
 |---|---|---|---|---|
 | `full` *(default)* | Template lengkap mandiri | `20 / 30 / 40 / 50` | 0% (`32.616` byte) | Chat kosong sekali pakai & kompatibilitas penuh |
 | `compact` | Template telegraphic + *conditional regime pruning* + dedup Bagian 5 | `8 / 12 / 20 / 25` | **~56%** (`14.316` byte) | Chat kosong sekali pakai yang hemat token |
-| `payload-only` | Data pasar dinamis + 1 baris header protokol (`SKILL_PROTOCOL_VERSION`) | `8 / 12 / 20 / 25` | **~73–82%** (`8.627` byte) | Pemakaian harian bersama `SKILL.md` / Custom Gem / Claude Project / API Prompt Caching |
+| `payload-only` | Data pasar dinamis + 1 baris header protokol (`SKILL_PROTOCOL_VERSION`) | `8 / 12 / 20 / 25` | **~73,5%** terukur (`8.627` byte; estimasi ~78–82% pada live) | Pemakaian harian bersama `SKILL.md` / Custom Gem / Claude Project / API Prompt Caching |
 
 > Fetch window untuk kalkulasi Swings, FVG/IFVG, OB/Breaker, ATR(14), dan Range Box **tetap utuh** (`90 / 186 / 192`). Gunakan `--full-candles` bila ingin tetap mencetak seluruh baris CSV. Untuk feed tanpa volume (`volume_available=False`), kolom volume otomatis dihilangkan pada mode `compact` & `payload-only`.
 
@@ -1302,7 +1250,7 @@ Selain mode default `full` (100% kompatibel mundur & byte-stable), `smc-prompt` 
 # Mode ringkas mandiri (hemat ~56% token)
 smc-prompt BTCUSDT --preset intraday --prompt-mode compact
 
-# Mode payload-only (hemat ~73-82% token, pasangkan dengan SKILL.md)
+# Mode payload-only (hemat ~73,5% terukur / estimasi ~78-82% live, pasangkan dengan SKILL.md)
 smc-prompt BTCUSDT --preset intraday --prompt-mode payload-only
 
 # Mode validasi setup hemat token (25 candle default)

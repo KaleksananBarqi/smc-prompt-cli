@@ -137,7 +137,7 @@ Labeli klaim Bagian 1–5 dgn `[FAKTA]` (angka data), `[INFERENSI]` (pola SMC/IC
 ## 4. Mode Eksekusi (Continuation-First) & Status
 - **Continuation / Breakout (Prioritas):**
   - *Trend Kuat:* MTF searah HTF, LTF searah atau `pending_break`/`broken` searah bias, + POI FVG/OB LTF `≤1.5x ATR` (tidak wajib sweep IDM).
-  - *Breakout Pasca-Range:* butuh (1) `broken` (≥2 close luar range), (2) displacement (`Unfilled FVG` keluar range atau `Volume Spike = yes`), (3) entry pd pullback/retest FVG/OB/Breaker (bukan kejar puncak).
+  - *Breakout Pasca-Range:* butuh (1) `broken` (≥2 close luar range), (2) displacement (`Unfilled FVG` keluar range{% if VOLUME_AVAILABLE %} atau `Volume Spike = yes`{% endif %}), (3) entry pd pullback/retest FVG/OB/Breaker (bukan kejar puncak).
 - **Sweep / Reversal (Sekunder, Berpagar Ketat):** hanya bila HTF/MTF Extreme Discount/Premium & LTF belum searah; wajib sweep di `[KZ-LDN]`/`[KZ-NYO]`/`[KZ-LC]` pd IDM/`Asia Q1`/`TDO` + close **CISD/MSS/IFVG/Breaker/BPR/Turtle Soup** searah HTF. Sweep `[DEAD-ZONE]` **dilarang**.
 - **Hard Filter QT:** saat `Daily Q1 (Asia)`, `90m Q1`, atau `NY Equity Open Chaos (09:30–10:00 NY)` → maks `PENDING`/`NO VALID SETUP` (dilarang `ACTIVE`). `Friday Risk` → perketat konfirmasi/kurangi risiko. `Daily Q4` bila `Asia Q1 H/L` + HTF DOL tersapu → waspadai *DOL Exhaustion*.
 {% if HAS_RANGE_REGIME %}

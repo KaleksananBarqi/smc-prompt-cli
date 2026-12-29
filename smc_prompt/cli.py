@@ -271,12 +271,12 @@ def _deliver_mode_output(
         else ("Setup validation prompt" if is_validation else "Prompt")
     )
     click.echo(f"[{PROG}] {label} written to {output_path}.", err=True)
-    size_bytes = len(text.encode("utf-8"))
-    approx_tokens = max(1, size_bytes // cfg.PROMPT_BYTES_PER_TOKEN)
-    click.echo(
-        f"[{PROG}] Size: {size_bytes:,} bytes (~{approx_tokens:,} tokens, mode={config.prompt_mode}).",
-        err=True,
-    )
+    if not is_review:
+        size_bytes, approx_tokens = cfg.estimate_prompt_size(text)
+        click.echo(
+            f"[{PROG}] Size: {size_bytes:,} bytes (~{approx_tokens:,} tokens, mode={config.prompt_mode}).",
+            err=True,
+        )
     if result.clipboard_warning:
         _warn(result.clipboard_warning)
     else:

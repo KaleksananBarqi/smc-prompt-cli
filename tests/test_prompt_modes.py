@@ -250,6 +250,18 @@ def test_conditional_regime_pruning_compact() -> None:
     assert "True Day Open (TDO)" in trending_text
     assert "SSMT: Normal Bullish vs ETHUSDT" in trending_text
     assert "Derivatif: Funding +0.01%" in trending_text
+    assert "Price: 105.00" in trending_text
+
+    # Pastikan fakta krusial identik juga hadir pada payload-only.
+    payload_ctx_text = _render_compact_for_regimes(
+        MarketRegime.TRENDING,
+        MarketRegime.TRENDING,
+        prompt_mode=cfg.PROMPT_MODE_PAYLOAD_ONLY,
+    )
+    assert "True Day Open (TDO)" in payload_ctx_text
+    assert "SSMT: Normal Bullish vs ETHUSDT" in payload_ctx_text
+    assert "Derivatif: Funding +0.01%" in payload_ctx_text
+    assert "Price: 105.00" in payload_ctx_text
 
     range_text = _render_compact_for_regimes(
         MarketRegime.TRENDING, MarketRegime.HORIZONTAL_RANGE
@@ -303,6 +315,7 @@ def test_conditional_volume_omission_in_compact_and_payload_only() -> None:
         )
         assert "stamp,o,h,l,c" in rendered
         assert "stamp,o,h,l,c,v" not in rendered
+        assert "Volume Spike = yes" not in rendered
         rows = _extract_section_csv_rows(rendered, "CSV (20c")
         assert len(rows) == 20
         assert all(len(r.split(",")) == 5 for r in rows)
@@ -347,7 +360,7 @@ def test_validate_setup_prompt_modes_and_range_checks(tmp_path: Path) -> None:
     assert payload_val.splitlines()[0] == (
         f"> Protocol: {cfg.SKILL_PROTOCOL_VERSION} | Mode: VALIDATE | Order-Status: UNFILLED | Cost-Model: FX_CFD"
     )
-    assert "datetime(UTC),open,high,low,close)" in payload_val
+    assert "### CSV (15m, datetime(UTC),open,high,low,close)" in payload_val
     assert ",volume)" not in payload_val
     assert len(payload_val.encode("utf-8")) < len(full_val.encode("utf-8")) * 0.40
 

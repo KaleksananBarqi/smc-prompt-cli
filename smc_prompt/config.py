@@ -260,6 +260,29 @@ def normalize_prompt_mode(mode: str | None) -> str:
             f"--prompt-mode must be one of: {allowed} (got '{mode}')."
         )
     return clean
+
+
+def is_compact_prompt_mode(mode: str | None) -> bool:
+    """Kembalikan ``True`` jika mode memakai format ringkas (``compact`` / ``payload-only``)."""
+
+    return normalize_prompt_mode(mode) in (
+        PROMPT_MODE_COMPACT,
+        PROMPT_MODE_PAYLOAD_ONLY,
+    )
+
+
+def cost_model_label(is_fx_cfd: bool) -> str:
+    """Kembalikan label profil biaya eksekusi untuk header protokol & template."""
+
+    return "FX_CFD" if is_fx_cfd else "CRYPTO_PERP"
+
+
+def estimate_prompt_size(text: str) -> tuple[int, int]:
+    """Hitung ukuran byte UTF-8 dan estimasi kasar jumlah token dari teks prompt."""
+
+    size_bytes = len(text.encode("utf-8"))
+    approx_tokens = max(1, size_bytes // PROMPT_BYTES_PER_TOKEN) if size_bytes else 0
+    return size_bytes, approx_tokens
 DEFAULT_SWING_LOOKBACK: int = 5
 DEFAULT_SWING_MERGE_ATR_MULT: Decimal = Decimal("0.5")
 DEFAULT_ATR_PERIOD: int = 14
@@ -658,8 +681,7 @@ def build_config(
 
     resolved_prompt_mode = normalize_prompt_mode(prompt_mode)
     use_compact_window = (
-        resolved_prompt_mode in (PROMPT_MODE_COMPACT, PROMPT_MODE_PAYLOAD_ONLY)
-        and not full_candles
+        is_compact_prompt_mode(resolved_prompt_mode) and not full_candles
     )
     resolved_htf_render = (
         (COMPACT_HTF_RENDER_CANDLES if use_compact_window else DEFAULT_HTF_RENDER_CANDLES)

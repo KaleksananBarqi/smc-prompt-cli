@@ -294,7 +294,7 @@ def prepare_plan(request: RunRequest) -> ExecutionPlan:
         cfg.validate_interval(request.validate_interval, flag="--validate-interval")
         cfg.provider_interval(request.provider, request.validate_interval)
         if (
-            resolved_prompt_mode in (cfg.PROMPT_MODE_COMPACT, cfg.PROMPT_MODE_PAYLOAD_ONLY)
+            cfg.is_compact_prompt_mode(resolved_prompt_mode)
             and not request.full_candles
             and not request.validate_candles_explicit
             and request.validate_candles == cfg.DEFAULT_VALIDATE_CANDLES
@@ -697,10 +697,7 @@ def _render_validate_mode(
         info_callback=info_callback,
     )
     val_aux = replace(snapshot.auxiliary_context, qt_context_block=val_qt_block)
-    is_compact_mode = config.prompt_mode in (
-        cfg.PROMPT_MODE_COMPACT,
-        cfg.PROMPT_MODE_PAYLOAD_ONLY,
-    )
+    is_compact_mode = cfg.is_compact_prompt_mode(config.prompt_mode)
     val_analysis = _analyze_single_tf_structure(
         closed_candles,
         interval=request.validate_interval,

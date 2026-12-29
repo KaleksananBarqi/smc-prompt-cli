@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
 
@@ -87,13 +87,13 @@ class SmtOptions:
     smt_pair: str | None = None
     smt_inverse: bool = False
     no_smt: bool = False
-    prompt_mode: str = cfg.PROMPT_MODE_FULL
 
 
 @dataclass(frozen=True)
 class _ModeOptionsChoice:
     action: str
     selected_preset: str | None = cfg.DEFAULT_PRESET
+    prompt_mode: str = cfg.PROMPT_MODE_FULL
     htf_interval: str = cfg.HTF_INTERVAL
     mtf_interval: str = cfg.MTF_INTERVAL
     ltf_interval: str = cfg.LTF_INTERVAL
@@ -1288,9 +1288,7 @@ def run_interactive_wizard(
         )
 
         one_liner = format_cli_command(request)
-        from dataclasses import replace as _dc_replace
-
-        summary_mode_opts = _dc_replace(mode_opts, prompt_mode=selected_prompt_mode)
+        summary_mode_opts = replace(mode_opts, prompt_mode=selected_prompt_mode)
         _print_wizard_summary(
             active_io,
             raw_provider=prov_sym.provider,
@@ -1318,8 +1316,7 @@ def run_interactive_wizard(
         )
         run_result = runner(request)
         if run_result is not None and run_result.prompt:
-            size_bytes = len(run_result.prompt.encode("utf-8"))
-            approx_tokens = max(1, size_bytes // cfg.PROMPT_BYTES_PER_TOKEN)
+            size_bytes, approx_tokens = cfg.estimate_prompt_size(run_result.prompt)
             active_io.secho(
                 f"[+] Ukuran output: {size_bytes:,} bytes (~{approx_tokens:,} token, mode={selected_prompt_mode}).",
                 fg="cyan",
