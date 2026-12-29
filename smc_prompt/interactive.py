@@ -1037,6 +1037,7 @@ def _print_wizard_summary(
     creds: ProviderCredentials,
     mode_opts: _ModeOptionsChoice,
     one_liner: str,
+    output_dir: str = cfg.DEFAULT_OUTPUT_DIR,
 ) -> None:
     """Cetak kotak ringkasan pengaturan dan perintah one-liner sebelum eksekusi."""
 
@@ -1122,7 +1123,8 @@ def _print_wizard_summary(
             f"TP1={mode_opts.tp_price}{tp2_desc}, SL={mode_opts.sl_price or '-'}, Status={mode_opts.order_status}"
         )
 
-    io.echo("  * Output         : File di folder output/ & Otomatis Copy ke Clipboard")
+    shown_output_dir = output_dir.rstrip("/\\") or output_dir
+    io.echo(f"  * Output         : File di folder {shown_output_dir}/ & Otomatis Copy ke Clipboard")
     io.secho("-" * 70, fg="cyan")
     io.echo("  Tips: Perintah one-liner yang ekuivalen:")
     io.secho(f"    {one_liner}", fg="bright_cyan", bold=True)
@@ -1133,6 +1135,7 @@ def _print_wizard_summary(
 def run_interactive_wizard(
     *,
     local_tz: str | None = None,
+    output_dir: str = cfg.DEFAULT_OUTPUT_DIR,
     runner: Callable[[RunRequest], RunResult] | None = None,
     io: WizardIO | None = None,
 ) -> None:
@@ -1211,7 +1214,7 @@ def run_interactive_wizard(
             swing_lookback=mode_opts.swing_lookback,
             distance_reference=cfg.DISTANCE_REFERENCE_NEAREST,
             include_atr=True,
-            output_dir=cfg.DEFAULT_OUTPUT_DIR,
+            output_dir=output_dir,
             print_stdout=print_stdout,
             base_urls=cfg.DEFAULT_BASE_URLS,
             input_csv=prov_sym.input_csv,
@@ -1249,6 +1252,7 @@ def run_interactive_wizard(
             creds=creds_choice.credentials,
             mode_opts=mode_opts,
             one_liner=one_liner,
+            output_dir=output_dir,
         )
 
         execute = active_io.confirm(

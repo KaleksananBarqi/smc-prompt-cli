@@ -862,3 +862,44 @@ def test_interactive_wizard_bitunix_cfd_no_api_key_prompt() -> None:
     assert captured[0].symbol == "EURUSD"
     assert captured[0].credentials.twelvedata_key is None
     assert captured[0].credentials.oanda_token is None
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--output-dir", "/tmp/custom-out"],
+        ["-i", "--output-dir", "/tmp/custom-out"],
+    ],
+)
+def test_cli_forwards_output_dir_to_interactive_wizard(args: list[str]) -> None:
+    runner = CliRunner()
+    with patch("smc_prompt.interactive.run_interactive_wizard") as mock_wizard:
+        result = runner.invoke(cli.main, args)
+        assert result.exit_code == 0
+        mock_wizard.assert_called_once()
+        assert mock_wizard.call_args.kwargs["output_dir"] == "/tmp/custom-out"
+
+
+def test_interactive_wizard_respects_output_dir() -> None:
+    captured, fake_runner = _make_capture_runner()
+    with patch("click.prompt") as mock_prompt, \
+         patch("click.confirm") as mock_confirm:
+        mock_prompt.side_effect = [
+            "1",         # Provider: Binance
+            "BTCUSDT",   # Symbol
+            "1",         # Action: SMC/ICT prompt
+            "1",         # Preset: Intraday
+            "1",         # Mode Korelasi SMT/SSMT: auto
+        ]
+        mock_confirm.side_effect = [
+            False,  # print stdout
+            True,   # execute run
+        ]
+
+        interactive.run_interactive_wizard(
+            output_dir="/tmp/custom-out",
+            runner=fake_runner,  # type: ignore[arg-type]
+        )
+
+    assert len(captured) == 1
+    assert captured[0].output_dir == "/tmp/custom-out"

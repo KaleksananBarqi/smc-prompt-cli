@@ -1072,7 +1072,11 @@ def main(
     if interactive or (symbol is None and not dry_run):
         from .interactive import run_interactive_wizard
         try:
-            run_interactive_wizard(local_tz=local_tz, runner=execute_request)
+            run_interactive_wizard(
+                local_tz=local_tz,
+                output_dir=output_dir,
+                runner=execute_request,
+            )
         except SmcPromptError as exc:
             _error(str(exc))
             if debug:
