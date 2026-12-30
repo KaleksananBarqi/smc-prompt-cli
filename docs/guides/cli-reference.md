@@ -26,8 +26,10 @@ Diturunkan dari [`smc_prompt/cli.py`](../../smc_prompt/cli.py) dan [`smc_prompt/
 | `--provider` | `binance` \| `bitunix` \| `bitunix-cfd` \| `mexc` \| `gate` \| `twelvedata` \| `oanda` \| `mt5` | `binance` | Sumber market data. Lihat [Panduan Provider & MT5](providers-and-mt5.md). |
 | `--no-fallback` | flag | off | **Strict Provider Mode.** Menonaktifkan failover otomatis antar-bursa kripto (`binance` ➔ `bitunix` ➔ `mexc` ➔ `gate`); gagal seketika (*fail-fast*) saat error jaringan. |
 | `--prompt-mode` | `full` \| `compact` \| `payload-only` | `full` / `SMC_PROMPT_MODE` | Mode render prompt. `compact` memangkas ~56% token (mandiri); `payload-only` memangkas ~73,5%+ (dipasangkan dengan `SKILL.md`). |
-| `--export-skill` | `path` (opsional) | — | Mengekspor template kanonis `SKILL.md` ke path tujuan (atau `--stdout`) tanpa menarik data pasar. |
+| `--export-skill` | `path` (opsional) | — | Mengekspor template kanonis `SKILL.md` ke path tujuan (atau `--stdout`) tanpa menarik data pasar. Tambahkan `--outlook` untuk mengekspor `smc-outlook`. |
 | `--no-frontmatter` | flag | off | Menanggalkan YAML frontmatter saat memakai `--export-skill` (cocok untuk Custom Gem / Claude Project / Custom GPT). |
+| `--outlook` / `--otl` | flag | off | Mode Market Outlook 2-tier (`HTF+MTF`, tanpa LTF dan tanpa tabel setup). Menerima basket (`crypto`, `fx`, `metals`, `indices`), simbol tunggal, atau daftar kustom dipisah koma (maks 5 simbol). Default `--prompt-mode payload-only` (opsi mandiri `compact`; `full` ditolak). |
+| `--horizon` | `daily` \| `weekly` | `daily` | Horizon untuk mode Market Outlook: `daily` (`1d + 1h`) atau `weekly` (`1w + 1d`). Dapat di-override via `--htf-interval` / `--mtf-interval`. |
 | `--base-url` | `str` (URL) | `None` | Override host REST Binance (dicoba pertama, tetap dengan failover). |
 | `--output-dir` | `path` (folder) | `output` | Direktori penyimpanan berkas prompt `.md`. |
 | `--stdout` | flag | off | Selain menulis berkas `.md`, cetak juga isi prompt ke stdout. |
@@ -99,6 +101,7 @@ Diturunkan dari [`smc_prompt/cli.py`](../../smc_prompt/cli.py) dan [`smc_prompt/
 
 - **Artefak utama:**
   - Mode analisis: `<output_dir>/<SYMBOL>-<YYYY-MM-DD-HH-MM-SS-UTC>.md`
+  - Mode Market Outlook: `<output_dir>/<TARGET>-OUTLOOK-<HORIZON>-<TIMESTAMP>.md`
   - Mode validasi: `<output_dir>/<SYMBOL>-VALIDATION-<TIMESTAMP>.md`
   - Mode review: `<output_dir>/<SYMBOL>-REVIEW-<TIMESTAMP>.md`
 - **Clipboard & stream:** Prompt disalin ke clipboard secara *best-effort*. `stdout` kosong secara default (gunakan `--stdout` untuk mencetak); log, peringatan, dan error selalu ke `stderr`.
@@ -118,6 +121,14 @@ Diturunkan dari [`smc_prompt/cli.py`](../../smc_prompt/cli.py) dan [`smc_prompt/
 # Wizard interaktif (panduan langkah-demi-langkah + cetak one-liner di akhir)
 smc-prompt
 smc-prompt -i
+
+# Market Outlook (2-tier, default payload-only, auto-provider per basket)
+smc-prompt crypto --otl --horizon daily
+smc-prompt fx --otl --horizon weekly
+smc-prompt metals --otl --dry-run
+smc-prompt BTCUSDT,ETHUSDT --otl --prompt-mode compact
+smc-prompt --export-skill ~/.agents/skills/smc-outlook/SKILL.md --outlook
+```
 
 # Default intraday (1d / 1h / 15m) pada BTCUSDT dengan failover crypto otomatis
 smc-prompt BTCUSDT

@@ -62,13 +62,40 @@ smc-prompt --qt-schedule
 - **Tidak ada penalaran/keputusan trading otomatis** — DOL, bias, dan keputusan entry tetap di tangan LLM & trader (Layer A hanya menghitung fakta mekanis deterministik dari OHLCV, lihat [`docs/adr/0009`](docs/adr/0009-core-ict-breakers-cisd-mss-ote-and-gaps.md)).
 - **Tidak ada pemrosesan gambar/vision** dan **tidak ada eksekusi order / auto-trading**.
 
-## 3 Mode Kerja CLI
+## 4 Mode Kerja CLI
 
 | Mode | Flag | Fungsi Utama | Contoh Singkat |
 | :--- | :--- | :--- | :--- |
 | **Analisis MTF** *(default)* | *(tanpa flag mode)* | Menghasilkan prompt analisis SMC/ICT & QT 3-timeframe (`HTF/MTF/LTF`) | `smc-prompt BTCUSDT --preset balanced` |
+| **Market Outlook** | `--outlook` / `--otl` | Pemetaan bias makro/struktural 2-tier (`HTF+MTF`) lintas basket/simbol tanpa tabel setup | `smc-prompt crypto --otl --horizon daily` |
 | **Validasi Setup** | `--validate-setup` | Mengecek apakah limit order masih `FRESH`, `FRONT_RUNNED`, atau `DOL_REACHED` (wajib sertakan `--unfilled` / `--partial` / `--filled`) | `smc-prompt BTCUSDT --validate-setup --unfilled --entry 83700 --tp 88000 --sl 81700` |
 | **Post-Trade Review** | `--review` / `--candles-only` | Ekspor OHLCV, statistik sesi, MFE/MAE, R-Multiple, & struktur Layer A untuk jurnal pasca-trade | `smc-prompt BTCUSDT --review --entry1 83700 --sl 81500 --tp1 88000 --exit 88000 --outcome "Hit TP"` |
+
+### Market Outlook (`--outlook` / `--otl`) & Skill `smc-outlook`
+
+Mode Outlook dirancang untuk membaca bias, peta likuiditas, rotasi/crowding, dan skenario arah **tanpa** mengeluarkan Entry/SL/TP/sizing/RRR:
+
+- **Basket bawaan & auto-provider:**
+  - `crypto` → `BTCUSDT, ETHUSDT, SOLUSDT` (`binance` failover, `FlowState-MCP: OPTIONAL`)
+  - `fx` → `EURUSD, GBPUSD, USDCHF` (`bitunix-cfd`, `FlowState-MCP: NONE`)
+  - `metals` → `XAUUSD, XAGUSD` (`bitunix-cfd`, `FlowState-MCP: NONE`)
+  - `indices` → `NAS100, US500, US30` (`bitunix-cfd`, `FlowState-MCP: NONE`)
+  - Mendukung juga simbol tunggal maupun daftar kustom dipisah koma (maksimal 5 simbol) dengan *graceful degradation* per simbol.
+- **Horizon 2-tier (tanpa LTF):** `--horizon daily` (`1d + 1h`, default) atau `--horizon weekly` (`1w + 1d`), bisa di-override dengan `--htf-interval` / `--mtf-interval`.
+- **Default `payload-only`:** CSV diringkas ke `HTF=6c` / `MTF=10c` (fetch window kalkulasi tetap penuh `90/186`), opsi mandiri `--prompt-mode compact` (mode `full` ditolak pada Outlook).
+- **FlowState Vault MCP-Optional:** Pada kripto perpetual (`FlowState-MCP: OPTIONAL`), skill `smc-outlook` otomatis memperkaya analisis via `levels`, `liquidations`, dan `screener` saat MCP tersedia di Agent, namun tetap bekerja 100% mandiri tanpa MCP maupun di kelas aset TradFi.
+
+```bash
+# Ekspor skill kanonis smc-outlook
+smc-prompt --export-skill ~/.agents/skills/smc-outlook/SKILL.md --outlook
+
+# Jalankan Outlook harian/mingguan
+smc-prompt crypto --otl --horizon daily
+smc-prompt fx --otl --horizon weekly
+smc-prompt BTCUSDT,ETHUSDT --otl --prompt-mode compact
+```
+
+Salinan siap pakai juga tersedia di [`integrations/skill/smc-outlook/SKILL.md`](integrations/skill/smc-outlook/SKILL.md).
 
 ## Mode Hemat Token (`compact` & `payload-only`) + `SKILL.md`
 

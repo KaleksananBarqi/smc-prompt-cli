@@ -217,3 +217,23 @@ _Avoid_: Raw Mode, Data Dump, No-Prompt Mode.
 ### Analyst Skill Template
 Satu sumber kebenaran (*single source of truth*) SOP analis SMC/ICT & Quarterly Theory pada [`smc_prompt/templates/analyst_skill_template.md.j2`](smc_prompt/templates/analyst_skill_template.md.j2) yang dirender ke `SKILL.md` melalui `--export-skill` (atau `--no-frontmatter` untuk *System Instructions*) dan dijaga sinkron dengan payload lewat `SKILL_PROTOCOL_VERSION`.
 _Avoid_: System Prompt Copy, Static Rules Doc.
+
+### Market Outlook (`--outlook` / `--otl`)
+Mode analisis makro/struktural tanpa eksekusi (tanpa tabel Entry, SL, TP, sizing, maupun RRR) untuk memetakan bias HTF/MTF, peta likuiditas, rotasi/crowding lintas aset, skenario arah (*Primary vs Alternate*), serta kandidat watchlist sebelum menurunkan simbol tertentu ke `Mode: ANALYSIS`. Default menggunakan `payload-only` (dengan opsi mandiri `compact`) dan 2-tier timeframe tanpa LTF.
+_Avoid_: Signal Mode, Setup Preview, Trade Idea Generator.
+
+### Outlook Horizon
+Rentang waktu terpetakan pada mode *Market Outlook* melalui `--horizon`: `daily` (`1d` + `1h`, fokus Daily QT/Asia Q1/True Open) atau `weekly` (`1w` + `1d`, fokus Weekly QT/PWH–PWL/NWOG), dengan interval tetap dapat dioverride lewat `--htf-interval` / `--mtf-interval`.
+_Avoid_: Outlook Preset, Timeframe Style.
+
+### Asset-Class Basket
+Alias target bawaan pada mode *Market Outlook* yang memetakan satu nama kelas aset ke sekumpulan simbol jangkar dan auto-provider: `crypto` (`BTCUSDT, ETHUSDT, SOLUSDT` via `binance` failover), `fx` (`EURUSD, GBPUSD, USDCHF` via `bitunix-cfd`), `metals` (`XAUUSD, XAGUSD` via `bitunix-cfd`), dan `indices` (`NAS100, US500, US30` via `bitunix-cfd`).
+_Avoid_: Market Index, Portfolio Scan, Screener List.
+
+### Outlook Skill Template (`smc-outlook`)
+Template SOP kanonis terpisah untuk *Market Outlook* pada `smc_prompt/templates/outlook_skill_template.md.j2` (artefak siap pakai `integrations/skill/smc-outlook/SKILL.md`), dikunci pada protokol `OUTLOOK_PROTOCOL_VERSION` (`smc-outlook/v1`) dan diekspor via `--export-skill [PATH] --outlook`, agar terbebas dari kontaminasi aturan Entry/SL/TP milik `smc-analyst`.
+_Avoid_: Combined Analyst Skill, Outlook Prompt Copy.
+
+### MCP-Optional Two-Layer
+Arsitektur integrasi di mana CLI lokal tetap murni tanpa memanggil MCP server, melainkan menyematkan penanda `FlowState-MCP: OPTIONAL` (untuk kripto perpetual) atau `NONE` (untuk non-kripto) di header payload; saat payload diproses Agent yang memiliki akses FlowState Vault MCP, `smc-outlook` otomatis memanggil `screener`, `liquidations`, dan `levels`, sementara di lingkungan tanpa MCP analisis tetap berjalan penuh dari data OHLC/QT/SSMT di payload.
+_Avoid_: Hard MCP Dependency, Direct MCP Client.

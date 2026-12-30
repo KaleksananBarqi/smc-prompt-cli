@@ -127,7 +127,10 @@ class _ModeOptionsChoice:
     smt_pair: str | None = None
     smt_inverse: bool = False
     no_smt: bool = False
-    prompt_mode: str = cfg.PROMPT_MODE_FULL
+    outlook: bool = False
+    outlook_target: str | None = None
+    horizon: str = cfg.OUTLOOK_HORIZON_DAILY
+    provider_explicit: bool = False
 
 
 def _banner(io: WizardIO) -> None:
@@ -326,7 +329,20 @@ def format_cli_command(
     if req.credentials.mt5_symbol_suffix:
         cli_parts.append(f"--mt5-symbol-suffix {req.credentials.mt5_symbol_suffix}")
 
-    if req.candles_only:
+    if req.outlook:
+        cli_parts.append("--otl")
+        cli_parts.append(f"--horizon {req.horizon}")
+        if req.htf_interval is not cfg.UNSET:
+            h_htf, h_mtf = cfg.OUTLOOK_HORIZON_INTERVALS.get(
+                req.horizon, cfg.OUTLOOK_HORIZON_INTERVALS[cfg.OUTLOOK_HORIZON_DAILY]
+            )
+            if str(req.htf_interval) != h_htf:
+                cli_parts.append(f"--htf-interval {req.htf_interval}")
+            if req.mtf_interval is not cfg.UNSET and str(req.mtf_interval) != h_mtf:
+                cli_parts.append(f"--mtf-interval {req.mtf_interval}")
+        if req.prompt_mode and req.prompt_mode.strip().lower() != cfg.PROMPT_MODE_PAYLOAD_ONLY:
+            cli_parts.append(f"--prompt-mode {req.prompt_mode.strip().lower()}")
+    elif req.candles_only:
         cli_parts.append("--candles-only")
         if req.review_interval != cfg.DEFAULT_REVIEW_INTERVAL:
             cli_parts.append(f"--review-interval {req.review_interval}")
@@ -408,6 +424,7 @@ def format_cli_command(
 
     if (
         not req.candles_only
+        and not req.outlook
         and req.prompt_mode
         and req.prompt_mode.strip().lower() != cfg.PROMPT_MODE_FULL
     ):
@@ -834,6 +851,84 @@ def _collect_prompt_options(
     )
 
 
+def _collect_outlook_options(
+    io: WizardIO,
+    *,
+    default_target: str,
+) -> _ModeOptionsChoice:
+    """Langkah 4 untuk mode ``outlook``: pilih target basket/simbol, horizon, & prompt mode."""
+
+    io.secho("[Langkah 4/5] Pengaturan Market Outlook (OTL — tanpa setup):", fg="yellow", bold=True)
+    target_options = [
+        ("crypto", "Basket Kripto (BTCUSDT, ETHUSDT, SOLUSDT · auto binance)"),
+        ("fx", "Basket Forex (EURUSD, GBPUSD, USDCHF · auto bitunix-cfd)"),
+        ("metals", "Basket Logam (XAUUSD, XAGUSD · auto bitunix-cfd)"),
+        ("indices", "Basket Indeks (NAS100, US500, US30 · auto bitunix-cfd)"),
+        ("custom", f"Gunakan target sebelumnya / kustom (default: {default_target})"),
+    ]
+    target_choice = _prompt_choice(
+        io,
+        "Pilih Target Outlook:",
+        target_options,
+        default_index=0,
+    )
+    if target_choice == "custom":
+        outlook_target = str(
+            io.prompt(
+                io.style("Simbol tunggal atau daftar dipisah koma (maks 5)", fg="bright_white"),
+                default=default_target,
+            )
+        ).strip()
+        is_basket = False
+    else:
+        outlook_target = target_choice
+        is_basket = True
+
+    horizon_options = [
+        (cfg.OUTLOOK_HORIZON_DAILY, "Harian (HTF 1d + MTF 1h · Daily QT / Asia Q1)"),
+        (cfg.OUTLOOK_HORIZON_WEEKLY, "Mingguan (HTF 1w + MTF 1d · Weekly QT / PWH-PWL)"),
+    ]
+    horizon = _prompt_choice(
+        io,
+        "Pilih Horizon Outlook:",
+        horizon_options,
+        default_index=0,
+    )
+    h_htf, h_mtf = cfg.OUTLOOK_HORIZON_INTERVALS[horizon]
+    override_iv = io.confirm(
+        io.style(f"Override interval default ({h_htf} + {h_mtf})?", fg="bright_white"),
+        default=False,
+    )
+    if override_iv:
+        htf_iv = str(io.prompt("HTF interval (e.g. 1d, 1w, 4h)", default=h_htf)).strip()
+        mtf_iv = str(io.prompt("MTF interval (e.g. 1h, 4h, 1d)", default=h_mtf)).strip()
+    else:
+        htf_iv, mtf_iv = h_htf, h_mtf
+
+    mode_options = [
+        (cfg.PROMPT_MODE_PAYLOAD_ONLY, "Payload saja (default hemat token, pasangkan dgn smc-outlook)"),
+        (cfg.PROMPT_MODE_COMPACT, "Compact mandiri (instruksi ringkas 5 bagian + anti-setup)"),
+    ]
+    selected_mode = _prompt_choice(
+        io,
+        "Pilih Mode Prompt Outlook:",
+        mode_options,
+        default_index=0,
+    )
+
+    return _ModeOptionsChoice(
+        action="outlook",
+        selected_preset=None,
+        prompt_mode=selected_mode,
+        htf_interval=htf_iv,
+        mtf_interval=mtf_iv,
+        outlook=True,
+        outlook_target=outlook_target,
+        horizon=horizon,
+        provider_explicit=not is_basket,
+    )
+
+
 def _collect_review_options(io: WizardIO) -> _ModeOptionsChoice:
     """Langkah 4 untuk mode ``review``: interval candle dan jurnal pasca-trade."""
 
@@ -1095,16 +1190,24 @@ def _print_wizard_summary(
     io.echo(f"  * Simbol Aset    : {io.style(symbol, fg='bright_green', bold=True)}")
 
     action = mode_opts.action
-    action_label = (
-        "SMC/ICT Prompt Generator"
-        if action == "prompt"
-        else ("Review Pasca-Trade" if action == "review" else "Validasi Setup")
-    )
+    if action == "outlook":
+        action_label = f"Market Outlook ({mode_opts.horizon.upper()}, tanpa setup)"
+    elif action == "prompt":
+        action_label = "SMC/ICT Prompt Generator"
+    elif action == "review":
+        action_label = "Review Pasca-Trade"
+    else:
+        action_label = "Validasi Setup"
     io.echo(f"  * Mode Tindakan  : {io.style(action_label, fg='bright_white')}")
-    if action in ("prompt", "validate"):
+    if action in ("prompt", "validate", "outlook"):
         io.echo(f"  * Mode Prompt    : {io.style(mode_opts.prompt_mode, fg='cyan')}")
 
-    if action == "prompt":
+    if action == "outlook":
+        io.echo(
+            f"  * Horizon / TF   : {mode_opts.horizon.upper()} "
+            f"(HTF={mode_opts.htf_interval} / MTF={mode_opts.mtf_interval}, tanpa LTF)"
+        )
+    elif action == "prompt":
         preset_badge = f" [{mode_opts.selected_preset.upper()}]" if mode_opts.selected_preset else " [CUSTOM]"
         io.echo(
             f"  * Timeframes     : HTF={mode_opts.htf_interval} ({mode_opts.htf_candles}c) | "
@@ -1198,6 +1301,7 @@ def run_interactive_wizard(
             ("prompt", "Generate Prompt SMC/ICT (Trend, FVG, Liquidity Swings untuk LLM)"),
             ("review", "Review Pasca-Trade / Ekspor Candlestick Mentah (--candles-only)"),
             ("validate", "Validasi Setup / Checklist Sebelum Entry (--validate-setup)"),
+            ("outlook", "Market Outlook (OTL — Harian / Mingguan, tanpa setup)"),
         ]
         action = _prompt_choice(
             active_io,
@@ -1217,6 +1321,11 @@ def run_interactive_wizard(
             )
         elif action == "review":
             mode_opts = _collect_review_options(active_io)
+        elif action == "outlook":
+            mode_opts = _collect_outlook_options(
+                active_io,
+                default_target=prov_sym.symbol,
+            )
         else:
             collected_val = _collect_validate_options(active_io)
             if collected_val is None:
@@ -1225,11 +1334,12 @@ def run_interactive_wizard(
 
         active_io.echo("")
         active_io.secho("[Langkah 5/5] Opsi Tampilan Terminal:", fg="yellow", bold=True)
-        selected_prompt_mode = (
-            _prompt_prompt_mode(active_io)
-            if action in ("prompt", "validate")
-            else cfg.PROMPT_MODE_FULL
-        )
+        if action == "outlook":
+            selected_prompt_mode = mode_opts.prompt_mode
+        elif action in ("prompt", "validate"):
+            selected_prompt_mode = _prompt_prompt_mode(active_io)
+        else:
+            selected_prompt_mode = cfg.PROMPT_MODE_FULL
         print_stdout = active_io.confirm(
             active_io.style("Tampilkan seluruh isi teks prompt ke layar terminal (stdout)?", fg="bright_white"),
             default=False,
@@ -1237,6 +1347,11 @@ def run_interactive_wizard(
         active_io.echo("")
 
         actual_provider = cfg.PROVIDER_BINANCE if prov_sym.provider == "csv" else prov_sym.provider
+        effective_symbol = (
+            mode_opts.outlook_target
+            if (action == "outlook" and mode_opts.outlook_target)
+            else prov_sym.symbol
+        )
         resolved_entry = mode_opts.review_entry if action == "review" else mode_opts.entry_price
         resolved_entry2 = mode_opts.review_entry2 if action == "review" else mode_opts.entry2_price
         resolved_tp = mode_opts.review_tp if action == "review" else mode_opts.tp_price
@@ -1245,7 +1360,7 @@ def run_interactive_wizard(
         resolved_direction = mode_opts.review_direction if action == "review" else None
 
         request = RunRequest(
-            symbol=prov_sym.symbol,
+            symbol=effective_symbol,
             preset=mode_opts.selected_preset,
             htf_candles=mode_opts.htf_candles,
             mtf_candles=mode_opts.mtf_candles,
@@ -1285,6 +1400,9 @@ def run_interactive_wizard(
             local_tz=local_tz,
             emit_qt_warning=False,
             prompt_mode=selected_prompt_mode,
+            outlook=mode_opts.outlook,
+            horizon=mode_opts.horizon,
+            provider_explicit=mode_opts.provider_explicit,
         )
 
         one_liner = format_cli_command(request)
@@ -1292,7 +1410,7 @@ def run_interactive_wizard(
         _print_wizard_summary(
             active_io,
             raw_provider=prov_sym.provider,
-            symbol=prov_sym.symbol,
+            symbol=effective_symbol,
             creds=creds_choice.credentials,
             mode_opts=summary_mode_opts,
             one_liner=one_liner,

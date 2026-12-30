@@ -49,7 +49,11 @@ from .qt_clock import (
     format_qt_schedule_report,
 )
 from .request import AcquisitionMode, RunRequest, RunResult
-from .skill_exporter import export_skill_file, render_analyst_skill
+from .skill_exporter import (
+    export_skill_file,
+    render_analyst_skill,
+    render_outlook_skill,
+)
 
 PROG = "smc-prompt"
 
@@ -133,6 +137,29 @@ def _print_resolved_settings(plan: ExecutionPlan) -> None:
     eff_entry = request.resolved_entry1
     eff_tp = request.resolved_tp1
     eff_direction = inferred_direction or request.direction
+
+    if request.outlook and plan.outlook_target is not None:
+        target = plan.outlook_target
+        horizon_val = plan.outlook_horizon or cfg.OUTLOOK_HORIZON_DAILY
+        lines = [
+            f"[{PROG}] DRY RUN — market outlook mode, no file written, no klines fetched.",
+            f"[{PROG}] mode=outlook",
+            f"[{PROG}] target_label={target.label}",
+            f"[{PROG}] symbols={', '.join(target.symbols)}",
+            f"[{PROG}] asset_class={target.asset_class}",
+            f"[{PROG}] flowstate_mcp={target.flowstate_mcp_hint}",
+            f"[{PROG}] horizon={horizon_val}",
+            f"[{PROG}] provider={config.provider}",
+            f"[{PROG}] htf_interval={config.htf_interval} ({config.htf_interval_label}) "
+            f"mtf_interval={config.mtf_interval} ({config.mtf_interval_label})",
+            f"[{PROG}] htf_candles={config.htf_candles} mtf_candles={config.mtf_candles}",
+            f"[{PROG}] prompt_mode={config.prompt_mode} "
+            f"render_candles={config.htf_render_candles}/{config.mtf_render_candles}",
+            f"[{PROG}] output_dir={config.output_dir} stdout={request.print_stdout}",
+        ]
+        for line in lines:
+            click.echo(line, err=True)
+        return
 
     if request.candles_only:
         journal_info: list[str] = []
@@ -248,6 +275,7 @@ def _deliver_mode_output(
     print_stdout: bool,
     warnings: Sequence[str],
     mode: AcquisitionMode,
+    outlook_horizon: str | None = None,
 ) -> RunResult:
     """Tulis hasil ke stdout/file/clipboard dan kembalikan :class:`RunResult`."""
 
@@ -256,6 +284,7 @@ def _deliver_mode_output(
 
     is_review = mode == "candles_only"
     is_validation = mode == "validate_setup"
+    is_outlook = mode == "outlook"
     result = deliver(
         text,
         symbol=config.symbol,
@@ -263,13 +292,18 @@ def _deliver_mode_output(
         moment=generated_at,
         is_review=is_review,
         is_validation=is_validation,
+        is_outlook=is_outlook,
+        outlook_horizon=outlook_horizon,
     )
     output_path = str(result.output_path)
-    label = (
-        "Candle review"
-        if is_review
-        else ("Setup validation prompt" if is_validation else "Prompt")
-    )
+    if is_outlook:
+        label = "Market outlook prompt"
+    elif is_review:
+        label = "Candle review"
+    elif is_validation:
+        label = "Setup validation prompt"
+    else:
+        label = "Prompt"
     click.echo(f"[{PROG}] {label} written to {output_path}.", err=True)
     if not is_review:
         size_bytes, approx_tokens = cfg.estimate_prompt_size(text)
@@ -320,6 +354,7 @@ def execute_request(
         print_stdout=plan.request.print_stdout,
         warnings=output.warnings,
         mode=output.mode,
+        outlook_horizon=plan.outlook_horizon,
     )
 
 
@@ -387,6 +422,9 @@ def run(
     qt_json: str | None = None,
     export_qt_json: str | None = None,
     prompt_mode: str | None = None,
+    outlook: bool = False,
+    horizon: str = cfg.OUTLOOK_HORIZON_DAILY,
+    provider_explicit: bool = False,
 ) -> RunResult:
     """Wrapper kompatibilitas untuk :func:`execute_request` berbasis :class:`RunRequest`."""
 
@@ -463,6 +501,9 @@ def run(
         qt_json=qt_json,
         export_qt_json=export_qt_json,
         prompt_mode=prompt_mode,
+        outlook=outlook,
+        horizon=horizon,
+        provider_explicit=provider_explicit,
     )
     return execute_request(request)
 
@@ -1005,6 +1046,27 @@ def run(
     ),
 )
 @click.option(
+    "--outlook",
+    "--otl",
+    "outlook",
+    is_flag=True,
+    default=False,
+    help=(
+        "Mode Market Outlook 2-tier (HTF+MTF tanpa LTF dan tanpa tabel setup). "
+        "Target mendukung basket (crypto, fx, metals, indices), simbol tunggal, "
+        "atau daftar kustom dipisah koma (maks 5 simbol). "
+        "Bila digabung --export-skill, mengekspor skill smc-outlook."
+    ),
+)
+@click.option(
+    "--horizon",
+    "horizon",
+    type=click.Choice(list(cfg.OUTLOOK_HORIZONS), case_sensitive=False),
+    default=cfg.OUTLOOK_HORIZON_DAILY,
+    show_default=True,
+    help="Horizon mode Market Outlook: 'daily' (1d+1h) atau 'weekly' (1w+1d).",
+)
+@click.option(
     "--export-skill",
     "export_skill",
     type=str,
@@ -1093,6 +1155,8 @@ def main(
     prompt_mode: str | None = None,
     export_skill: str | None = None,
     no_frontmatter: bool = False,
+    outlook: bool = False,
+    horizon: str = cfg.OUTLOOK_HORIZON_DAILY,
 ) -> None:
     """CLI entrypoint. Parses args, then delegates to :func:`run` or :func:`run_interactive_wizard`."""
 
@@ -1105,14 +1169,22 @@ def main(
 
     if export_skill is not None:
         try:
-            skill_text = render_analyst_skill(include_frontmatter=not no_frontmatter)
+            skill_kind = "outlook" if outlook else "analyst"
+            skill_label = "Outlook skill" if outlook else "Analyst skill"
+            skill_text = (
+                render_outlook_skill(include_frontmatter=not no_frontmatter)
+                if outlook
+                else render_analyst_skill(include_frontmatter=not no_frontmatter)
+            )
             if export_skill == "-":
                 click.echo(skill_text, nl=False)
                 return
             written_path = export_skill_file(
-                export_skill, include_frontmatter=not no_frontmatter
+                export_skill,
+                include_frontmatter=not no_frontmatter,
+                skill_kind=skill_kind,
             )
-            _info(f"Analyst skill written to {written_path}.")
+            _info(f"{skill_label} written to {written_path}.")
             if print_stdout:
                 click.echo(skill_text, nl=False)
         except (SmcPromptError, OSError) as exc:
@@ -1168,12 +1240,17 @@ def main(
         and ctx.get_parameter_source("validate_candles")
         == click.core.ParameterSource.COMMANDLINE
     )
-    if preset and ctx:
+    provider_explicit = bool(
+        ctx
+        and ctx.get_parameter_source("provider")
+        == click.core.ParameterSource.COMMANDLINE
+    )
+    if (preset or outlook) and ctx:
         if ctx.get_parameter_source("htf_interval") != click.core.ParameterSource.COMMANDLINE:
             htf_arg = cfg.UNSET
         if ctx.get_parameter_source("mtf_interval") != click.core.ParameterSource.COMMANDLINE:
             mtf_arg = cfg.UNSET
-        if ctx.get_parameter_source("ltf_interval") != click.core.ParameterSource.COMMANDLINE:
+        if preset and ctx.get_parameter_source("ltf_interval") != click.core.ParameterSource.COMMANDLINE:
             ltf_arg = cfg.UNSET
 
     base_urls = cfg.DEFAULT_BASE_URLS
@@ -1248,6 +1325,9 @@ def main(
                 qt_json=qt_json,
                 export_qt_json=export_qt_json,
                 prompt_mode=prompt_mode,
+                outlook=outlook,
+                horizon=horizon,
+                provider_explicit=provider_explicit,
             )
         )
     except SmcPromptError as exc:

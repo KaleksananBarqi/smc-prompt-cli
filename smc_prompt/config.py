@@ -247,6 +247,212 @@ COMPACT_MTF_RENDER_CANDLES: int = 12
 COMPACT_LTF_RENDER_CANDLES: int = 20
 COMPACT_VALIDATE_CANDLES: int = 25
 
+# --------------------------------------------------------------------------
+# Konstanta Mode Market Outlook (--outlook / --otl)
+# --------------------------------------------------------------------------
+
+#: Versi protokol sinkronisasi antara payload Outlook dan skill smc-outlook.
+OUTLOOK_PROTOCOL_VERSION: str = "smc-outlook/v1"
+OUTLOOK_HORIZON_DAILY: str = "daily"
+OUTLOOK_HORIZON_WEEKLY: str = "weekly"
+OUTLOOK_HORIZONS: tuple[str, ...] = (
+    OUTLOOK_HORIZON_DAILY,
+    OUTLOOK_HORIZON_WEEKLY,
+)
+#: Pemetaan horizon Outlook ke pasangan interval 2-tier (HTF, MTF) tanpa LTF.
+OUTLOOK_HORIZON_INTERVALS: dict[str, tuple[str, str]] = {
+    OUTLOOK_HORIZON_DAILY: ("1d", "1h"),
+    OUTLOOK_HORIZON_WEEKLY: ("1w", "1d"),
+}
+#: Jendela render CSV ramping khusus Outlook (fetch window kalkulasi tetap penuh).
+OUTLOOK_HTF_RENDER_CANDLES: int = 6
+OUTLOOK_MTF_RENDER_CANDLES: int = 10
+OUTLOOK_MAX_SYMBOLS: int = 5
+
+
+@dataclass(frozen=True)
+class OutlookBasketDef:
+    """Definisi statis satu asset-class basket bawaan untuk mode Market Outlook."""
+
+    label: str
+    symbols: tuple[str, ...]
+    asset_class: str
+    default_provider: str
+
+
+#: 4 asset-class basket bawaan beserta auto-provider bebas API key.
+OUTLOOK_ASSET_BASKETS: dict[str, OutlookBasketDef] = {
+    "crypto": OutlookBasketDef(
+        label="CRYPTO",
+        symbols=("BTCUSDT", "ETHUSDT", "SOLUSDT"),
+        asset_class="CRYPTO_PERP",
+        default_provider=PROVIDER_BINANCE,
+    ),
+    "fx": OutlookBasketDef(
+        label="FX",
+        symbols=("EURUSD", "GBPUSD", "USDCHF"),
+        asset_class="FX",
+        default_provider=PROVIDER_BITUNIX_CFD,
+    ),
+    "metals": OutlookBasketDef(
+        label="METALS",
+        symbols=("XAUUSD", "XAGUSD"),
+        asset_class="METALS",
+        default_provider=PROVIDER_BITUNIX_CFD,
+    ),
+    "indices": OutlookBasketDef(
+        label="INDICES",
+        symbols=("NAS100", "US500", "US30"),
+        asset_class="INDICES",
+        default_provider=PROVIDER_BITUNIX_CFD,
+    ),
+}
+
+
+@dataclass(frozen=True)
+class OutlookTargetSpec:
+    """Hasil resolusi target Market Outlook (basket, simbol tunggal, atau daftar kustom)."""
+
+    label: str
+    symbols: tuple[str, ...]
+    asset_class: str
+    resolved_provider: str
+    flowstate_mcp_hint: str
+    is_basket: bool = False
+
+
+_OUTLOOK_METAL_PREFIXES: tuple[str, ...] = ("XAU", "XAG", "GOLD", "SILVER")
+_OUTLOOK_INDEX_PREFIXES: tuple[str, ...] = (
+    "NAS100",
+    "US100",
+    "US500",
+    "SPX500",
+    "US30",
+    "DJ30",
+    "USTEC",
+    "GER40",
+    "DAX",
+)
+_OUTLOOK_CRYPTO_QUOTES: tuple[str, ...] = ("USDT", "USDC", "BUSD")
+
+
+def validate_outlook_horizon(horizon: str | None) -> str:
+    """Validasi dan normalisasi nilai ``--horizon`` (``daily`` atau ``weekly``)."""
+
+    if horizon is None or not str(horizon).strip():
+        return OUTLOOK_HORIZON_DAILY
+    clean = str(horizon).strip().lower()
+    if clean not in OUTLOOK_HORIZONS:
+        allowed = ", ".join(OUTLOOK_HORIZONS)
+        raise ConfigError(
+            f"--horizon must be one of: {allowed} (got '{horizon}')."
+        )
+    return clean
+
+
+def _infer_outlook_asset_class(
+    symbol: str,
+    explicit_provider: str | None,
+) -> tuple[str, str]:
+    """Tebak ``(asset_class, default_provider)`` untuk simbol non-basket."""
+
+    upper = symbol.upper()
+    if upper.startswith(_OUTLOOK_METAL_PREFIXES):
+        return "METALS", PROVIDER_BITUNIX_CFD
+    if upper.startswith(_OUTLOOK_INDEX_PREFIXES):
+        return "INDICES", PROVIDER_BITUNIX_CFD
+    if upper.endswith(_OUTLOOK_CRYPTO_QUOTES) or (
+        explicit_provider is not None and explicit_provider in CRYPTO_FAILOVER_CHAIN
+    ):
+        return "CRYPTO_PERP", PROVIDER_BINANCE
+    return "FX", PROVIDER_BITUNIX_CFD
+
+
+def resolve_outlook_target(
+    raw_target: str,
+    explicit_provider: str | None = None,
+) -> OutlookTargetSpec:
+    """Resolusi target posisional mode Outlook ke :class:`OutlookTargetSpec`."""
+
+    cleaned = (raw_target or "").strip()
+    if not cleaned:
+        baskets = ", ".join(OUTLOOK_ASSET_BASKETS.keys())
+        raise ConfigError(
+            f"Target Market Outlook wajib diisi (basket: {baskets}, simbol tunggal, atau daftar dipisah koma)."
+        )
+
+    if explicit_provider is not None and explicit_provider not in PROVIDERS:
+        raise ConfigError(
+            "--provider must be one of: " + ", ".join(PROVIDERS) + "."
+        )
+
+    basket_key = cleaned.lower()
+    if basket_key in OUTLOOK_ASSET_BASKETS:
+        basket = OUTLOOK_ASSET_BASKETS[basket_key]
+        resolved_provider = explicit_provider or basket.default_provider
+        mcp_hint = (
+            "OPTIONAL"
+            if (
+                basket.asset_class == "CRYPTO_PERP"
+                or resolved_provider in CRYPTO_FAILOVER_CHAIN
+            )
+            else "NONE"
+        )
+        return OutlookTargetSpec(
+            label=basket.label,
+            symbols=basket.symbols,
+            asset_class=basket.asset_class,
+            resolved_provider=resolved_provider,
+            flowstate_mcp_hint=mcp_hint,
+            is_basket=True,
+        )
+
+    # Pisahkan daftar simbol kustom dipisah koma dan deduplikasi sambil menjaga urutan.
+    preserve_case = explicit_provider == PROVIDER_MT5
+    seen: set[str] = set()
+    symbols: list[str] = []
+    for part in cleaned.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        norm = token if preserve_case else token.upper()
+        dedup_key = norm.upper()
+        if dedup_key not in seen:
+            seen.add(dedup_key)
+            symbols.append(norm)
+
+    if not symbols:
+        raise ConfigError(
+            "Target Market Outlook tidak mengandung simbol yang valid."
+        )
+    if len(symbols) > OUTLOOK_MAX_SYMBOLS:
+        raise ConfigError(
+            f"Mode Market Outlook maksimal mendukung {OUTLOOK_MAX_SYMBOLS} simbol per eksekusi "
+            f"(diterima {len(symbols)}: {', '.join(symbols)})."
+        )
+
+    asset_class, inferred_provider = _infer_outlook_asset_class(
+        symbols[0], explicit_provider
+    )
+    resolved_provider = explicit_provider or inferred_provider
+    mcp_hint = (
+        "OPTIONAL"
+        if (
+            asset_class == "CRYPTO_PERP"
+            or resolved_provider in CRYPTO_FAILOVER_CHAIN
+        )
+        else "NONE"
+    )
+    label = symbols[0].upper() if len(symbols) == 1 else "CUSTOM"
+    return OutlookTargetSpec(
+        label=label,
+        symbols=tuple(symbols),
+        asset_class=asset_class,
+        resolved_provider=resolved_provider,
+        flowstate_mcp_hint=mcp_hint,
+        is_basket=False,
+    )
+
 
 def normalize_prompt_mode(mode: str | None) -> str:
     """Normalisasi nilai ``prompt_mode`` ke salah satu dari ``PROMPT_MODES``."""

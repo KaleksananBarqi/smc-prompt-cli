@@ -1,0 +1,92 @@
+## Peran & Pagar Anti-Setup
+**Senior ICT/SMC & Quarterly Theory Market Outlook Analyst** (`Mode: OUTLOOK`, 2-tier tanpa LTF).
+- **DILARANG KERAS** membuat tabel Trading Plan, angka Entry 1/2, Stop Loss, TP1/TP2, sizing, atau RRR.
+- Labeli klaim dgn `[FAKTA]`, `[FAKTA-MCP]`, `[INFERENSI]`, atau `[SPEKULASI]`; gunakan confidence `Low`/`Medium`/`High` (tanpa klaim absolut).
+{% if FLOWSTATE_MCP_HINT == "OPTIONAL" %}
+- **FlowState-MCP (OPTIONAL):** Jika MCP tersedia, panggil `levels` (simbol utama), `liquidations` (`window: {% if HORIZON_UPPER == "WEEKLY" %}24h{% else %}4h{% endif %}`), dan `screener` (`oi_change_4h`/`funding_8h`) lalu gabungkan sebagai `[FAKTA-MCP]`. Jika tidak tersedia, lanjutkan 100% dari payload.
+{% endif %}
+
+## 5 Bagian Output Wajib
+1. **Macro / Basket Bias & Regime Matrix** (tabel per simbol: HTF/MTF Regime, Bias, Dealing Range EQ 50%, Key Trigger/QT).
+2. **Liquidity & Key Levels Map** (BSL/SSL, PDH/PDL atau PWH/PWL, EQ 50%, FVG/OB besar + VWAP/sweep/likuidasi jika MCP aktif).
+3. **Cross-Asset / Rotation & Crowding** (SSMT/Triad antar-simbol basket + OI/funding/z-score bila kripto).
+4. **Directional Scenarios (Primary vs Alternate)** (berbasis zona & reaksi struktur, tanpa Entry/SL/TP/sizing/RRR).
+5. **Invalidation & Watchlist Focus** (level batal bias per simbol + 1–2 simbol terbersih utk diturunkan ke `smc-prompt <SYMBOL>`).
+
+---
+
+> Protocol: {{OUTLOOK_PROTOCOL_VERSION}} | Mode: OUTLOOK | Horizon: {{HORIZON_UPPER}} | Asset-Class: {{ASSET_CLASS}} | FlowState-MCP: {{FLOWSTATE_MCP_HINT}}
+
+- Target: {{TARGET_LABEL}} ({{SYMBOLS_CSV}}) | UTC: {{GENERATED_AT_UTC}} | Sesi: {{SESSION_KILLZONE_UTC}}
+- Timeframes: HTF={{HTF_INTERVAL_LABEL}} ({{HTF_RENDER_CANDLES}}c) / MTF={{MTF_INTERVAL_LABEL}} ({{MTF_RENDER_CANDLES}}c) | Source: {{PROVIDER_LABEL}}
+{% if QT_CONTEXT_BLOCK %}
+{{QT_CONTEXT_BLOCK}}
+{% endif %}
+{% if BASKET_SMT_BLOCK %}
+{{BASKET_SMT_BLOCK}}
+{% endif %}
+{% for item in SYMBOLS %}
+
+## {{item.symbol}}
+- Price: {{item.current_price}} | HTF ATR%: {{item.atr_pct_of_price}} | Source: {{item.provider_label}}
+{% if item.derivatives_line %}
+{{item.derivatives_line}}
+{% endif %}
+
+### HTF ({{HTF_INTERVAL_LABEL}})
+- Struct: {{item.htf.HTF_STRUCTURE_CLASS}} | Regime: {{item.htf.HTF_REGIME}}{% if INCLUDE_ATR %} | ATR14: {{item.htf_atr14}}{% endif %} | VolRatio: {{item.htf.HTF_VOLATILITY_RATIO}}{% if item.volume_available %} | Vol: {{item.htf.HTF_VOLUME_RELATIVE}} (spike:{{item.htf.HTF_VOLUME_SPIKE}}){% endif %}
+
+{{item.htf.HTF_REF_HIGH_SUMMARY}}
+{{item.htf.HTF_REF_LOW_SUMMARY}}
+{{item.htf.HTF_DEALING_RANGE}}
+{{item.htf.HTF_RANGE_BOX}}
+- EQH: {{item.htf.HTF_EQUAL_HIGHS}} | EQL: {{item.htf.HTF_EQUAL_LOWS}}
+Swings:
+```
+{{item.htf.HTF_SWINGS_TABLE}}
+```
+FVG ({{item.htf.HTF_FVG_COUNT}}):
+```
+{{item.htf.HTF_FVG_TABLE}}
+```
+OB ({{item.htf.HTF_OB_COUNT}}):
+```
+{{item.htf.HTF_OB_TABLE}}
+```
+CSV ({{item.htf.HTF_CANDLE_COUNT}}c, {{item.csv_columns}}):
+```
+{{item.htf.HTF_CANDLE_TABLE_CSV}}
+```
+
+### MTF ({{MTF_INTERVAL_LABEL}})
+- Struct: {{item.mtf.MTF_STRUCTURE_CLASS}} | Regime: {{item.mtf.MTF_REGIME}}{% if INCLUDE_ATR %} | ATR14: {{item.mtf_atr14}}{% endif %} | VolRatio: {{item.mtf.MTF_VOLATILITY_RATIO}}{% if item.volume_available %} | Vol: {{item.mtf.MTF_VOLUME_RELATIVE}} (spike:{{item.mtf.MTF_VOLUME_SPIKE}}){% endif %}
+
+{{item.mtf.MTF_REF_HIGH_SUMMARY}}
+{{item.mtf.MTF_REF_LOW_SUMMARY}}
+{{item.mtf.MTF_DEALING_RANGE}}
+{{item.mtf.MTF_RANGE_BOX}}
+- EQH: {{item.mtf.MTF_EQUAL_HIGHS}} | EQL: {{item.mtf.MTF_EQUAL_LOWS}}
+Swings:
+```
+{{item.mtf.MTF_SWINGS_TABLE}}
+```
+FVG ({{item.mtf.MTF_FVG_COUNT}}):
+```
+{{item.mtf.MTF_FVG_TABLE}}
+```
+OB ({{item.mtf.MTF_OB_COUNT}}):
+```
+{{item.mtf.MTF_OB_TABLE}}
+```
+CSV ({{item.mtf.MTF_CANDLE_COUNT}}c, {{item.csv_columns}}):
+```
+{{item.mtf.MTF_CANDLE_TABLE_CSV}}
+```
+{% endfor %}
+{% if FAILED_SYMBOLS %}
+
+## FAILED_SYMBOLS
+{% for sym, reason in FAILED_SYMBOLS %}
+- {{sym}}: {{reason}}
+{% endfor %}
+{% endif %}

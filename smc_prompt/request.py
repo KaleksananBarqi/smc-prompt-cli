@@ -14,7 +14,7 @@ from typing import Literal
 from . import config as cfg
 from .provider_factory import ProviderCredentials
 
-AcquisitionMode = Literal["prompt", "validate_setup", "candles_only"]
+AcquisitionMode = Literal["prompt", "validate_setup", "candles_only", "outlook"]
 
 
 @dataclass(frozen=True)
@@ -93,6 +93,12 @@ class RunRequest:
     prompt_mode: str | None = None
     #: True bila pengguna secara eksplisit mengisi --validate-candles agar tidak tertimpa window compact.
     validate_candles_explicit: bool = False
+    #: Aktifkan mode Market Outlook (--outlook / --otl) tanpa setup eksekusi.
+    outlook: bool = False
+    #: Horizon Market Outlook ('daily' atau 'weekly').
+    horizon: str = cfg.OUTLOOK_HORIZON_DAILY
+    #: True bila --provider diberikan secara eksplisit agar tidak ditimpa auto-provider basket.
+    provider_explicit: bool = False
 
     @property
     def effective_mode(self) -> AcquisitionMode:
@@ -102,6 +108,8 @@ class RunRequest:
             return "candles_only"
         if self.validate_setup:
             return "validate_setup"
+        if self.outlook:
+            return "outlook"
         return "prompt"
 
     @property

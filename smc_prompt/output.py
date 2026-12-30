@@ -46,21 +46,27 @@ def make_output_path(
     *,
     is_review: bool = False,
     is_validation: bool = False,
+    is_outlook: bool = False,
+    outlook_horizon: str | None = None,
 ) -> Path:
-    """``<output_dir>/<SYMBOL>-[REVIEW-|VALIDATION-]<YYYY-MM-DD-HH-MM-SS-UTC>.md``.
+    """``<output_dir>/<SYMBOL>-[REVIEW-|VALIDATION-|OUTLOOK-<HORIZON>-]<YYYY-MM-DD-HH-MM-SS-UTC>.md``.
 
     The stamp is always normalized to UTC and uses hyphen separators (no
     colons), so the filename is filesystem-safe on Windows and POSIX. Example:
     ``EURUSD-2026-09-14-06-06-32-UTC.md`` or
     ``EURUSD-REVIEW-2026-09-14-06-06-32-UTC.md`` or
-    ``EURUSD-VALIDATION-2026-09-14-06-06-32-UTC.md``.
+    ``EURUSD-VALIDATION-2026-09-14-06-06-32-UTC.md`` or
+    ``CRYPTO-OUTLOOK-DAILY-2026-12-30-12-00-00-UTC.md``.
     """
 
     # Sanitize the symbol to prevent path traversal
     safe_symbol = symbol.replace("/", "_").replace("\\", "_")
 
     stamp = cfg.fmt_output_stamp_hyphen(moment)
-    if is_validation:
+    if is_outlook:
+        horizon_tag = (outlook_horizon or cfg.OUTLOOK_HORIZON_DAILY).upper()
+        prefix = f"{safe_symbol.upper()}-OUTLOOK-{horizon_tag}"
+    elif is_validation:
         prefix = f"{safe_symbol.upper()}-VALIDATION"
     elif is_review:
         prefix = f"{safe_symbol.upper()}-REVIEW"
@@ -106,6 +112,8 @@ def deliver(
     moment: datetime | None = None,
     is_review: bool = False,
     is_validation: bool = False,
+    is_outlook: bool = False,
+    outlook_horizon: str | None = None,
 ) -> DeliveryResult:
     """Write the text to a ``.md`` file, then best-effort copy to clipboard."""
 
@@ -115,6 +123,8 @@ def deliver(
         moment or datetime.now(timezone.utc),
         is_review=is_review,
         is_validation=is_validation,
+        is_outlook=is_outlook,
+        outlook_horizon=outlook_horizon,
     )
     write_output_file(path, text)
 

@@ -88,6 +88,8 @@ class ExecutionPlan:
     resolved_order_status: str | None
     loaded_qt_bridge: QtBridgeState | None
     qt_bridge_load_warnings: tuple[str, ...]
+    outlook_target: cfg.OutlookTargetSpec | None = None
+    outlook_horizon: str | None = None
 
 
 @dataclass(frozen=True)
@@ -252,6 +254,68 @@ def prepare_plan(request: RunRequest) -> ExecutionPlan:
     eff_validate_candles = request.validate_candles
     if request.candles_only and request.validate_setup:
         raise ConfigError("Cannot specify both --candles-only and --validate-setup.")
+    if request.outlook and (request.candles_only or request.validate_setup):
+        raise ConfigError(
+            "Cannot combine --outlook with --validate-setup or --candles-only/--review."
+        )
+
+    outlook_target: cfg.OutlookTargetSpec | None = None
+    outlook_horizon: str | None = None
+    eff_provider = request.provider
+    eff_symbol = request.symbol
+    eff_htf_render: int | object = cfg.UNSET
+    eff_mtf_render: int | object = cfg.UNSET
+
+    if request.outlook:
+        outlook_horizon = cfg.validate_outlook_horizon(request.horizon)
+        if request.prompt_mode is not None:
+            explicit_mode = cfg.normalize_prompt_mode(request.prompt_mode)
+            if explicit_mode == cfg.PROMPT_MODE_FULL:
+                raise ConfigError(
+                    "Mode Market Outlook (--outlook) hanya mendukung --prompt-mode "
+                    "payload-only (default) atau compact."
+                )
+            resolved_prompt_mode = explicit_mode
+        else:
+            raw_env_mode = env_value(PROMPT_MODE_ENV)
+            env_mode = cfg.normalize_prompt_mode(raw_env_mode) if raw_env_mode else None
+            resolved_prompt_mode = (
+                cfg.PROMPT_MODE_PAYLOAD_ONLY
+                if (env_mode is None or env_mode == cfg.PROMPT_MODE_FULL)
+                else env_mode
+            )
+
+        explicit_prov = (
+            request.provider
+            if (request.provider_explicit or request.provider != cfg.PROVIDER_BINANCE)
+            else None
+        )
+        outlook_target = cfg.resolve_outlook_target(
+            request.symbol, explicit_provider=explicit_prov
+        )
+        eff_provider = outlook_target.resolved_provider
+        eff_symbol = outlook_target.label
+
+        h_htf, h_mtf = cfg.OUTLOOK_HORIZON_INTERVALS[outlook_horizon]
+        eff_htf = h_htf if request.htf_interval is cfg.UNSET else str(request.htf_interval)
+        eff_mtf = h_mtf if request.mtf_interval is cfg.UNSET else str(request.mtf_interval)
+        if eff_htf == eff_mtf:
+            raise ConfigError(
+                "Pada mode Outlook, --htf-interval dan --mtf-interval harus berbeda "
+                f"(got htf={eff_htf}, mtf={eff_mtf})."
+            )
+        # Pilih interval LTF dummy distinct agar build_config() tetap lolos validasi 3 tier.
+        for candidate_ltf in ("15m", "5m", "1m", "30m", "2h"):
+            if candidate_ltf not in (eff_htf, eff_mtf):
+                eff_ltf = candidate_ltf
+                break
+
+        eff_htf_render = (
+            request.htf_candles if request.full_candles else cfg.OUTLOOK_HTF_RENDER_CANDLES
+        )
+        eff_mtf_render = (
+            request.mtf_candles if request.full_candles else cfg.OUTLOOK_MTF_RENDER_CANDLES
+        )
 
     resolved_entry1 = request.resolved_entry1
     resolved_tp1 = request.resolved_tp1
@@ -345,8 +409,10 @@ def prepare_plan(request: RunRequest) -> ExecutionPlan:
     )
     resolved_request = replace(
         request,
+        provider=eff_provider,
         prompt_mode=resolved_prompt_mode,
         validate_candles=eff_validate_candles,
+        horizon=outlook_horizon if outlook_horizon is not None else request.horizon,
         credentials=ProviderCredentials(
             twelvedata_key=key,
             oanda_token=token,
@@ -359,12 +425,14 @@ def prepare_plan(request: RunRequest) -> ExecutionPlan:
     )
 
     config = cfg.build_config(
-        request.symbol,
-        preset=request.preset,
+        eff_symbol,
+        preset=None if request.outlook else request.preset,
         htf_candles=request.htf_candles,
         mtf_candles=request.mtf_candles,
         ltf_candles=request.ltf_candles,
         full_candles=request.full_candles,
+        htf_render_candles=eff_htf_render,
+        mtf_render_candles=eff_mtf_render,
         prompt_mode=resolved_prompt_mode,
         swing_lookback=request.swing_lookback,
         distance_reference=request.distance_reference,
@@ -375,7 +443,7 @@ def prepare_plan(request: RunRequest) -> ExecutionPlan:
         output_dir=request.output_dir,
         max_prompt_bytes=request.max_prompt_bytes,
         base_urls=request.base_urls,
-        provider=request.provider,
+        provider=eff_provider,
     )
 
     offline_htf, offline_mtf, offline_ltf = resolve_input_files(
@@ -409,6 +477,8 @@ def prepare_plan(request: RunRequest) -> ExecutionPlan:
         resolved_order_status=resolved_order_status,
         loaded_qt_bridge=loaded_qt_bridge,
         qt_bridge_load_warnings=tuple(qt_bridge_load_warnings),
+        outlook_target=outlook_target,
+        outlook_horizon=outlook_horizon,
     )
 
 
@@ -912,7 +982,37 @@ def execute_plan(
     warn_callback: Callable[[str], None] | None = None,
     info_callback: Callable[[str], None] | None = None,
 ) -> PipelineOutput:
-    """Jalankan akuisisi, analisis, QT context/bridge, dan render lintas 3 mode."""
+    """Jalankan akuisisi, analisis, QT context/bridge, dan render lintas 4 mode."""
+
+    if plan.request.outlook:
+        from .outlook_pipeline import acquire_outlook_basket, render_outlook_prompt
+
+        assert plan.outlook_target is not None
+        assert plan.outlook_horizon is not None
+        basket_snapshot = acquire_outlook_basket(
+            plan.outlook_target,
+            plan.config,
+            request=plan.request,
+            horizon=plan.outlook_horizon,
+            loaded_qt_bridge=plan.loaded_qt_bridge,
+            qt_bridge_load_warnings=plan.qt_bridge_load_warnings,
+            source_factory=source_factory or build_provider_fetcher,
+            status_callback=status_callback,
+            warn_callback=warn_callback,
+            info_callback=info_callback,
+        )
+        rendered_text = render_outlook_prompt(basket_snapshot, plan.config)
+        for note in prompt_size_notes(rendered_text, plan.config):
+            if warn_callback is not None:
+                warn_callback(note)
+        return PipelineOutput(
+            text=rendered_text,
+            mode="outlook",
+            config=plan.config,
+            generated_at=basket_snapshot.generated_at,
+            warnings=basket_snapshot.warnings,
+            exported_qt_paths=basket_snapshot.exported_qt_paths,
+        )
 
     acquirer = snapshot_acquirer or acquire_market_snapshot
     snapshot = acquirer(
