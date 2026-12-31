@@ -296,6 +296,22 @@ def test_outlook_renderer_with_outlook_state_inline_and_warnings(tmp_path: Path)
     eth_section = text.split("## ETHUSDT", 1)[1]
     assert "Prior Outlook (" not in eth_section
 
+    # Verifikasi mode compact juga menyisipkan Prior Outlook tepat di bawah ## BTCUSDT.
+    plan_compact = prepare_plan(
+        RunRequest(
+            symbol="crypto",
+            outlook=True,
+            horizon="daily",
+            prompt_mode="compact",
+            outlook_state=str(state_file),
+        )
+    )
+    compact_text = render_outlook_prompt(snapshot, plan_compact.config)
+    compact_btc = compact_text.split("## BTCUSDT", 1)[1].split("## ETHUSDT", 1)[0]
+    assert "- Prior Outlook (2026-12-30 05:30Z, bias: bullish):" in compact_btc
+    assert compact_btc.index("Prior Outlook") < compact_btc.index("### HTF")
+    assert "Prior Outlook (" not in compact_text.split("## ETHUSDT", 1)[1]
+
     # State tanpa simbol yang cocok memunculkan 1 warning ringan.
     unmatched_file = tmp_path / "fx_only.json"
     unmatched_file.write_text(

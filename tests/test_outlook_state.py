@@ -231,6 +231,10 @@ def test_horizon_mismatch_emits_warning_but_loads(tmp_path: Path) -> None:
         (lambda d: d["symbols"]["BTCUSDT"]["levels"][0].update({"touch_count": True}), "boolean"),
         (lambda d: d["symbols"]["BTCUSDT"]["levels"][0].update({"touch_count": 1.5}), "touch_count"),
         (lambda d: d["symbols"]["BTCUSDT"]["levels"][0].update({"close_timeframe": 60}), "close_timeframe"),
+        (lambda d: d.update({"symbols": []}), "symbols"),
+        (lambda d: d.update({"symbols": False}), "symbols"),
+        (lambda d: d["symbols"]["BTCUSDT"].update({"levels": {}}), "levels"),
+        (lambda d: d["symbols"]["BTCUSDT"].update({"levels": False}), "levels"),
     ],
 )
 def test_validation_errors_raise_config_error(

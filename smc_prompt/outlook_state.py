@@ -420,7 +420,9 @@ def _load_outlook_state_with_status(
                 f"Horizon outlook state ('{horizon}') berbeda dengan horizon run saat ini ('{exp_clean}')."
             )
 
-    raw_symbols = data.get("symbols") or {}
+    raw_symbols = data.get("symbols")
+    if raw_symbols is None:
+        raw_symbols = {}
     if not isinstance(raw_symbols, Mapping):
         raise ConfigError(
             "Field 'symbols' pada outlook state harus berupa objek JSON."
@@ -441,7 +443,9 @@ def _load_outlook_state_with_status(
             allowed=VALID_PRIOR_BIASES,
             allow_none=True,
         )
-        raw_levels = raw_sym.get("levels") or []
+        raw_levels = raw_sym.get("levels")
+        if raw_levels is None:
+            raw_levels = []
         if not isinstance(raw_levels, list):
             raise ConfigError(
                 f"Field 'symbols.{sym_name}.levels' pada outlook state harus berupa array JSON."
@@ -549,6 +553,23 @@ def _fmt_event_ts(moment_utc: datetime, *, ref_outlook_utc: datetime) -> str:
     return ev_utc.strftime("%m-%d %H:%MZ")
 
 
+def _format_touched_segment(
+    level: TrackedLevelEvent,
+    *,
+    ref_outlook_utc: datetime,
+) -> str:
+    """Format segmen jejak sentuhan (``touched [@ ts] [(Nx)]``)."""
+
+    parts = ["touched"]
+    if level.first_touched_at_utc is not None:
+        parts.append(
+            f"@ {_fmt_event_ts(level.first_touched_at_utc, ref_outlook_utc=ref_outlook_utc)}"
+        )
+    if level.touch_count > 1:
+        parts.append(f"({level.touch_count}x)")
+    return " ".join(parts)
+
+
 def _format_level_status(
     level: TrackedLevelEvent,
     *,
@@ -560,26 +581,14 @@ def _format_level_status(
         return "untested"
 
     if level.status == "touched":
-        parts = ["touched"]
-        if level.first_touched_at_utc is not None:
-            parts.append(
-                f"@ {_fmt_event_ts(level.first_touched_at_utc, ref_outlook_utc=ref_outlook_utc)}"
-            )
-        if level.touch_count > 1:
-            parts.append(f"({level.touch_count}x)")
-        return " ".join(parts)
+        return _format_touched_segment(level, ref_outlook_utc=ref_outlook_utc)
 
     # Status closed_through: tampilkan jejak sentuhan bila tersedia.
     segments: list[str] = []
     if level.first_touched_at_utc is not None or level.touch_count > 0:
-        touch_parts = ["touched"]
-        if level.first_touched_at_utc is not None:
-            touch_parts.append(
-                f"@ {_fmt_event_ts(level.first_touched_at_utc, ref_outlook_utc=ref_outlook_utc)}"
-            )
-        if level.touch_count > 1:
-            touch_parts.append(f"({level.touch_count}x)")
-        segments.append(" ".join(touch_parts))
+        segments.append(
+            _format_touched_segment(level, ref_outlook_utc=ref_outlook_utc)
+        )
 
     close_parts = ["closed_through"]
     if level.closed_through_at_utc is not None:

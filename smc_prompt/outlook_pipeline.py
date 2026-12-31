@@ -419,6 +419,11 @@ def acquire_outlook_basket(
     anchor = successful[0]
 
     # Integrasi read-only state kejadian level dari Outlook sebelumnya (--outlook-state).
+    def _emit_warning(msg: str) -> None:
+        warnings.append(msg)
+        if warn_callback is not None:
+            warn_callback(msg)
+
     if request.outlook_state:
         loaded_state, load_warns = load_outlook_state_json(
             request.outlook_state,
@@ -426,9 +431,7 @@ def acquire_outlook_basket(
             expected_horizon=horizon,
         )
         for st_warn in load_warns:
-            warnings.append(st_warn)
-            if warn_callback is not None:
-                warn_callback(st_warn)
+            _emit_warning(st_warn)
         if loaded_state is not None:
             matched_count = 0
             enriched: list[OutlookSymbolSnapshot] = []
@@ -442,9 +445,7 @@ def acquire_outlook_basket(
                     price_format=snap.price_format,
                 )
                 for st_warn in state_warns:
-                    warnings.append(st_warn)
-                    if warn_callback is not None:
-                        warn_callback(st_warn)
+                    _emit_warning(st_warn)
                 enriched.append(
                     replace(snap, prior_state_block=state_block)
                     if state_block
@@ -452,13 +453,10 @@ def acquire_outlook_basket(
                 )
             successful = enriched
             if matched_count == 0:
-                no_match_msg = (
+                _emit_warning(
                     f"Tidak ada simbol pada basket '{target_spec.label}' yang cocok "
                     f"dengan isi outlook state '{request.outlook_state}'."
                 )
-                warnings.append(no_match_msg)
-                if warn_callback is not None:
-                    warn_callback(no_match_msg)
 
     # Konteks Quarterly Theory dari simbol jangkar pertama.
     qt_context_block = ""

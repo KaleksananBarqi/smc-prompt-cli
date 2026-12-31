@@ -215,15 +215,6 @@ def _print_resolved_settings(plan: ExecutionPlan) -> None:
             f"[{PROG}] prompt_mode={config.prompt_mode}",
             f"[{PROG}] output_dir={config.output_dir} stdout={request.print_stdout}",
         ]
-        if request.outlook_state:
-            state_status, state_warns = inspect_outlook_state_status(
-                request.outlook_state,
-                now_utc=datetime.now(timezone.utc),
-                expected_horizon=horizon_val,
-            )
-            lines.append(f"[{PROG}] outlook_state={request.outlook_state} ({state_status})")
-            for st_warn in state_warns:
-                lines.append(f"[{PROG}] WARN: {st_warn}")
         for line in lines:
             click.echo(line, err=True)
         return
