@@ -30,6 +30,7 @@ Diturunkan dari [`smc_prompt/cli.py`](../../smc_prompt/cli.py) dan [`smc_prompt/
 | `--no-frontmatter` | flag | off | Menanggalkan YAML frontmatter saat memakai `--export-skill` (cocok untuk Custom Gem / Claude Project / Custom GPT). |
 | `--outlook` / `--otl` | flag | off | Mode Market Outlook 2-tier (`HTF+MTF`, tanpa LTF dan tanpa tabel setup). Menerima basket (`crypto`, `fx`, `metals`, `indices`), simbol tunggal, atau daftar kustom dipisah koma (maks 5 simbol). Default `--prompt-mode payload-only` (opsi mandiri `compact`; `full` ditolak). |
 | `--horizon` | `daily` \| `weekly` | `daily` | Horizon untuk mode Market Outlook: `daily` (`1d + 1h`) atau `weekly` (`1w + 1d`). Dapat di-override via `--htf-interval` / `--mtf-interval`. |
+| `--outlook-state` | `path` (file JSON) | `None` | Khusus mode `--outlook` (tanpa env var global). Membaca state kejadian level Outlook sebelumnya (`smc_outlook_state.v1`) secara *read-only* sebagai `[FAKTA-STATE]` per simbol. *Fail-safe*: file belum ada / kedaluwarsa (`>36h` daily, `>9d` weekly) dilewati dengan warning `stderr`; deviasi harga `>50%` di-skip per-level; JSON rusak/skema salah gagal dengan exit `2`. |
 | `--base-url` | `str` (URL) | `None` | Override host REST Binance (dicoba pertama, tetap dengan failover). |
 | `--output-dir` | `path` (folder) | `output` | Direktori penyimpanan berkas prompt `.md`. |
 | `--stdout` | flag | off | Selain menulis berkas `.md`, cetak juga isi prompt ke stdout. |
@@ -124,11 +125,12 @@ smc-prompt -i
 
 # Market Outlook (2-tier, default payload-only, auto-provider per basket)
 smc-prompt crypto --otl --horizon daily
+smc-prompt crypto --otl --horizon daily --outlook-state state/crypto.json --stdout
+smc-prompt crypto --otl --dry-run --outlook-state state/crypto.json
 smc-prompt fx --otl --horizon weekly
 smc-prompt metals --otl --dry-run
 smc-prompt BTCUSDT,ETHUSDT --otl --prompt-mode compact
 smc-prompt --export-skill ~/.agents/skills/smc-outlook/SKILL.md --outlook
-```
 
 # Default intraday (1d / 1h / 15m) pada BTCUSDT dengan failover crypto otomatis
 smc-prompt BTCUSDT

@@ -83,7 +83,8 @@ Mode Outlook dirancang untuk membaca bias, peta likuiditas, rotasi/crowding, dan
   - Mendukung juga simbol tunggal maupun daftar kustom dipisah koma (maksimal 5 simbol) dengan *graceful degradation* per simbol.
 - **Horizon 2-tier (tanpa LTF):** `--horizon daily` (`1d + 1h`, default) atau `--horizon weekly` (`1w + 1d`), bisa di-override dengan `--htf-interval` / `--mtf-interval`.
 - **Default `payload-only`:** CSV diringkas ke `HTF=6c` / `MTF=10c` (fetch window kalkulasi tetap penuh `90/186`), opsi mandiri `--prompt-mode compact` (mode `full` ditolak pada Outlook).
-- **FlowState Vault MCP-Optional:** Pada kripto perpetual (`FlowState-MCP: OPTIONAL`), skill `smc-outlook` otomatis memperkaya analisis via `levels`, `liquidations`, dan `screener` saat MCP tersedia di Agent, namun tetap bekerja 100% mandiri tanpa MCP maupun di kelas aset TradFi.
+- **Konteks Lintas-Hari (`--outlook-state`) & Tradability Verdict:** Baca file JSON `smc_outlook_state.v1` secara *read-only* sebagai `[FAKTA-STATE]` per simbol agar Outlook tidak lupa kejadian level kemarin. Skill `smc-outlook` juga menyertakan **Tradability Verdict** (`ACTIVE` | `SELECTIVE` | `STAND ASIDE — Tutup Laptop`), dengan izin eksplisit merekomendasikan **0 simbol** saat kondisi pasar tidak layak ditradingkan.
+- **FlowState Vault MCP-Optional:** Pada kripto perpetual (`FlowState-MCP: OPTIONAL`), skill `smc-outlook` otomatis memperkaya simbol jangkar via **`coin`** (satu call mencakup `levels` + `volume_zscore_*` + `taker_delta_*` + `oi_change_4h_pct` + `liq_*`), ditambah `liquidations` dan `screener` saat MCP tersedia di Agent, namun tetap bekerja 100% mandiri tanpa MCP maupun di kelas aset TradFi.
 
 ```bash
 # Ekspor skill kanonis smc-outlook
@@ -91,11 +92,75 @@ smc-prompt --export-skill ~/.agents/skills/smc-outlook/SKILL.md --outlook
 
 # Jalankan Outlook harian/mingguan
 smc-prompt crypto --otl --horizon daily
+smc-prompt crypto --otl --horizon daily --outlook-state state/crypto.json --stdout
 smc-prompt fx --otl --horizon weekly
 smc-prompt BTCUSDT,ETHUSDT --otl --prompt-mode compact
 ```
 
 Salinan siap pakai juga tersedia di [`integrations/skill/smc-outlook/SKILL.md`](integrations/skill/smc-outlook/SKILL.md).
+
+## Integrasi AI Harness & Automation (Outlook + Level State)
+
+Bagian ini dirancang agar langsung *actionable* saat dibaca oleh AI harness (mis. cron harian + bot pemantau harga publik 0-token).
+
+### Alur 3 Langkah (0-Token Polling + Context-Aware Outlook)
+
+1. **Tarik payload Outlook dengan state sebelumnya:**
+   ```bash
+   smc-prompt crypto --otl --horizon daily --outlook-state state/crypto.json --stdout
+   ```
+   *(Pre-flight tanpa jaringan: tambahkan `--dry-run` untuk memeriksa status file state `ok` | `missing` | `expired`.)*
+2. **Terbitkan Outlook & tulis file state `smc_outlook_state.v1`:** AI harness menilai *Tradability Verdict* (`ACTIVE` | `SELECTIVE` | `STAND ASIDE — Tutup Laptop`), mempublikasikan ringkasan outlook, lalu menulis/menimpa `state/crypto.json` berisi level kunci final (`INVALIDATION`, `BSL`, `SSL`, `EQ`, dll.).
+3. **Polling harga gratis (0 token LLM):** Script pemantau harga publik memperbarui `status` (`untested` → `touched` → `closed_through`), `touch_count`, serta timestamp UTC secara lokal, dan hanya membangunkan AI harness ketika level penting tersentuh/tertembus.
+
+### Kontrak Minimal `smc_outlook_state.v1`
+
+```json
+{
+  "schema_version": "smc_outlook_state.v1",
+  "target": "crypto",
+  "horizon": "daily",
+  "outlook_at_utc": "2026-12-30T05:30:00Z",
+  "expires_at_utc": "2026-12-31T17:30:00Z",
+  "symbols": {
+    "BTCUSDT": {
+      "prior_bias": "bullish",
+      "levels": [
+        {
+          "kind": "INVALIDATION",
+          "price": "49627",
+          "direction": "below",
+          "watch_mode": "close",
+          "close_timeframe": "1h",
+          "status": "untested",
+          "touch_count": 0,
+          "first_touched_at_utc": null,
+          "closed_through_at_utc": null,
+          "note": "batal bias bullish"
+        }
+      ]
+    }
+  }
+}
+```
+
+### Aturan Wajib untuk AI Harness
+
+- **Format angka internasional (WAJIB):** `price` harus angka JSON atau string angka tanpa pemisah ribuan (`"49627"` atau `"49627.5"`, **bukan** `"49.627"` atau `"49,627"`). CLI akan menolak level yang terpaut `>50%` dari harga sekarang beserta warning `stderr`.
+- **TTL & `expires_at_utc`:** Selalu isi `expires_at_utc` (ISO-8601 UTC berakhiran `Z`). Jika kosong, CLI memakai fallback `36 jam` (`daily`) atau `9 hari` (`weekly`) sejak `outlook_at_utc`.
+- **Pemisahan status faktual vs notifikasi:** `status` hanya boleh `untested` | `touched` | `closed_through`. Field operasional milik script pemantau (mis. `notified`, `notified_at_utc`, `last_checked_at_utc`) **aman disimpan** di objek yang sama karena diabaikan secara senyap oleh CLI.
+- **Enum & batas ringkas:** `kind` ∈ `BSL`, `SSL`, `EQ`, `PDH`, `PDL`, `PWH`, `PWL`, `RANGE_HIGH`, `RANGE_LOW`, `FVG`, `OB`, `VWAP`, `INVALIDATION`, `OTHER`; `direction` ∈ `above` | `below`; `watch_mode` ∈ `touch` | `close`; `prior_bias` ∈ `bullish` | `bearish` | `neutral` | `null`; `note` dipangkas otomatis maks. 60 karakter; maks. 10 level per simbol; ukuran file maks. 256 KB.
+- **Perilaku *fail-safe* ramah cron:**
+  - File belum ada (`missing`) atau kedaluwarsa (`expired`) → *graceful skip* + warning `stderr` (exit `0`).
+  - JSON rusak / `schema_version` salah / tipe invalid → gagal keras `ConfigError` (exit `2`) agar bug format harness langsung terdeteksi.
+  - Pencocokan simbol mendukung normalisasi otomatis (`BTC` ↔ `BTCUSDT`, `ETHUSDT.P` ↔ `ETHUSDT`).
+- **Flag khusus CLI:** `--outlook-state` tidak memiliki environment variable global agar state tidak bocor antar basket.
+
+### Contoh Cron Harian (Linux)
+
+```cron
+30 5 * * * cd /path/to/smc-prompt-cli && .venv/bin/smc-prompt crypto --otl --horizon daily --outlook-state state/crypto.json --stdout > /tmp/outlook_payload.md 2>> /tmp/outlook_cron.log
+```
 
 ## Mode Hemat Token (`compact` & `payload-only`) + `SKILL.md`
 
@@ -158,7 +223,7 @@ Kripto publik dan `bitunix-cfd` tidak memerlukan konfigurasi apa pun. Untuk prov
 | [`docs/guides/quarterly-theory-and-pinets.md`](docs/guides/quarterly-theory-and-pinets.md) | Tabel konversi NY/UTC/WIB (DST), jam terbaik per preset, Multi-Asset Auto-SSMT/Triad, & indikator `QuarterlyTheory.pine` |
 | [`docs/guides/offline-csv.md`](docs/guides/offline-csv.md) | Skema CSV lokal, aturan deterministik offline, & contoh `--input-csv` / `--smt-csv` |
 | [`docs/guides/development-and-internals.md`](docs/guides/development-and-internals.md) | Struktur modul `smc_prompt/`, konstanta `config.py`, ringkasan algoritma Layer A, `pytest`, & golden fixture |
-| [`docs/DESIGN_SPEC.md`](docs/DESIGN_SPEC.md) · [`docs/adr/`](docs/adr/) · [`GLOSSARY.md`](GLOSSARY.md) | Spesifikasi desain beku, Architecture Decision Records (ADR-0001–0011), & kamus domain |
+| [`docs/DESIGN_SPEC.md`](docs/DESIGN_SPEC.md) · [`docs/adr/`](docs/adr/) · [`GLOSSARY.md`](GLOSSARY.md) | Spesifikasi desain beku, Architecture Decision Records (ADR-0001–0013), & kamus domain |
 
 ## Exit Codes
 

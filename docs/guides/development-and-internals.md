@@ -26,6 +26,8 @@ smc_prompt/
 ├── mt5_source.py          # data source MetaTrader 5 Lokal berbasis file bridge
 ├── ny_session.py          # kalender sesi NY (DST-aware), Killzone, Silver Bullet, Chaos guard
 ├── oanda_source.py        # data source OANDA v20 (XAU_USD, H4 native, flag `complete`)
+├── outlook_pipeline.py    # akuisisi multi-simbol 2-tier & renderer mode Market Outlook
+├── outlook_state.py       # parser, validator, & renderer read-only smc_outlook_state.v1
 ├── output.py              # tulis berkas .md + salin clipboard (best-effort)
 ├── pipeline.py            # orkestrasi pipeline eksekusi (prepare_plan, execute_plan) lintas 3 mode
 ├── provider_base.py       # scaffolding provider bersama: ProviderHttp, MarketDataSource
@@ -46,6 +48,9 @@ smc_prompt/
 ├── twelvedata_source.py   # data source Twelve Data (XAU/USD, 4h native)
 └── templates/
     ├── analyst_skill_template.md.j2    # single source of truth SKILL.md
+    ├── outlook_compact.j2              # template Market Outlook ringkas mandiri
+    ├── outlook_payload_only.j2         # payload Market Outlook murni untuk smc-outlook
+    ├── outlook_skill_template.md.j2    # single source of truth skill smc-outlook
     ├── prompt_template.j2              # template prompt SMC/ICT v2 (byte-frozen, full)
     ├── prompt_template_compact.j2      # template ringkas + conditional regime pruning
     ├── prompt_template_payload_only.j2 # payload data pasar murni untuk SKILL.md
@@ -56,11 +61,13 @@ integrations/
 ├── calendar/              # berkas .ics jadwal killzone & Quarterly Theory
 ├── mt5/SmcPromptBridge.mq5
 ├── pinescript/QuarterlyTheory.pine
-└── skill/smc-analyst/SKILL.md
+└── skill/
+    ├── smc-analyst/SKILL.md
+    └── smc-outlook/SKILL.md
 
 docs/
 ├── DESIGN_SPEC.md         # spesifikasi desain beku
-├── adr/                   # Architecture Decision Records (0001–0011+)
+├── adr/                   # Architecture Decision Records (0001–0013)
 ├── agents/                # panduan agen AI (domain, issue tracker, triage labels)
 ├── guides/                # panduan pengguna detail
 ├── plans/                 # rencana implementasi
