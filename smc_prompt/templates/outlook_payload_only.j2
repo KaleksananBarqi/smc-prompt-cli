@@ -15,6 +15,9 @@
 {% if item.derivatives_line %}
 {{item.derivatives_line}}
 {% endif %}
+{% if item.prior_state_block %}
+{{item.prior_state_block}}
+{% endif %}
 
 ### HTF ({{HTF_INTERVAL_LABEL}})
 - Struct: {{item.htf.HTF_STRUCTURE_CLASS}} | Regime: {{item.htf.HTF_REGIME}}{% if INCLUDE_ATR %} | ATR14: {{item.htf_atr14}}{% endif %} | VolRatio: {{item.htf.HTF_VOLATILITY_RATIO}}{% if item.volume_available %} | Vol: {{item.htf.HTF_VOLUME_RELATIVE}} (spike:{{item.htf.HTF_VOLUME_SPIKE}}){% endif %}

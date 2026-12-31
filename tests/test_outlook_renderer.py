@@ -135,9 +135,17 @@ def test_acquire_and_render_outlook_payload_only_and_compact() -> None:
     compact_text = render_outlook_prompt(snap_weekly, plan_compact.config)
     assert "5 Bagian Output Wajib" in compact_text
     assert "DILARANG KERAS" in compact_text
+    assert "[FAKTA-STATE]" in compact_text
+    assert "Tradability Verdict" in compact_text
+    assert "STAND ASIDE" in compact_text
+    assert "0 simbol" in compact_text
+    assert "panggil `coin`" in compact_text
     assert "FlowState-MCP (OPTIONAL):" in compact_text
     assert "window: 24h" in compact_text
     assert "Horizon: WEEKLY" in compact_text
+    # Tanpa --outlook-state, blok Prior Outlook tidak muncul.
+    assert "Prior Outlook (" not in text
+    assert "Prior Outlook (" not in compact_text
 
 
 def test_outlook_graceful_degradation_and_all_fail() -> None:
@@ -182,6 +190,11 @@ def test_outlook_skill_artifact_parity_and_export(tmp_path: Path) -> None:
     assert rendered.startswith("---\nname: smc-outlook\n")
     assert cfg.OUTLOOK_PROTOCOL_VERSION in rendered
     assert "FlowState-MCP: OPTIONAL|NONE" in rendered
+    assert "[FAKTA-STATE]" in rendered
+    assert "Panggil **`coin`**" in rendered
+    assert "Tradability Verdict" in rendered
+    assert "STAND ASIDE" in rendered
+    assert "0 simbol" in rendered
     assert "LARANGAN KERAS" in rendered
     assert "5 Bagian Output Wajib" in rendered
     assert INTEGRATION_OUTLOOK_SKILL_PATH.read_text(encoding="utf-8") == rendered
@@ -207,3 +220,161 @@ def test_outlook_skill_artifact_parity_and_export(tmp_path: Path) -> None:
     written = export_skill_file(f"{tmp_path / 'dir_out'}/", include_frontmatter=True, skill_kind="outlook")
     assert written == tmp_path / "dir_out" / "SKILL.md"
     assert written.read_text(encoding="utf-8") == rendered
+
+
+def test_outlook_renderer_with_outlook_state_inline_and_warnings(tmp_path: Path) -> None:
+    import json
+
+    def _factory(provider_name: str, active_config: cfg.Config, **kwargs: Any) -> Any:
+        return _FakeOutlookFetcher(active_config.symbol)
+
+    state_file = tmp_path / "crypto_state.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "schema_version": "smc_outlook_state.v1",
+                "target": "crypto",
+                "horizon": "daily",
+                "outlook_at_utc": "2026-12-30T05:30:00Z",
+                "expires_at_utc": "2026-12-31T17:30:00Z",
+                "symbols": {
+                    "BTC": {
+                        "prior_bias": "bullish",
+                        "levels": [
+                            {
+                                "kind": "INVALIDATION",
+                                "price": "88000",
+                                "direction": "below",
+                                "watch_mode": "close",
+                                "close_timeframe": "1h",
+                                "status": "untested",
+                                "note": "batal bias bullish",
+                            },
+                            {
+                                "kind": "BSL",
+                                "price": "95000",
+                                "direction": "above",
+                                "watch_mode": "touch",
+                                "status": "touched",
+                                "touch_count": 2,
+                                "first_touched_at_utc": "2026-12-30T10:00:00Z",
+                            },
+                        ],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    plan = prepare_plan(
+        RunRequest(
+            symbol="crypto",
+            outlook=True,
+            horizon="daily",
+            outlook_state=str(state_file),
+        )
+    )
+    assert plan.outlook_target is not None
+    snapshot = acquire_outlook_basket(
+        plan.outlook_target,
+        plan.config,
+        request=plan.request,
+        horizon="daily",
+        source_factory=_factory,
+    )
+    text = render_outlook_prompt(snapshot, plan.config)
+
+    # Blok Prior Outlook muncul tepat di bawah ## BTCUSDT sebelum ### HTF.
+    btc_section = text.split("## BTCUSDT", 1)[1].split("## ETHUSDT", 1)[0]
+    assert "- Prior Outlook (2026-12-30 05:30Z, bias: bullish):" in btc_section
+    assert "INVALIDATION 88000.00 (below, close 1h): untested [batal bias bullish]" in btc_section
+    assert "BSL 95000.00 (above, touch): touched @ 10:00Z (2x)" in btc_section
+    assert btc_section.index("Prior Outlook") < btc_section.index("### HTF")
+
+    # Simbol lain yang tidak ada di file state tidak mendapatkan blok Prior Outlook.
+    eth_section = text.split("## ETHUSDT", 1)[1]
+    assert "Prior Outlook (" not in eth_section
+
+    # State tanpa simbol yang cocok memunculkan 1 warning ringan.
+    unmatched_file = tmp_path / "fx_only.json"
+    unmatched_file.write_text(
+        json.dumps(
+            {
+                "schema_version": "smc_outlook_state.v1",
+                "target": "fx",
+                "horizon": "daily",
+                "outlook_at_utc": "2026-12-30T05:30:00Z",
+                "expires_at_utc": "2026-12-31T17:30:00Z",
+                "symbols": {"EURUSD": {"prior_bias": "bearish", "levels": []}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    plan_unmatched = prepare_plan(
+        RunRequest(
+            symbol="crypto",
+            outlook=True,
+            horizon="daily",
+            outlook_state=str(unmatched_file),
+        )
+    )
+    snap_unmatched = acquire_outlook_basket(
+        plan_unmatched.outlook_target,  # type: ignore[arg-type]
+        plan_unmatched.config,
+        request=plan_unmatched.request,
+        horizon="daily",
+        source_factory=_factory,
+    )
+    assert any("Tidak ada simbol" in w for w in snap_unmatched.warnings)
+
+    # File missing & expired dilewati anggun tanpa melempar exception.
+    plan_missing = prepare_plan(
+        RunRequest(
+            symbol="crypto",
+            outlook=True,
+            horizon="daily",
+            outlook_state=str(tmp_path / "tidak-ada.json"),
+        )
+    )
+    snap_missing = acquire_outlook_basket(
+        plan_missing.outlook_target,  # type: ignore[arg-type]
+        plan_missing.config,
+        request=plan_missing.request,
+        horizon="daily",
+        source_factory=_factory,
+    )
+    assert any("tidak ditemukan" in w for w in snap_missing.warnings)
+    assert "Prior Outlook (" not in render_outlook_prompt(snap_missing, plan_missing.config)
+
+    expired_file = tmp_path / "expired.json"
+    expired_file.write_text(
+        json.dumps(
+            {
+                "schema_version": "smc_outlook_state.v1",
+                "target": "crypto",
+                "horizon": "daily",
+                "outlook_at_utc": "2020-01-01T00:00:00Z",
+                "expires_at_utc": "2020-01-02T00:00:00Z",
+                "symbols": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    plan_expired = prepare_plan(
+        RunRequest(
+            symbol="crypto",
+            outlook=True,
+            horizon="daily",
+            outlook_state=str(expired_file),
+        )
+    )
+    snap_expired = acquire_outlook_basket(
+        plan_expired.outlook_target,  # type: ignore[arg-type]
+        plan_expired.config,
+        request=plan_expired.request,
+        horizon="daily",
+        source_factory=_factory,
+    )
+    assert any("kedaluwarsa" in w for w in snap_expired.warnings)
+    assert "Prior Outlook (" not in render_outlook_prompt(snap_expired, plan_expired.config)

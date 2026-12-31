@@ -24,6 +24,7 @@ from .market_acquisition import (
     extract_tick_size as _extract_tick_size_impl,
 )
 from .output import deliver
+from .outlook_state import inspect_outlook_state_status
 from .pipeline import (
     MT5_FILES_DIR_ENV,
     MT5_SYMBOL_SUFFIX_ENV,
@@ -157,6 +158,15 @@ def _print_resolved_settings(plan: ExecutionPlan) -> None:
             f"render_candles={config.htf_render_candles}/{config.mtf_render_candles}",
             f"[{PROG}] output_dir={config.output_dir} stdout={request.print_stdout}",
         ]
+        if request.outlook_state:
+            state_status, state_warns = inspect_outlook_state_status(
+                request.outlook_state,
+                now_utc=datetime.now(timezone.utc),
+                expected_horizon=horizon_val,
+            )
+            lines.append(f"[{PROG}] outlook_state={request.outlook_state} ({state_status})")
+            for st_warn in state_warns:
+                lines.append(f"[{PROG}] WARN: {st_warn}")
         for line in lines:
             click.echo(line, err=True)
         return
@@ -205,6 +215,15 @@ def _print_resolved_settings(plan: ExecutionPlan) -> None:
             f"[{PROG}] prompt_mode={config.prompt_mode}",
             f"[{PROG}] output_dir={config.output_dir} stdout={request.print_stdout}",
         ]
+        if request.outlook_state:
+            state_status, state_warns = inspect_outlook_state_status(
+                request.outlook_state,
+                now_utc=datetime.now(timezone.utc),
+                expected_horizon=horizon_val,
+            )
+            lines.append(f"[{PROG}] outlook_state={request.outlook_state} ({state_status})")
+            for st_warn in state_warns:
+                lines.append(f"[{PROG}] WARN: {st_warn}")
         for line in lines:
             click.echo(line, err=True)
         return
@@ -424,6 +443,7 @@ def run(
     prompt_mode: str | None = None,
     outlook: bool = False,
     horizon: str = cfg.OUTLOOK_HORIZON_DAILY,
+    outlook_state: str | None = None,
     provider_explicit: bool = False,
 ) -> RunResult:
     """Wrapper kompatibilitas untuk :func:`execute_request` berbasis :class:`RunRequest`."""
@@ -503,6 +523,7 @@ def run(
         prompt_mode=prompt_mode,
         outlook=outlook,
         horizon=horizon,
+        outlook_state=outlook_state,
         provider_explicit=provider_explicit,
     )
     return execute_request(request)
@@ -1067,6 +1088,16 @@ def run(
     help="Horizon mode Market Outlook: 'daily' (1d+1h) atau 'weekly' (1w+1d).",
 )
 @click.option(
+    "--outlook-state",
+    "outlook_state",
+    type=str,
+    default=None,
+    help=(
+        "File JSON state kejadian level Outlook sebelumnya "
+        "(skema smc_outlook_state.v1) untuk konteks lintas-hari."
+    ),
+)
+@click.option(
     "--export-skill",
     "export_skill",
     type=str,
@@ -1157,6 +1188,7 @@ def main(
     no_frontmatter: bool = False,
     outlook: bool = False,
     horizon: str = cfg.OUTLOOK_HORIZON_DAILY,
+    outlook_state: str | None = None,
 ) -> None:
     """CLI entrypoint. Parses args, then delegates to :func:`run` or :func:`run_interactive_wizard`."""
 
@@ -1327,6 +1359,7 @@ def main(
                 prompt_mode=prompt_mode,
                 outlook=outlook,
                 horizon=horizon,
+                outlook_state=outlook_state,
                 provider_explicit=provider_explicit,
             )
         )

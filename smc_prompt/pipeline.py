@@ -258,6 +258,10 @@ def prepare_plan(request: RunRequest) -> ExecutionPlan:
         raise ConfigError(
             "Cannot combine --outlook with --validate-setup or --candles-only/--review."
         )
+    if request.outlook_state and not request.outlook:
+        raise ConfigError(
+            "--outlook-state hanya dapat digunakan pada mode Market Outlook (--outlook / --otl)."
+        )
 
     outlook_target: cfg.OutlookTargetSpec | None = None
     outlook_horizon: str | None = None

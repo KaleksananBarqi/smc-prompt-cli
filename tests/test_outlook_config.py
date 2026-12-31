@@ -132,3 +132,8 @@ def test_outlook_plan_override_intervals_and_exclusivity() -> None:
 
     with pytest.raises(ConfigError, match="Cannot combine --outlook"):
         prepare_plan(RunRequest(symbol="BTCUSDT", outlook=True, candles_only=True))
+
+    with pytest.raises(ConfigError, match="--outlook-state"):
+        prepare_plan(
+            RunRequest(symbol="BTCUSDT", outlook=False, outlook_state="state/btc.json")
+        )

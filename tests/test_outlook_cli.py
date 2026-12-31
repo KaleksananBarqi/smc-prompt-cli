@@ -98,3 +98,79 @@ def test_interactive_format_cli_command_outlook() -> None:
         interactive.format_cli_command(req_compact)
         == "smc-prompt BTCUSDT --otl --horizon daily --prompt-mode compact"
     )
+
+
+def test_cli_outlook_state_dry_run_statuses_and_validation(tmp_path: Path) -> None:
+    import json
+
+    runner = CliRunner()
+
+    # 1. File tidak ada -> graceful skip status missing.
+    missing_path = tmp_path / "missing.json"
+    res_missing = runner.invoke(
+        cli.main,
+        ["crypto", "--otl", "--dry-run", "--outlook-state", str(missing_path)],
+    )
+    assert res_missing.exit_code == 0
+    assert f"outlook_state={missing_path} (missing)" in res_missing.output
+    assert "WARN:" in res_missing.output
+
+    # 2. File valid -> status ok.
+    valid_path = tmp_path / "valid.json"
+    valid_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "smc_outlook_state.v1",
+                "target": "crypto",
+                "horizon": "daily",
+                "outlook_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "symbols": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_ok = runner.invoke(
+        cli.main,
+        ["crypto", "--otl", "--dry-run", "--outlook-state", str(valid_path)],
+    )
+    assert res_ok.exit_code == 0
+    assert f"outlook_state={valid_path} (ok)" in res_ok.output
+
+    # 3. File kedaluwarsa -> status expired.
+    expired_path = tmp_path / "expired.json"
+    expired_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "smc_outlook_state.v1",
+                "target": "crypto",
+                "horizon": "daily",
+                "outlook_at_utc": "2020-01-01T00:00:00Z",
+                "expires_at_utc": "2020-01-02T00:00:00Z",
+                "symbols": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_exp = runner.invoke(
+        cli.main,
+        ["crypto", "--otl", "--dry-run", "--outlook-state", str(expired_path)],
+    )
+    assert res_exp.exit_code == 0
+    assert f"outlook_state={expired_path} (expired)" in res_exp.output
+
+    # 4. JSON rusak -> exit code 2 (ConfigError).
+    bad_path = tmp_path / "bad.json"
+    bad_path.write_text("{corrupt", encoding="utf-8")
+    res_bad = runner.invoke(
+        cli.main,
+        ["crypto", "--otl", "--dry-run", "--outlook-state", str(bad_path)],
+    )
+    assert res_bad.exit_code == 2
+
+    # 5. --outlook-state tanpa --outlook -> exit code 2.
+    res_no_otl = runner.invoke(
+        cli.main,
+        ["BTCUSDT", "--dry-run", "--outlook-state", str(valid_path)],
+    )
+    assert res_no_otl.exit_code == 2
+    assert "--outlook-state" in res_no_otl.output

@@ -27,6 +27,11 @@ from .market_acquisition import SourceFactory
 from .market_context import fetch_derivatives_context, ssmt_cycle_for_interval
 from .models import Candle, TimeframeAnalysis
 from .ny_session import fmt_session_killzone
+from .outlook_state import (
+    find_symbol_state,
+    load_outlook_state_json,
+    resolve_symbol_state,
+)
 from .provider_base import extract_tick_size
 from .provider_factory import build_provider_fetcher
 from .qt_bridge import QtBridgeState, resolve_qt_context_and_bridge
@@ -75,6 +80,7 @@ class OutlookSymbolSnapshot:
     htf_raw: tuple[Candle, ...]
     mtf_raw: tuple[Candle, ...]
     derivatives_line: str = ""
+    prior_state_block: str = ""
 
 
 @dataclass(frozen=True)
@@ -412,6 +418,48 @@ def acquire_outlook_basket(
     generated_at = server_times[0] if server_times else datetime.now(timezone.utc)
     anchor = successful[0]
 
+    # Integrasi read-only state kejadian level dari Outlook sebelumnya (--outlook-state).
+    if request.outlook_state:
+        loaded_state, load_warns = load_outlook_state_json(
+            request.outlook_state,
+            now_utc=generated_at,
+            expected_horizon=horizon,
+        )
+        for st_warn in load_warns:
+            warnings.append(st_warn)
+            if warn_callback is not None:
+                warn_callback(st_warn)
+        if loaded_state is not None:
+            matched_count = 0
+            enriched: list[OutlookSymbolSnapshot] = []
+            for snap in successful:
+                if find_symbol_state(loaded_state, snap.symbol) is not None:
+                    matched_count += 1
+                state_block, state_warns = resolve_symbol_state(
+                    loaded_state,
+                    snap.symbol,
+                    current_price=snap.current_price,
+                    price_format=snap.price_format,
+                )
+                for st_warn in state_warns:
+                    warnings.append(st_warn)
+                    if warn_callback is not None:
+                        warn_callback(st_warn)
+                enriched.append(
+                    replace(snap, prior_state_block=state_block)
+                    if state_block
+                    else snap
+                )
+            successful = enriched
+            if matched_count == 0:
+                no_match_msg = (
+                    f"Tidak ada simbol pada basket '{target_spec.label}' yang cocok "
+                    f"dengan isi outlook state '{request.outlook_state}'."
+                )
+                warnings.append(no_match_msg)
+                if warn_callback is not None:
+                    warn_callback(no_match_msg)
+
     # Konteks Quarterly Theory dari simbol jangkar pertama.
     qt_context_block = ""
     htf_closed = [c for c in anchor.htf_raw if c.is_closed]
@@ -549,6 +597,7 @@ def render_outlook_prompt(
                     item.htf_analysis, item.current_price
                 ),
                 "derivatives_line": item.derivatives_line,
+                "prior_state_block": item.prior_state_block,
                 "volume_available": item.volume_available,
                 "csv_columns": csv_cols,
                 "htf_atr14": htf_atr14,

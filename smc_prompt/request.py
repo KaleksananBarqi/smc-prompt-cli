@@ -97,6 +97,8 @@ class RunRequest:
     outlook: bool = False
     #: Horizon Market Outlook ('daily' atau 'weekly').
     horizon: str = cfg.OUTLOOK_HORIZON_DAILY
+    #: Path file JSON state kejadian level Outlook sebelumnya (smc_outlook_state.v1).
+    outlook_state: str | None = None
     #: True bila --provider diberikan secara eksplisit agar tidak ditimpa auto-provider basket.
     provider_explicit: bool = False
 
