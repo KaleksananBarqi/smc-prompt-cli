@@ -235,5 +235,13 @@ Template SOP kanonis terpisah untuk *Market Outlook* pada `smc_prompt/templates/
 _Avoid_: Combined Analyst Skill, Outlook Prompt Copy.
 
 ### MCP-Optional Two-Layer
-Arsitektur integrasi di mana CLI lokal tetap murni tanpa memanggil MCP server, melainkan menyematkan penanda `FlowState-MCP: OPTIONAL` (untuk kripto perpetual) atau `NONE` (untuk non-kripto) di header payload; saat payload diproses Agent yang memiliki akses FlowState Vault MCP, `smc-outlook` otomatis memanggil `screener`, `liquidations`, dan `levels`, sementara di lingkungan tanpa MCP analisis tetap berjalan penuh dari data OHLC/QT/SSMT di payload.
+Arsitektur integrasi di mana CLI lokal tetap murni tanpa memanggil MCP server, melainkan menyematkan penanda `FlowState-MCP: OPTIONAL` (untuk kripto perpetual) atau `NONE` (untuk non-kripto) di header payload; saat payload diproses Agent yang memiliki akses FlowState Vault MCP, `smc-outlook` otomatis memanggil `coin`/`levels`, `liquidations`, dan `screener`, sementara di lingkungan tanpa MCP analisis tetap berjalan penuh dari data OHLC/QT/SSMT di payload.
 _Avoid_: Hard MCP Dependency, Direct MCP Client.
+
+### Outlook Level State (`smc_outlook_state.v1`)
+Kontrak pertukaran data kejadian harga berformat JSON tervalidasi (dibaca CLI secara *read-only* lewat `--outlook-state`) yang membawa fakta objektif tentang level kunci dari *Market Outlook* sebelumnya—mencakup jenis level (`BSL`, `SSL`, `EQ`, `PDH/PDL`, `PWH/PWL`, `INVALIDATION`, dll.), arah tembus (`above`/`below`), bias sebelumnya (`prior_bias`), serta status kejadian faktual (`untested`, `touched`, `closed_through`, `touch_count`, dan stempel waktu UTC) yang terpisah dari status notifikasi bot eksternal.
+_Avoid_: Alert Log, Signal History, Bias Memory Dump.
+
+### Tradability Verdict
+Keputusan penilaian kelayakan kondisi pasar di awal/akhir *Market Outlook* yang membagi situasi basket menjadi tiga status tegas berbasis fakta mekanis (`[FAKTA]`), riwayat level (`[FAKTA-STATE]`), dan aliran derivatif opsional (`[FAKTA-MCP]`): `ACTIVE` (layak cari setup), `SELECTIVE` (tunggu reaksi/sweep di level kunci), dan `STAND ASIDE` (*Tutup Laptop* — kondisi chop/sempit/mati sehingga Bagian 5 secara eksplisit merekomendasikan 0 simbol untuk diturunkan ke `Mode: ANALYSIS`).
+_Avoid_: Trade Signal, Market Score, Entry Permission.
