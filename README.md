@@ -180,7 +180,9 @@ smc-prompt --export-skill ~/.agents/skills/smc-analyst/SKILL.md
 smc-prompt --export-skill --no-frontmatter --stdout
 ```
 
-Salinan siap pakai juga tersedia di [`integrations/skill/smc-analyst/SKILL.md`](integrations/skill/smc-analyst/SKILL.md).
+Salinan siap pakai juga tersedia di [`integrations/skill/smc-analyst/SKILL.md`](integrations/skill/smc-analyst/SKILL.md) (protokol **`smc-analyst/v2`**).
+
+Protokol **`smc-analyst/v2`** mendukung arsitektur *MCP-Optional Two-Layer* dengan FlowState Vault MCP (`coin`, `hyperliquid`, plus `correlation` kondisional bila tanpa SMT manual) pada **`Mode: ANALYSIS`** dan **`Mode: VALIDATE`** untuk kripto perpetual live (`FlowState-MCP: OPTIONAL`). Untuk FX/CFD, MT5, dan *offline CSV*, penanda bernilai `FlowState-MCP: NONE` sehingga tetap berjalan 100% mandiri tanpa ketergantungan MCP.
 
 ## Ringkasan Provider & Preset Gaya Trading
 

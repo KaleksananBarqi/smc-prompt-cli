@@ -211,7 +211,7 @@ Pilihan format rendering keluaran prompt (`full`, `compact`, atau `payload-only`
 _Avoid_: Compression Level, Token Preset, Template Tier.
 
 ### Payload-Only
-Mode keluaran `--prompt-mode payload-only` yang hanya memancarkan 1 baris header protokol (`Protocol: smc-analyst/v1 | Mode: ANALYSIS|VALIDATE | Cost-Model: ...`) beserta fakta pasar dinamis dan CSV terkompresi, tanpa prosa peran/metodologi/rubrik statis karena SOP analis dipasok terpisah lewat *Analyst Skill Template*.
+Mode keluaran `--prompt-mode payload-only` yang hanya memancarkan 1 baris header protokol (`Protocol: smc-analyst/v2 | Mode: ANALYSIS|VALIDATE | Cost-Model: ... | FlowState-MCP: OPTIONAL|NONE`) beserta fakta pasar dinamis dan CSV terkompresi, tanpa prosa peran/metodologi/rubrik statis karena SOP analis dipasok terpisah lewat *Analyst Skill Template*.
 _Avoid_: Raw Mode, Data Dump, No-Prompt Mode.
 
 ### Analyst Skill Template
@@ -235,7 +235,7 @@ Template SOP kanonis terpisah untuk *Market Outlook* pada `smc_prompt/templates/
 _Avoid_: Combined Analyst Skill, Outlook Prompt Copy.
 
 ### MCP-Optional Two-Layer
-Arsitektur integrasi di mana CLI lokal tetap murni tanpa memanggil MCP server, melainkan menyematkan penanda `FlowState-MCP: OPTIONAL` (untuk kripto perpetual) atau `NONE` (untuk non-kripto) di header payload; saat payload diproses Agent yang memiliki akses FlowState Vault MCP, `smc-outlook` otomatis memanggil `coin`/`levels`, `liquidations`, dan `screener`, sementara di lingkungan tanpa MCP analisis tetap berjalan penuh dari data OHLC/QT/SSMT di payload.
+Arsitektur integrasi di mana CLI lokal tetap murni tanpa memanggil MCP server, melainkan menyematkan penanda `FlowState-MCP: OPTIONAL` (untuk kripto perpetual) atau `NONE` (untuk non-kripto / *offline CSV*) di header payload; saat payload diproses Agent yang memiliki akses FlowState Vault MCP, `smc-outlook` (`smc-outlook/v1`) memanggil `coin`/`levels`, `liquidations`, dan `screener`, sedangkan `smc-analyst` (`smc-analyst/v2`, pada `Mode: ANALYSIS` dan `Mode: VALIDATE`) memanggil `coin`, `hyperliquid`, serta `correlation` secara kondisional bila `SMT_CONTEXT_LINE` kosong. Di lingkungan tanpa MCP, analisis tetap berjalan penuh dari data OHLC/QT/SSMT di payload.
 _Avoid_: Hard MCP Dependency, Direct MCP Client.
 
 ### Outlook Level State (`smc_outlook_state.v1`)
@@ -245,3 +245,11 @@ _Avoid_: Alert Log, Signal History, Bias Memory Dump.
 ### Tradability Verdict
 Keputusan penilaian kelayakan kondisi pasar di awal/akhir *Market Outlook* yang membagi situasi basket menjadi tiga status tegas berbasis fakta mekanis (`[FAKTA]`), riwayat level (`[FAKTA-STATE]`), dan aliran derivatif opsional (`[FAKTA-MCP]`): `ACTIVE` (layak cari setup), `SELECTIVE` (tunggu reaksi/sweep di level kunci), dan `STAND ASIDE` (*Tutup Laptop* — kondisi chop/sempit/mati sehingga Bagian 5 secara eksplisit merekomendasikan 0 simbol untuk diturunkan ke `Mode: ANALYSIS`).
 _Avoid_: Trade Signal, Market Score, Entry Permission.
+
+### SL Magnet Risk
+Peringatan risiko penempatan Stop Loss pada `smc-analyst` ketika level SL struktural berada tipis (`≤0,35%`) di depan klaster likuidasi signifikan pada peta likuidasi Hyperliquid (`[FAKTA-MCP]`), sehingga rawan tersapu *stop hunt* sebelum skenario utama berjalan; memicu saran pelebaran SL ke balik klaster (selama RRR `Blended → TP2 ≥ 1:2`) atau penurunan *confidence*.
+_Avoid_: Guaranteed Stop Hunt, Full CEX Order Book.
+
+### Confluence Modifier (MCP)
+Peran data FlowState Vault (`[FAKTA-MCP]`) di `smc-analyst` sebagai penguat atau penurun skor konfluensi (Poin ke-4 rubrik `0–5`) serta *soft risk guardrail* (seperti `SL Magnet Risk` atau penurunan status `ACTIVE` → `PENDING` saat *dead market* / divergensi `taker_delta`), tanpa pernah menjadi *hard gate* tunggal yang menggugurkan struktur Layer A saat MCP offline atau koin tidak tersedia di Hyperliquid.
+_Avoid_: MCP Hard Gate, Auto-Reject Filter.

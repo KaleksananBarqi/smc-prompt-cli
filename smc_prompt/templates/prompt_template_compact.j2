@@ -17,6 +17,10 @@
 {% if QT_CONTEXT_BLOCK %}
 {{QT_CONTEXT_BLOCK}}
 {% endif %}
+{% if FLOWSTATE_MCP_NOTE_LINE %}
+
+{{FLOWSTATE_MCP_NOTE_LINE}}
+{% endif %}
 
 > **Konvensi `smc-prompt-cli`:** Semua angka = `[FAKTA]` terverifikasi (tanpa akses visual chart/DOM).
 > - Swing status: `pending_break` (1 close tembus) vs `broken` (≥2 close berturut); `wick_sweep(Nc)`/`reclaim_sweep(Nc)` segar bila `≤5c` MTF / `≤8c` LTF.

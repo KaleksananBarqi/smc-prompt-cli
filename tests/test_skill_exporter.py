@@ -84,3 +84,23 @@ def test_export_skill_file_helper_expands_dir(tmp_path: Path) -> None:
     written = export_skill_file(tmp_path, include_frontmatter=False)
     assert written == tmp_path / "SKILL.md"
     assert written.read_text(encoding="utf-8") == render_analyst_skill(include_frontmatter=False)
+
+
+def test_render_analyst_skill_contains_flowstate_mcp_v2_protocol() -> None:
+    rendered = render_analyst_skill(include_frontmatter=True)
+    for token in (
+        "smc-analyst/v2",
+        "[FAKTA-MCP]",
+        "Protokol FlowState Vault MCP",
+        "coin(symbol)",
+        "hyperliquid(symbol)",
+        "correlation(symbol)",
+        "[SL Magnet Risk]",
+        "volume_zscore_4h",
+        "taker_delta",
+        "Mode B — Setup Validator",
+        "`UNFILLED`",
+        "`PARTIAL`",
+        "`FILLED`",
+    ):
+        assert token in rendered

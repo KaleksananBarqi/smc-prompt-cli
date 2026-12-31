@@ -809,6 +809,7 @@ def _render_validate_mode(
         volume_available=config.volume_available,
         has_range_regime=has_range_regime,
         is_fx_cfd_cost_model=is_fx_cfd_cost_model,
+        is_offline=plan.offline_mode,
     )
 
 
@@ -966,6 +967,7 @@ def _render_prompt_mode(
         provider_name=config.provider_label,
         auxiliary_context=prompt_aux,
         is_fx_cfd_cost_model=is_fx_cfd_cost_model,
+        is_offline=plan.offline_mode,
         prompt_mode=config.prompt_mode,
         regime_flags=regime_flags,
         volume_available=config.volume_available,

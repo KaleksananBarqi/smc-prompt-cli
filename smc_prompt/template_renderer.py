@@ -105,6 +105,10 @@ MARKET_EXECUTION_NOTE_VAR = "MARKET_EXECUTION_NOTE_LINE"
 #: Flag render opsional untuk memilih profil biaya FX/CFD (spread & komisi) dibanding Crypto Perp.
 IS_FX_CFD_COST_MODEL_VAR = "IS_FX_CFD_COST_MODEL"
 
+#: Nama variabel render untuk penanda protokol & baris instruksi FlowState Vault MCP.
+FLOWSTATE_MCP_HINT_VAR = "FLOWSTATE_MCP_HINT"
+FLOWSTATE_MCP_NOTE_VAR = "FLOWSTATE_MCP_NOTE_LINE"
+
 #: Matches a Jinja substitution tag naming a single placeholder, e.g. ``{{PAIR}}``
 #: or ``{{ PAIR }}``. Used by :func:`check_unresolved_placeholders` instead of a
 #: naive ``"{{" in text`` substring scan, which would false-positive on any
@@ -1157,6 +1161,7 @@ def render(
     qt_context_block: str = "",
     execution_note_line: str = "",
     is_fx_cfd_cost_model: bool = False,
+    is_offline: bool = False,
     prompt_mode: str = cfg.PROMPT_MODE_FULL,
     regime_flags: dict[str, bool] | None = None,
     volume_available: bool = True,
@@ -1190,6 +1195,16 @@ def render(
     )
     csv_columns = "stamp,o,h,l,c,v" if volume_available else "stamp,o,h,l,c"
     cost_model = cfg.cost_model_label(is_fx_cfd_cost_model)
+    flowstate_mcp_hint = cfg.resolve_flowstate_mcp_hint(
+        cost_model,
+        provider_name,
+        is_offline=is_offline,
+    )
+    flowstate_mcp_note_line = cfg.format_flowstate_mcp_note_line(
+        payload.get("PAIR", ""),
+        flowstate_mcp_hint=flowstate_mcp_hint,
+        has_smt_context=bool(aux.smt_context_line),
+    )
 
     env = _template_env()
     try:
@@ -1210,6 +1225,8 @@ def render(
                 IS_FX_CFD_COST_MODEL_VAR: is_fx_cfd_cost_model,
                 "SKILL_PROTOCOL_VERSION": cfg.SKILL_PROTOCOL_VERSION,
                 "COST_MODEL": cost_model,
+                FLOWSTATE_MCP_HINT_VAR: flowstate_mcp_hint,
+                FLOWSTATE_MCP_NOTE_VAR: flowstate_mcp_note_line,
                 "VOLUME_AVAILABLE": volume_available,
                 "CSV_COLUMNS": csv_columns,
                 **flags,

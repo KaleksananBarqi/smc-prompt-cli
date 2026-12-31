@@ -278,7 +278,7 @@ def test_render_with_and_without_derivatives_context_line(tmp_path) -> None:
     rendered_empty = render(payload, include_atr=True, provider_name="Binance")
     assert "Konteks Derivatif" not in rendered_empty.text
     assert (
-        f"- **ATR % of price (HTF):** {payload['ATR_PCT_OF_PRICE']}\n\n> Data di bawah"
+        f"- **ATR % of price (HTF):** {payload['ATR_PCT_OF_PRICE']}\n\n> **FlowState-MCP (OPTIONAL):**"
         in rendered_empty.text
     )
 
@@ -292,7 +292,7 @@ def test_render_with_and_without_derivatives_context_line(tmp_path) -> None:
     assert (
         f"- **ATR % of price (HTF):** {payload['ATR_PCT_OF_PRICE']}\n"
         f"{deriv_line}\n\n"
-        f"> Data di bawah"
+        f"> **FlowState-MCP (OPTIONAL):**"
     ) in rendered_enriched.text
 
 
@@ -472,7 +472,7 @@ def test_render_with_and_without_btc_benchmark_line() -> None:
         f"- **ATR % of price (HTF):** {payload['ATR_PCT_OF_PRICE']}\n"
         f"{deriv_line}\n"
         f"{btc_line}\n\n"
-        f"> Data di bawah"
+        f"> **FlowState-MCP (OPTIONAL):**"
     ) in rendered_both.text
 
 

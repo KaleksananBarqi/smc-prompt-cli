@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Sequence
+from typing import Literal, Sequence
 
 from .errors import ConfigError
 from .formatting import (
@@ -239,7 +239,7 @@ PROMPT_MODES: tuple[str, ...] = (
 #: Variabel environment opsional untuk menetapkan default --prompt-mode.
 ENV_PROMPT_MODE: str = "SMC_PROMPT_MODE"
 #: Versi protokol sinkronisasi antara payload-only dan template SKILL.md.
-SKILL_PROTOCOL_VERSION: str = "smc-analyst/v1"
+SKILL_PROTOCOL_VERSION: str = "smc-analyst/v2"
 
 #: Jendela render CSV ringkas (Smart Tiered Candle Windowing) khusus mode compact/payload-only.
 COMPACT_HTF_RENDER_CANDLES: int = 8
@@ -481,6 +481,49 @@ def cost_model_label(is_fx_cfd: bool) -> str:
     """Kembalikan label profil biaya eksekusi untuk header protokol & template."""
 
     return "FX_CFD" if is_fx_cfd else "CRYPTO_PERP"
+
+
+def resolve_flowstate_mcp_hint(
+    cost_model: str,
+    provider_name: str = "",
+    *,
+    is_offline: bool = False,
+) -> Literal["OPTIONAL", "NONE"]:
+    """Tentukan penanda ``FlowState-MCP`` (``OPTIONAL`` atau ``NONE``).
+
+    Mengembalikan ``OPTIONAL`` hanya untuk kripto perpetual live
+    (``cost_model == "CRYPTO_PERP"``, bukan mode offline CSV, dan bukan
+    provider/label offline CSV). Selainnya mengembalikan ``NONE``.
+    """
+
+    if is_offline:
+        return "NONE"
+    norm_cost = (cost_model or "").strip().upper()
+    norm_provider = (provider_name or "").strip().lower()
+    if norm_cost != "CRYPTO_PERP":
+        return "NONE"
+    if norm_provider in ("offline-csv", "offline_csv", "offline csv", "offline", "csv"):
+        return "NONE"
+    return "OPTIONAL"
+
+
+def format_flowstate_mcp_note_line(
+    pair: str,
+    *,
+    flowstate_mcp_hint: str,
+    has_smt_context: bool,
+) -> str:
+    """Bangun satu baris instruksi ``FlowState-MCP (OPTIONAL)`` untuk template."""
+
+    if flowstate_mcp_hint != "OPTIONAL":
+        return ""
+    corr_suffix = "" if has_smt_context else " (plus `correlation` karena tanpa SMT manual)"
+    return (
+        f"> **FlowState-MCP (OPTIONAL):** Jika MCP tersedia, panggil `coin` dan `hyperliquid` "
+        f"untuk {pair}{corr_suffix} sebagai `[FAKTA-MCP]` (*Confluence Modifier*, cek "
+        f"*SL Magnet Risk*, *order flow* `taker_delta`, & `volume_zscore`). "
+        f"Jika tidak tersedia, lanjutkan 100% dari payload."
+    )
 
 
 def estimate_prompt_size(text: str) -> tuple[int, int]:

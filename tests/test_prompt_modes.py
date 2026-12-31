@@ -204,9 +204,12 @@ def test_golden_benchmark_byte_reduction_and_stability(tmp_path: Path) -> None:
     assert len(compact_bytes) <= 0.55 * len(full_bytes)
     assert len(payload_bytes) <= 0.30 * len(full_bytes)
 
-    # Baris sinkronisasi protokol pada payload-only.
+    # Baris sinkronisasi protokol pada payload-only (offline CSV => FlowState-MCP: NONE).
     first_line = payload_text.splitlines()[0]
-    assert first_line == f"> Protocol: {cfg.SKILL_PROTOCOL_VERSION} | Mode: ANALYSIS | Cost-Model: CRYPTO_PERP"
+    assert (
+        first_line
+        == f"> Protocol: {cfg.SKILL_PROTOCOL_VERSION} | Mode: ANALYSIS | Cost-Model: CRYPTO_PERP | FlowState-MCP: NONE"
+    )
 
     # Pastikan tidak ada placeholder tersisa & kontrak LF bersih.
     for text in (compact_text, payload_text):
@@ -358,7 +361,7 @@ def test_validate_setup_prompt_modes_and_range_checks(tmp_path: Path) -> None:
     assert "Cek Boundary Exhaustion" in compact_with_range
 
     assert payload_val.splitlines()[0] == (
-        f"> Protocol: {cfg.SKILL_PROTOCOL_VERSION} | Mode: VALIDATE | Order-Status: UNFILLED | Cost-Model: FX_CFD"
+        f"> Protocol: {cfg.SKILL_PROTOCOL_VERSION} | Mode: VALIDATE | Order-Status: UNFILLED | Cost-Model: FX_CFD | FlowState-MCP: NONE"
     )
     assert "### CSV (15m, datetime(UTC),open,high,low,close)" in payload_val
     assert ",volume)" not in payload_val
@@ -398,3 +401,229 @@ def test_cli_prompt_mode_flag_env_precedence_and_dry_run(
     assert res_flag.exit_code == 0
     assert "prompt_mode=compact" in res_flag.output
     assert "render_candles=8/12/20" in res_flag.output
+
+
+def test_skill_protocol_version_and_resolve_flowstate_mcp_hint() -> None:
+    assert cfg.SKILL_PROTOCOL_VERSION == "smc-analyst/v2"
+    assert cfg.resolve_flowstate_mcp_hint("CRYPTO_PERP", "binance") == "OPTIONAL"
+    assert cfg.resolve_flowstate_mcp_hint("CRYPTO_PERP", "bitunix") == "OPTIONAL"
+    assert cfg.resolve_flowstate_mcp_hint("CRYPTO_PERP", "offline-csv") == "NONE"
+    assert cfg.resolve_flowstate_mcp_hint("CRYPTO_PERP", "Offline CSV") == "NONE"
+    assert (
+        cfg.resolve_flowstate_mcp_hint("CRYPTO_PERP", "Binance", is_offline=True)
+        == "NONE"
+    )
+    assert cfg.resolve_flowstate_mcp_hint("FX_CFD", "mt5") == "NONE"
+    assert cfg.resolve_flowstate_mcp_hint("FX_CFD", "bitunix-cfd") == "NONE"
+
+
+def test_flowstate_mcp_hint_in_analysis_and_validate_modes() -> None:
+    cfg_obj = cfg.build_config("BTCUSDT", prompt_mode="payload-only")
+    candles = [
+        make_candle(
+            i,
+            high=str(102 + i),
+            low=str(98 + i),
+            open_=str(100 + i),
+            close=str(101 + i),
+            volume="250",
+        )
+        for i in range(25)
+    ]
+    htf = _make_dummy_tf_analysis("1d", MarketRegime.TRENDING)
+    mtf = _make_dummy_tf_analysis("1h", MarketRegime.TRENDING)
+    ltf = _make_dummy_tf_analysis("15m", MarketRegime.TRENDING)
+    payload = build_payload(
+        symbol="BTCUSDT",
+        generated_at=datetime(2026, 12, 31, 10, 0, tzinfo=timezone.utc),
+        current_price=Decimal("105.00"),
+        htf=htf,
+        mtf=mtf,
+        ltf=ltf,
+        htf_candles=candles,
+        mtf_candles=candles,
+        ltf_candles=candles,
+        config=cfg_obj,
+    )
+    flags = _compute_regime_flags(htf, mtf, ltf)
+    aux_with_smt = AuxiliaryContext(
+        smt_context_line="- SSMT: Normal Bullish vs ETHUSDT | Triad (2/2)"
+    )
+    aux_without_smt = AuxiliaryContext()
+
+    # ANALYSIS: payload-only
+    an_payload_live = render(
+        payload,
+        provider_name="Binance",
+        is_fx_cfd_cost_model=False,
+        is_offline=False,
+        prompt_mode="payload-only",
+        regime_flags=flags,
+    ).text
+    assert an_payload_live.splitlines()[0] == (
+        "> Protocol: smc-analyst/v2 | Mode: ANALYSIS | Cost-Model: CRYPTO_PERP | FlowState-MCP: OPTIONAL"
+    )
+
+    an_payload_fx = render(
+        payload,
+        provider_name="Bitunix CFD",
+        is_fx_cfd_cost_model=True,
+        is_offline=False,
+        prompt_mode="payload-only",
+        regime_flags=flags,
+    ).text
+    assert an_payload_fx.splitlines()[0].endswith("Cost-Model: FX_CFD | FlowState-MCP: NONE")
+
+    an_payload_offline = render(
+        payload,
+        provider_name="Binance",
+        is_fx_cfd_cost_model=False,
+        is_offline=True,
+        prompt_mode="payload-only",
+        regime_flags=flags,
+    ).text
+    assert an_payload_offline.splitlines()[0].endswith("Cost-Model: CRYPTO_PERP | FlowState-MCP: NONE")
+
+    an_payload_offline_label = render(
+        payload,
+        provider_name="Offline CSV",
+        is_fx_cfd_cost_model=False,
+        is_offline=False,
+        prompt_mode="payload-only",
+        regime_flags=flags,
+    ).text
+    assert an_payload_offline_label.splitlines()[0].endswith("Cost-Model: CRYPTO_PERP | FlowState-MCP: NONE")
+
+    # ANALYSIS: compact & full (dengan/tanpa SMT_CONTEXT_LINE)
+    for mode in ("compact", "full"):
+        live_no_smt = render(
+            payload,
+            provider_name="Binance",
+            auxiliary_context=aux_without_smt,
+            is_fx_cfd_cost_model=False,
+            is_offline=False,
+            prompt_mode=mode,
+            regime_flags=flags,
+        ).text
+        assert "FlowState-MCP (OPTIONAL):" in live_no_smt
+        assert "(plus `correlation` karena tanpa SMT manual)" in live_no_smt
+
+        live_with_smt = render(
+            payload,
+            provider_name="Binance",
+            auxiliary_context=aux_with_smt,
+            is_fx_cfd_cost_model=False,
+            is_offline=False,
+            prompt_mode=mode,
+            regime_flags=flags,
+        ).text
+        assert "FlowState-MCP (OPTIONAL):" in live_with_smt
+        assert "correlation" not in live_with_smt
+
+        fx_text = render(
+            payload,
+            provider_name="Bitunix CFD",
+            is_fx_cfd_cost_model=True,
+            is_offline=False,
+            prompt_mode=mode,
+            regime_flags=flags,
+        ).text
+        assert "FlowState-MCP (OPTIONAL):" not in fx_text
+
+        offline_text = render(
+            payload,
+            provider_name="offline-csv",
+            is_fx_cfd_cost_model=False,
+            is_offline=False,
+            prompt_mode=mode,
+            regime_flags=flags,
+        ).text
+        assert "FlowState-MCP (OPTIONAL):" not in offline_text
+
+        offline_label_text = render(
+            payload,
+            provider_name="Offline CSV",
+            is_fx_cfd_cost_model=False,
+            is_offline=False,
+            prompt_mode=mode,
+            regime_flags=flags,
+        ).text
+        assert "FlowState-MCP (OPTIONAL):" not in offline_label_text
+
+    # VALIDATE: payload-only, compact, dan full
+    spec = SetupSpec(
+        symbol="BTCUSDT",
+        direction="long",
+        entry_price=Decimal("100"),
+        tp_price=Decimal("120"),
+        sl_price=Decimal("95"),
+        order_status="unfilled",
+    )
+    analysis = analyze_setup(spec, candles)
+
+    val_payload_live = render_validation_prompt(
+        analysis,
+        candles,
+        provider_label="Binance",
+        is_fx_cfd_cost_model=False,
+        is_offline=False,
+        prompt_mode="payload-only",
+    )
+    assert val_payload_live.splitlines()[0] == (
+        "> Protocol: smc-analyst/v2 | Mode: VALIDATE | Order-Status: UNFILLED | Cost-Model: CRYPTO_PERP | FlowState-MCP: OPTIONAL"
+    )
+
+    val_payload_offline = render_validation_prompt(
+        analysis,
+        candles,
+        provider_label="Binance",
+        is_fx_cfd_cost_model=False,
+        is_offline=True,
+        prompt_mode="payload-only",
+    )
+    assert val_payload_offline.splitlines()[0].endswith("Cost-Model: CRYPTO_PERP | FlowState-MCP: NONE")
+
+    for mode in ("compact", "full"):
+        val_live_no_smt = render_validation_prompt(
+            analysis,
+            candles,
+            provider_label="Binance",
+            auxiliary_context=aux_without_smt,
+            is_fx_cfd_cost_model=False,
+            is_offline=False,
+            prompt_mode=mode,
+        )
+        assert "FlowState-MCP (OPTIONAL):" in val_live_no_smt
+        assert "(plus `correlation` karena tanpa SMT manual)" in val_live_no_smt
+
+        val_live_with_smt = render_validation_prompt(
+            analysis,
+            candles,
+            provider_label="Binance",
+            auxiliary_context=aux_with_smt,
+            is_fx_cfd_cost_model=False,
+            is_offline=False,
+            prompt_mode=mode,
+        )
+        assert "FlowState-MCP (OPTIONAL):" in val_live_with_smt
+        assert "correlation" not in val_live_with_smt
+
+        val_fx = render_validation_prompt(
+            analysis,
+            candles,
+            provider_label="MT5",
+            is_fx_cfd_cost_model=True,
+            is_offline=False,
+            prompt_mode=mode,
+        )
+        assert "FlowState-MCP (OPTIONAL):" not in val_fx
+
+        val_offline = render_validation_prompt(
+            analysis,
+            candles,
+            provider_label="Binance",
+            is_fx_cfd_cost_model=False,
+            is_offline=True,
+            prompt_mode=mode,
+        )
+        assert "FlowState-MCP (OPTIONAL):" not in val_offline

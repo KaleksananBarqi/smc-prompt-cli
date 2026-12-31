@@ -369,6 +369,7 @@ def render_validation_prompt(
     volume_available: bool = True,
     has_range_regime: bool | None = None,
     is_fx_cfd_cost_model: bool = False,
+    is_offline: bool = False,
 ) -> str:
     """Render Jinja2 template validasi setup SMC v2."""
 
@@ -455,6 +456,16 @@ def render_validation_prompt(
         show_range_checks = "Horizontal Range" in (structure_block or "")
 
     cost_model = cfg.cost_model_label(is_fx_cfd_cost_model)
+    flowstate_mcp_hint = cfg.resolve_flowstate_mcp_hint(
+        cost_model,
+        provider,
+        is_offline=is_offline,
+    )
+    flowstate_mcp_note_line = cfg.format_flowstate_mcp_note_line(
+        spec.symbol.upper(),
+        flowstate_mcp_hint=flowstate_mcp_hint,
+        has_smt_context=bool(aux.smt_context_line),
+    )
 
     tp2_status = (
         "TERCAPAI (Target TP2 / Main DOL sudah tersentuh)"
@@ -525,6 +536,8 @@ def render_validation_prompt(
         "SKILL_PROTOCOL_VERSION": cfg.SKILL_PROTOCOL_VERSION,
         "ORDER_STATUS_CODE": norm_status.upper(),
         "COST_MODEL": cost_model,
+        "FLOWSTATE_MCP_HINT": flowstate_mcp_hint,
+        "FLOWSTATE_MCP_NOTE_LINE": flowstate_mcp_note_line,
         "SHOW_RANGE_CHECKS": show_range_checks,
     }
 
