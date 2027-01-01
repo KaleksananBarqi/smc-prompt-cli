@@ -162,6 +162,21 @@ Bagian ini dirancang agar langsung *actionable* saat dibaca oleh AI harness (mis
 30 5 * * * cd /path/to/smc-prompt-cli && .venv/bin/smc-prompt crypto --otl --horizon daily --outlook-state state/crypto.json --stdout > /tmp/outlook_payload.md 2>> /tmp/outlook_cron.log
 ```
 
+### Saran Format Publikasi Chat untuk AI Harness (Telegram / Discord / WhatsApp)
+
+`smc-outlook` dirancang ketat untuk akurasi analisa, bukan tata letak aplikasi chat. Agar pesan outlook mudah dipindai di layar HP tanpa mengorbankan pagar anti-setup, AI harness disarankan memisahkan **lapisan analisa** dari **lapisan presentasi**:
+
+- **Log internal vs pesan publik:** Simpan draft penuh beserta tag audit (`[FAKTA]`, `[FAKTA-STATE]`, `[FAKTA-MCP]`, `[INFERENSI]`, `[SPEKULASI]`) untuk log/audit internal. Pada pesan akhir ke grup, hilangkan tag audit mentah dan ubah ke bahasa ringkas yang tetap terkalibrasi (tetap tampilkan *Confidence* dan disclaimer; tetap patuhi larangan Entry/SL/TP/RRR).
+- **Struktur *mobile-first* (anti *wall of text*):**
+  - Letakkan **Tradability Verdict** di blok paling atas dengan penanda warna konsisten (`🔴 STAND ASIDE`, `🟡 SELECTIVE`, `🟢 ACTIVE`).
+  - Konversi tabel Markdown Bagian 1 menjadi **daftar vertikal per simbol** (maks. 2 baris per simbol; hindari baris lebar dengan banyak pemisah `|`).
+  - Pecah angka level Bagian 2 ke bullet pendek per sisi (`Atas`, `Bawah`, `Zona`, `Acuan`) alih-alih satu paragraf padat.
+- **Khusus Telegram (rekomendasi `parse_mode: "HTML"`):**
+  - Pilih **`HTML`** dibanding `MarkdownV2` karena angka harga, koma/titik, `+`/`-`, dan kurung pada outlook rawan gagal *escape* di MarkdownV2.
+  - Manfaatkan tag native Telegram: `<b>`, `<i>`, `<code>` (membuat angka harga kontras dan bisa di-tap *copy*), `<blockquote>` (kartu Verdict di atas), serta `<blockquote expandable>` (melipat detail teknis seperti *Key Levels* dan *Rotation & Crowding*).
+  - **Aturan ketat Telegram HTML:** gunakan `\n` biasa untuk baris baru — **jangan** kirim tag HTML web (`<br>`, `<p>`, `<div>`, `<ul>`, `<li>`, `<table>`) karena ditolak API Telegram. Wajib *escape* karakter `&`, `<`, `>` di luar tag (`&amp;`, `&lt;`, `&gt;`), jaga panjang pesan `≤ 4.096` karakter, dan sediakan *fallback* strip-HTML (plain text) bila `sendMessage` mengembalikan error `400`.
+- **Kanal lain:** Discord mendukung Markdown native + *embed*/*code block*; WhatsApp mendukung `*bold*`, `_italic_`, dan `` `monospace` `` tanpa tabel.
+
 ## Mode Hemat Token (`compact` & `payload-only`) + `SKILL.md`
 
 | Mode (`--prompt-mode`) | Isi Output | Tail CSV (HTF/MTF/LTF/Val) | Penghematan vs `full` | Cocok Untuk |
